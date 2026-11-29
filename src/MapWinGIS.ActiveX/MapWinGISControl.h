@@ -228,6 +228,10 @@ private:
     bool CaptureMouse() noexcept;
     void ReleaseMouseCapture() noexcept;
     void CancelMousePan() noexcept;
+    void CancelMouseZoom() noexcept;
+    void EndMouseZoom(bool applyZoom) noexcept;
+    [[nodiscard]] POINT ClampMousePointToViewport(POINT point) const noexcept;
+    void DrawMouseZoomRectangle(HDC dc, const RECT& bounds) const noexcept;
 
     /// Ends an active drag pan through every termination path (button-up,
     /// capture loss, cancel mode, button released): stops panning,
@@ -293,4 +297,7 @@ private:
         std::shared_ptr<VectorLoadState>> _vectorLoadOperations;
     POINT _lastPanPoint{};
     bool _isPanning = false;
+    POINT _mouseZoomStart{};
+    POINT _mouseZoomEnd{};
+    bool _isMouseZooming = false;
 };

@@ -45,7 +45,8 @@ facts and display operations.
 
 ## Test navigation
 
-Choose `Zoom +` or `Zoom -` to change the map scale. Use the arrow buttons to pan by the `Pan units` value. You can also drag with the left mouse button to pan, or use the mouse wheel to zoom at the cursor.
+Choose `Zoom +` or `Zoom -` to change the map scale. Use the arrow buttons to pan by the `Pan units` value.
+You can also drag with the left mouse button to pan, hold `Shift` while dragging a rectangle to zoom to that area, or use the mouse wheel to zoom at the cursor.
 
 Choose `Repaint` to request a redraw. Choose `Recreate` to dispose of the control and create it again.
 

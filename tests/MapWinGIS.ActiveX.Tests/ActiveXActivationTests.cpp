@@ -2985,6 +2985,82 @@ TEST_F(ActiveXMapTest, FailedResizeInvalidatesTheCacheAndNotifiesTheHost)
     ASSERT_EQ(_viewObject->SetAdvise(DVASPECT_CONTENT, 0, nullptr), S_OK);
 }
 
+TEST_F(ActiveXMapTest, MouseZoomOverlayUsesTranslucentFillAndTwoPixelBlueBorder)
+{
+    using Access = mwg::activex::testing::MapWinGISControlTestAccess;
+    constexpr int width = 100;
+    constexpr int height = 80;
+    constexpr COLORREF kBorderColor = RGB(0, 120, 215);
+    constexpr COLORREF kFillColor = RGB(173, 216, 230);
+    constexpr BYTE kBorderOpacity = 230;
+    constexpr BYTE kFillOpacity = 38;
+
+    ASSERT_EQ(Resize(width, height), S_OK);
+    BitmapSurface surface(width, height);
+    ASSERT_TRUE(surface.IsValid());
+
+    const COLORREF background = GetSysColor(COLOR_WINDOW);
+    const auto assertBlendedPixel = [&](const int x,
+                                        const int y,
+                                        const COLORREF source,
+                                        const BYTE opacity)
+    {
+        const COLORREF actual = GetPixel(surface.Get(), x, y);
+        EXPECT_NE(actual, CLR_INVALID);
+        const auto expectedChannel = [opacity](const BYTE backgroundChannel,
+                                               const BYTE sourceChannel)
+        {
+            return static_cast<BYTE>((
+                static_cast<unsigned int>(backgroundChannel) * (255u - opacity) +
+                static_cast<unsigned int>(sourceChannel) * opacity + 127u) / 255u);
+        };
+        const COLORREF expected = RGB(
+            expectedChannel(GetRValue(background), GetRValue(source)),
+            expectedChannel(GetGValue(background), GetGValue(source)),
+            expectedChannel(GetBValue(background), GetBValue(source)));
+        EXPECT_NEAR(GetRValue(actual), GetRValue(expected), 1);
+        EXPECT_NEAR(GetGValue(actual), GetGValue(expected), 1);
+        EXPECT_NEAR(GetBValue(actual), GetBValue(expected), 1);
+    };
+
+    CMapWinGISControl& nativeControl = Access::Control(_control.Get());
+    Access::StageMouseZoom(nativeControl, POINT{78, 64}, POINT{20, 16});
+    ASSERT_EQ(Draw(surface.Get(), width, height), S_OK);
+
+    assertBlendedPixel(40, 40, kFillColor, kFillOpacity);
+    assertBlendedPixel(22, 40, kFillColor, kFillOpacity);
+    assertBlendedPixel(75, 40, kFillColor, kFillOpacity);
+    assertBlendedPixel(40, 18, kFillColor, kFillOpacity);
+    assertBlendedPixel(40, 61, kFillColor, kFillOpacity);
+    assertBlendedPixel(20, 40, kBorderColor, kBorderOpacity);
+    assertBlendedPixel(21, 40, kBorderColor, kBorderOpacity);
+    assertBlendedPixel(76, 40, kBorderColor, kBorderOpacity);
+    assertBlendedPixel(77, 40, kBorderColor, kBorderOpacity);
+    assertBlendedPixel(40, 16, kBorderColor, kBorderOpacity);
+    assertBlendedPixel(40, 17, kBorderColor, kBorderOpacity);
+    assertBlendedPixel(40, 62, kBorderColor, kBorderOpacity);
+    assertBlendedPixel(40, 63, kBorderColor, kBorderOpacity);
+    EXPECT_EQ(GetPixel(surface.Get(), 19, 40), background);
+    EXPECT_EQ(GetPixel(surface.Get(), 78, 40), background);
+
+    Access::ClearMouseZoom(nativeControl);
+    ASSERT_FALSE(Access::IsMouseZooming(nativeControl));
+    ASSERT_EQ(Draw(surface.Get(), width, height), S_OK);
+    EXPECT_EQ(GetPixel(surface.Get(), 20, 40), background);
+    EXPECT_EQ(GetPixel(surface.Get(), 40, 40), background);
+
+    Access::StageMouseZoom(nativeControl, POINT{50, 40}, POINT{47, 37});
+    ASSERT_EQ(Draw(surface.Get(), width, height), S_OK);
+    for (int y = 37; y < 40; ++y)
+    {
+        for (int x = 47; x < 50; ++x)
+        {
+            assertBlendedPixel(x, y, kBorderColor, kBorderOpacity);
+        }
+    }
+    EXPECT_EQ(GetPixel(surface.Get(), 46, 37), background);
+}
+
 TEST(ActiveXActivation, CreatesControlThroughClassFactory)
 {
     ComApartment apartment;
@@ -3601,6 +3677,8 @@ TEST(ActiveXHosting, ResizesRepaintsAndRecreatesControl)
         {
             ATL::CComQIPtr<IMapWinGISControl3> rendererControl(hostedControl);
             ASSERT_NE(rendererControl.p, nullptr);
+            CMapWinGISControl& nativeControl =
+                mwg::activex::testing::MapWinGISControlTestAccess::Control(rendererControl.p);
             mwg::test::TempDirectory renderDirectory;
             const std::vector<mwg::Extent> renderRectangles{{0, 0, 10, 5}};
             const std::filesystem::path renderDataset =
@@ -3648,10 +3726,16 @@ TEST(ActiveXHosting, ResizesRepaintsAndRecreatesControl)
             BitmapSurface wheelNavigationSurface(resizedWidth, resizedHeight);
             BitmapSurface panNavigationSurface(resizedWidth, resizedHeight);
             BitmapSurface expectedNavigationSurface(resizedWidth, resizedHeight);
+            BitmapSurface rectangleZoomSurface(resizedWidth, resizedHeight);
+            BitmapSurface expectedRectangleZoomSurface(resizedWidth, resizedHeight);
+            BitmapSurface selectionOverlaySurface(resizedWidth, resizedHeight);
             ASSERT_TRUE(initialNavigationSurface.IsValid());
             ASSERT_TRUE(wheelNavigationSurface.IsValid());
             ASSERT_TRUE(panNavigationSurface.IsValid());
             ASSERT_TRUE(expectedNavigationSurface.IsValid());
+            ASSERT_TRUE(rectangleZoomSurface.IsValid());
+            ASSERT_TRUE(expectedRectangleZoomSurface.IsValid());
+            ASSERT_TRUE(selectionOverlaySurface.IsValid());
             ASSERT_EQ(navigationControl->FitToMap(), S_OK);
             ASSERT_TRUE(SUCCEEDED(viewObject->Draw(
                 DVASPECT_CONTENT,
@@ -3799,6 +3883,293 @@ TEST(ActiveXHosting, ResizesRepaintsAndRecreatesControl)
                     expectedFeaturePixel->x,
                     expectedFeaturePixel->y),
                 RGB(61, 122, 169));
+
+            constexpr int selectionHalfWidth = 24;
+            constexpr int selectionHalfHeight = 12;
+            const int selectionLeft = anchorX - selectionHalfWidth;
+            const int selectionTop = anchorY - selectionHalfHeight;
+            const int selectionRight = anchorX + selectionHalfWidth;
+            const int selectionBottom = anchorY + selectionHalfHeight;
+            const double rectangleZoomFactor = std::min(
+                static_cast<double>(resizedWidth) /
+                    (selectionRight - selectionLeft),
+                static_cast<double>(resizedHeight) /
+                    (selectionBottom - selectionTop));
+            mwg::Viewport expectedRectangleZoom(resizedWidth, resizedHeight);
+            ASSERT_TRUE(expectedRectangleZoom.FitExtent({0, 0, 10, 5}, 12.0));
+            ASSERT_TRUE(expectedRectangleZoom.ZoomAt(
+                {static_cast<double>(anchorX), static_cast<double>(anchorY)},
+                rectangleZoomFactor));
+            const auto expectRectangleZoomView = [&]()
+            {
+                const mwg::Viewport actualViewport =
+                    mwg::activex::testing::MapWinGISControlTestAccess::Viewport(
+                        nativeControl);
+                const auto actualCenter = actualViewport.Center();
+                const auto expectedCenter = expectedRectangleZoom.Center();
+                ASSERT_TRUE(actualCenter.has_value());
+                ASSERT_TRUE(expectedCenter.has_value());
+                EXPECT_NEAR(actualCenter->x, expectedCenter->x, 1.0e-10);
+                EXPECT_NEAR(actualCenter->y, expectedCenter->y, 1.0e-10);
+                const auto actualResolution = actualViewport.Resolution();
+                const auto expectedResolution = expectedRectangleZoom.Resolution();
+                ASSERT_TRUE(actualResolution.has_value());
+                ASSERT_TRUE(expectedResolution.has_value());
+                EXPECT_NEAR(*actualResolution, *expectedResolution, 1.0e-12);
+            };
+            ASSERT_EQ(navigationControl->FitToMap(), S_OK);
+            const POINT selectionStart{
+                dragStart.x - selectionHalfWidth,
+                dragStart.y - selectionHalfHeight};
+            const POINT selectionEnd{
+                dragStart.x + selectionHalfWidth,
+                dragStart.y + selectionHalfHeight};
+            ASSERT_EQ(
+                inputControl->OnWindowMessage(
+                    WM_LBUTTONDOWN,
+                    MK_LBUTTON | MK_SHIFT,
+                    MAKELPARAM(selectionStart.x, selectionStart.y),
+                    &inputResult),
+                S_OK);
+            ASSERT_EQ(
+                inputControl->OnWindowMessage(
+                    WM_MOUSEMOVE,
+                    MK_LBUTTON | MK_SHIFT,
+                    MAKELPARAM(selectionEnd.x, selectionEnd.y),
+                    &inputResult),
+                S_OK);
+            EXPECT_TRUE(
+                mwg::activex::testing::MapWinGISControlTestAccess::IsMouseZooming(
+                    nativeControl));
+            ASSERT_TRUE(SUCCEEDED(viewObject->Draw(
+                DVASPECT_CONTENT,
+                -1,
+                nullptr,
+                nullptr,
+                nullptr,
+                selectionOverlaySurface.Get(),
+                &rendererBounds,
+                nullptr,
+                nullptr,
+                0)));
+            EXPECT_TRUE(HasDifferentPixel(
+                initialNavigationSurface.Get(),
+                selectionOverlaySurface.Get(),
+                resizedWidth,
+                resizedHeight));
+            ASSERT_EQ(
+                inputControl->OnWindowMessage(
+                    WM_LBUTTONUP,
+                    0,
+                    MAKELPARAM(selectionEnd.x, selectionEnd.y),
+                    &inputResult),
+                S_OK);
+            EXPECT_FALSE(
+                mwg::activex::testing::MapWinGISControlTestAccess::IsMouseZooming(
+                    nativeControl));
+            ASSERT_TRUE(SUCCEEDED(viewObject->Draw(
+                DVASPECT_CONTENT,
+                -1,
+                nullptr,
+                nullptr,
+                nullptr,
+                rectangleZoomSurface.Get(),
+                &rendererBounds,
+                nullptr,
+                nullptr,
+                0)));
+            ASSERT_EQ(navigationControl->FitToMap(), S_OK);
+            ASSERT_EQ(
+                navigationControl->ZoomAt(
+                    anchorX,
+                    anchorY,
+                    rectangleZoomFactor),
+                S_OK);
+            ASSERT_TRUE(SUCCEEDED(viewObject->Draw(
+                DVASPECT_CONTENT,
+                -1,
+                nullptr,
+                nullptr,
+                nullptr,
+                expectedRectangleZoomSurface.Get(),
+                &rendererBounds,
+                nullptr,
+                nullptr,
+                0)));
+            EXPECT_FALSE(HasDifferentPixel(
+                rectangleZoomSurface.Get(),
+                expectedRectangleZoomSurface.Get(),
+                resizedWidth,
+                resizedHeight));
+            expectRectangleZoomView();
+
+            ASSERT_EQ(navigationControl->FitToMap(), S_OK);
+            ASSERT_EQ(
+                inputControl->OnWindowMessage(
+                    WM_LBUTTONDOWN,
+                    MK_LBUTTON | MK_SHIFT,
+                    MAKELPARAM(selectionEnd.x, selectionEnd.y),
+                    &inputResult),
+                S_OK);
+            ASSERT_EQ(
+                inputControl->OnWindowMessage(
+                    WM_MOUSEMOVE,
+                    MK_LBUTTON | MK_SHIFT,
+                    MAKELPARAM(selectionStart.x, selectionStart.y),
+                    &inputResult),
+                S_OK);
+            ASSERT_EQ(
+                inputControl->OnWindowMessage(
+                    WM_LBUTTONUP,
+                    0,
+                    MAKELPARAM(selectionStart.x, selectionStart.y),
+                    &inputResult),
+                S_OK);
+            ASSERT_TRUE(SUCCEEDED(viewObject->Draw(
+                DVASPECT_CONTENT,
+                -1,
+                nullptr,
+                nullptr,
+                nullptr,
+                rectangleZoomSurface.Get(),
+                &rendererBounds,
+                nullptr,
+                nullptr,
+                0)));
+            EXPECT_FALSE(HasDifferentPixel(
+                rectangleZoomSurface.Get(),
+                expectedRectangleZoomSurface.Get(),
+                resizedWidth,
+                resizedHeight));
+            expectRectangleZoomView();
+
+            ASSERT_EQ(navigationControl->FitToMap(), S_OK);
+            const POINT tinyStart{dragStart.x, dragStart.y};
+            const POINT tinyEnd{dragStart.x + 2, dragStart.y + 2};
+            ASSERT_EQ(
+                inputControl->OnWindowMessage(
+                    WM_LBUTTONDOWN,
+                    MK_LBUTTON | MK_SHIFT,
+                    MAKELPARAM(tinyStart.x, tinyStart.y),
+                    &inputResult),
+                S_OK);
+            ASSERT_EQ(
+                inputControl->OnWindowMessage(
+                    WM_MOUSEMOVE,
+                    MK_LBUTTON | MK_SHIFT,
+                    MAKELPARAM(tinyEnd.x, tinyEnd.y),
+                    &inputResult),
+                S_OK);
+            ASSERT_EQ(
+                inputControl->OnWindowMessage(
+                    WM_LBUTTONUP,
+                    0,
+                    MAKELPARAM(tinyEnd.x, tinyEnd.y),
+                    &inputResult),
+                S_OK);
+            EXPECT_FALSE(
+                mwg::activex::testing::MapWinGISControlTestAccess::IsMouseZooming(
+                    nativeControl));
+            ASSERT_TRUE(SUCCEEDED(viewObject->Draw(
+                DVASPECT_CONTENT,
+                -1,
+                nullptr,
+                nullptr,
+                nullptr,
+                rectangleZoomSurface.Get(),
+                &rendererBounds,
+                nullptr,
+                nullptr,
+                0)));
+            EXPECT_FALSE(HasDifferentPixel(
+                initialNavigationSurface.Get(),
+                rectangleZoomSurface.Get(),
+                resizedWidth,
+                resizedHeight));
+
+            ASSERT_EQ(navigationControl->FitToMap(), S_OK);
+            ASSERT_EQ(
+                inputControl->OnWindowMessage(
+                    WM_LBUTTONDOWN,
+                    MK_LBUTTON | MK_SHIFT,
+                    MAKELPARAM(selectionStart.x, selectionStart.y),
+                    &inputResult),
+                S_OK);
+            ASSERT_EQ(
+                inputControl->OnWindowMessage(
+                    WM_MOUSEMOVE,
+                    MK_LBUTTON | MK_SHIFT,
+                    MAKELPARAM(selectionEnd.x, selectionEnd.y),
+                    &inputResult),
+                S_OK);
+            ASSERT_EQ(
+                inputControl->OnWindowMessage(
+                    WM_MOUSEMOVE,
+                    0,
+                    MAKELPARAM(selectionEnd.x, selectionEnd.y),
+                    &inputResult),
+                S_OK);
+            EXPECT_FALSE(
+                mwg::activex::testing::MapWinGISControlTestAccess::IsMouseZooming(
+                    nativeControl));
+            ASSERT_TRUE(SUCCEEDED(viewObject->Draw(
+                DVASPECT_CONTENT,
+                -1,
+                nullptr,
+                nullptr,
+                nullptr,
+                rectangleZoomSurface.Get(),
+                &rendererBounds,
+                nullptr,
+                nullptr,
+                0)));
+            EXPECT_FALSE(HasDifferentPixel(
+                initialNavigationSurface.Get(),
+                rectangleZoomSurface.Get(),
+                resizedWidth,
+                resizedHeight));
+
+            ASSERT_EQ(navigationControl->FitToMap(), S_OK);
+            ASSERT_EQ(
+                inputControl->OnWindowMessage(
+                    WM_LBUTTONDOWN,
+                    MK_LBUTTON | MK_SHIFT,
+                    MAKELPARAM(selectionStart.x, selectionStart.y),
+                    &inputResult),
+                S_OK);
+            ASSERT_EQ(
+                inputControl->OnWindowMessage(
+                    WM_MOUSEMOVE,
+                    MK_LBUTTON | MK_SHIFT,
+                    MAKELPARAM(selectionEnd.x, selectionEnd.y),
+                    &inputResult),
+                S_OK);
+            ASSERT_EQ(
+                inputControl->OnWindowMessage(
+                    WM_CAPTURECHANGED,
+                    0,
+                    0,
+                    &inputResult),
+                S_OK);
+            EXPECT_FALSE(
+                mwg::activex::testing::MapWinGISControlTestAccess::IsMouseZooming(
+                    nativeControl));
+            ASSERT_TRUE(SUCCEEDED(viewObject->Draw(
+                DVASPECT_CONTENT,
+                -1,
+                nullptr,
+                nullptr,
+                nullptr,
+                rectangleZoomSurface.Get(),
+                &rendererBounds,
+                nullptr,
+                nullptr,
+                0)));
+            EXPECT_FALSE(HasDifferentPixel(
+                initialNavigationSurface.Get(),
+                rectangleZoomSurface.Get(),
+                resizedWidth,
+                resizedHeight));
             ASSERT_EQ(navigationControl->FitToMap(), S_OK);
 
             ATL::CComBSTR openGlPreference(L"OpenGL");

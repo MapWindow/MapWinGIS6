@@ -118,6 +118,33 @@ namespace mwg::activex::testing
             return control._view.GetViewport().Resolution().value();
         }
 
+        [[nodiscard]] static mwg::Viewport Viewport(const CMapWinGISControl& control)
+        {
+            return control._view.GetViewport();
+        }
+
+        [[nodiscard]] static bool IsMouseZooming(const CMapWinGISControl& control) noexcept
+        {
+            return control._isMouseZooming;
+        }
+
+        static void StageMouseZoom(
+            CMapWinGISControl& control,
+            const POINT start,
+            const POINT end) noexcept
+        {
+            control._mouseZoomStart = start;
+            control._mouseZoomEnd = end;
+            control._isMouseZooming = true;
+        }
+
+        static void ClearMouseZoom(CMapWinGISControl& control) noexcept
+        {
+            control._isMouseZooming = false;
+            control._mouseZoomStart = {};
+            control._mouseZoomEnd = {};
+        }
+
         static bool PanDuringDrag(CMapWinGISControl& control, const double pixels)
         {
             return control._view.Pan(pixels * Resolution(control), 0.0);
