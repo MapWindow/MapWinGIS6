@@ -1837,6 +1837,87 @@ TEST_F(ActiveXMapTest, MouseZoomCentersTheSelectedMapArea)
     EXPECT_GE(visibleExtent.yMax + containmentTolerance, selection.yMax);
 }
 
+TEST_F(ActiveXMapTest, MouseModeClickZoomKeepsThePointerAnchored)
+{
+    using Access = mwg::activex::testing::MapWinGISControlTestAccess;
+    ASSERT_EQ(LoadRectangles({{0, 0, 10, 5}}), S_OK);
+    ASSERT_EQ(Resize(320, 240), S_OK);
+    ComPtr<IMapWinGISControl6> modes;
+    ASSERT_EQ(_control.As(&modes), S_OK);
+    ASSERT_EQ(modes->FitToMap(), S_OK);
+    ASSERT_EQ(modes->put_MouseMode(1), S_OK);
+    CMapWinGISControl& native = Access::Control(_control.Get());
+    const POINT point{100, 80};
+    const auto before = Access::Viewport(native);
+    const auto anchor = before.ScreenToMap({100.0, 80.0});
+    ASSERT_TRUE(anchor.has_value());
+    Access::StageMousePress(native, point);
+    LRESULT result = 0;
+    ASSERT_EQ(_window->OnWindowMessage(WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y), &result), S_OK);
+    const auto after = Access::Viewport(native);
+    EXPECT_LT(after.Resolution().value(), before.Resolution().value());
+    const auto screen = after.MapToScreen(*anchor);
+    ASSERT_TRUE(screen.has_value());
+    EXPECT_NEAR(screen->x, 100.0, 1e-6);
+    EXPECT_NEAR(screen->y, 80.0, 1e-6);
+
+    Access::StageMousePress(native, point, true);
+    ASSERT_EQ(_window->OnWindowMessage(WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y), &result), S_OK);
+    EXPECT_GT(Access::Resolution(native), after.Resolution().value());
+}
+
+TEST_F(ActiveXMapTest, MouseModeChangeCancelsAnInProgressRectangle)
+{
+    using Access = mwg::activex::testing::MapWinGISControlTestAccess;
+    ASSERT_EQ(LoadRectangles({{0, 0, 10, 5}}), S_OK);
+    ASSERT_EQ(Resize(320, 240), S_OK);
+    ComPtr<IMapWinGISControl6> modes;
+    ASSERT_EQ(_control.As(&modes), S_OK);
+    ASSERT_EQ(modes->FitToMap(), S_OK);
+    ASSERT_EQ(modes->put_MouseMode(1), S_OK);
+    CMapWinGISControl& native = Access::Control(_control.Get());
+    const double resolution = Access::Resolution(native);
+    Access::StageMousePress(native, POINT{100, 80});
+    LRESULT result = 0;
+    ASSERT_EQ(_window->OnWindowMessage(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(150, 110), &result), S_OK);
+    EXPECT_TRUE(Access::IsMouseZooming(native));
+    ASSERT_EQ(modes->put_MouseMode(2), S_OK);
+    EXPECT_FALSE(Access::IsMouseZooming(native));
+    (void)_window->OnWindowMessage(WM_LBUTTONUP, 0, MAKELPARAM(150, 110), &result);
+    EXPECT_DOUBLE_EQ(Access::Resolution(native), resolution);
+}
+
+TEST_F(ActiveXMapTest, SpaceAcceleratorAndFocusLossRestoreSelectedMode)
+{
+    using Access = mwg::activex::testing::MapWinGISControlTestAccess;
+    using mwg::activex::MouseMode;
+    ComPtr<IMapWinGISControl6> modes;
+    ASSERT_EQ(_control.As(&modes), S_OK);
+    ComPtr<IOleInPlaceActiveObject> active;
+    ASSERT_EQ(_control.As(&active), S_OK);
+    CMapWinGISControl& native = Access::Control(_control.Get());
+    ASSERT_EQ(modes->put_MouseMode(1), S_OK);
+    MSG key{};
+    key.message = WM_KEYDOWN;
+    key.wParam = VK_SPACE;
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    EXPECT_EQ(Access::EffectiveMouseMode(native), MouseMode::Pan);
+    ASSERT_EQ(modes->put_MouseMode(2), S_OK);
+    EXPECT_EQ(Access::EffectiveMouseMode(native), MouseMode::Pan);
+    LONG selected = -1;
+    ASSERT_EQ(modes->get_MouseMode(&selected), S_OK);
+    EXPECT_EQ(selected, 2);
+    key.message = WM_KEYUP;
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    EXPECT_EQ(Access::EffectiveMouseMode(native), MouseMode::ZoomOut);
+    key.message = WM_KEYDOWN;
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    LRESULT result = 0;
+    (void)_window->OnWindowMessage(WM_KILLFOCUS, 0, 0, &result);
+    EXPECT_EQ(Access::EffectiveMouseMode(native), MouseMode::ZoomOut);
+}
+
 TEST_F(ActiveXMapTest, ClosingTheControlFromTheLoadCommitViewChangeIsSafe)
 {
     class ClosingViewChangeSink final :
@@ -2468,12 +2549,14 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     ComPtr<IMapWinGISControl3> third;
     ComPtr<IMapWinGISControl4> fourth;
     ComPtr<IMapWinGISControl5> fifth;
+    ComPtr<IMapWinGISControl6> sixth;
     ComPtr<IMapWinGISControlProjection> projection;
     ASSERT_EQ(_control.As(&first), S_OK);
     ASSERT_EQ(_control.As(&second), S_OK);
     ASSERT_EQ(_control.As(&third), S_OK);
     ASSERT_EQ(_control.As(&fourth), S_OK);
     ASSERT_EQ(_control.As(&fifth), S_OK);
+    ASSERT_EQ(_control.As(&sixth), S_OK);
     ASSERT_EQ(_control.As(&projection), S_OK);
     ComPtr<IUnknown> identity;
     ASSERT_EQ(fourth.As(&identity), S_OK);
@@ -2489,6 +2572,9 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     other.Reset();
     ASSERT_EQ(fifth.As(&other), S_OK);
     EXPECT_EQ(identity.Get(), other.Get());
+    other.Reset();
+    ASSERT_EQ(sixth.As(&other), S_OK);
+    EXPECT_EQ(identity.Get(), other.Get());
 
     const IID firstIid{0x1B6D4167, 0xB2D7, 0x4AE4, {0x8F, 0x88, 0x92, 0xC5, 0x75, 0xBF, 0x4A, 0xF7}};
     const IID secondIid{0x2C386A29, 0xC378, 0x45C1, {0xB8, 0xD5, 0x56, 0x24, 0x50, 0x0C, 0xCF, 0xF2}};
@@ -2498,6 +2584,8 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     EXPECT_TRUE(IsEqualIID(__uuidof(IMapWinGISControl3), thirdIid));
     const IID fifthIid{0x4F8CE31A, 0x60D1, 0x4B9D, {0xA4, 0xAF, 0x2C, 0x80, 0xC5, 0xF6, 0x3A, 0x91}};
     EXPECT_TRUE(IsEqualIID(__uuidof(IMapWinGISControl5), fifthIid));
+    const IID sixthIid{0x3481B2DB, 0x11CE, 0x4563, {0xB0, 0x7E, 0x4C, 0x7B, 0xCE, 0xC7, 0x2C, 0xEB}};
+    EXPECT_TRUE(IsEqualIID(__uuidof(IMapWinGISControl6), sixthIid));
     const IID projectionIid{0x26717861, 0xE47D, 0x4326,
                             {0x94, 0x14, 0xFC, 0xF2, 0xE9, 0x04, 0xB7, 0x0D}};
     EXPECT_TRUE(IsEqualIID(
@@ -2512,7 +2600,7 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
         {L"ZoomToLayer", 14}, {L"LayerCount", 15},
         {L"LoadVectorDatasetEx", 16}, {L"GetLayerId", 17},
         {L"BeginLoadVectorDataset", 18}, {L"CancelLoadVectorDataset", 19},
-        {L"EndLoadVectorDataset", 20}};
+        {L"EndLoadVectorDataset", 20}, {L"MouseMode", 21}};
     for (const auto& member : members)
     {
         std::wstring name(member.name);
@@ -2537,6 +2625,70 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     EXPECT_EQ(result.lVal, 1);
 }
 
+TEST_F(ActiveXMapTest, MouseModeDefaultsToPanAndRejectsUnsupportedValues)
+{
+    ComPtr<IMapWinGISControl6> control;
+    ASSERT_EQ(_control.As(&control), S_OK);
+
+    LONG actual = -1;
+    ASSERT_EQ(control->get_MouseMode(&actual), S_OK);
+    EXPECT_EQ(actual, 0);
+
+    for (const LONG mode : {1L, 2L, 0L})
+    {
+        ASSERT_EQ(control->put_MouseMode(mode), S_OK) << mode;
+        ASSERT_EQ(control->get_MouseMode(&actual), S_OK);
+        EXPECT_EQ(actual, mode);
+    }
+
+    ASSERT_EQ(control->put_MouseMode(2), S_OK);
+    for (const LONG mode : {(std::numeric_limits<LONG>::min)(), -1L, 3L,
+                            (std::numeric_limits<LONG>::max)()})
+    {
+        EXPECT_EQ(control->put_MouseMode(mode), E_INVALIDARG) << mode;
+        ASSERT_EQ(control->get_MouseMode(&actual), S_OK);
+        EXPECT_EQ(actual, 2) << mode;
+    }
+}
+
+TEST_F(ActiveXMapTest, MouseModeIsAvailableThroughDefaultDispatch)
+{
+    ComPtr<IDispatch> dispatch;
+    ASSERT_EQ(_control.As(&dispatch), S_OK);
+    UINT typeInfoCount = 0;
+    ASSERT_EQ(dispatch->GetTypeInfoCount(&typeInfoCount), S_OK);
+    ASSERT_EQ(typeInfoCount, 1U);
+    ComPtr<ITypeInfo> typeInfo;
+    ASSERT_EQ(dispatch->GetTypeInfo(0, LOCALE_USER_DEFAULT, &typeInfo), S_OK);
+    TYPEATTR* attributes = nullptr;
+    ASSERT_EQ(typeInfo->GetTypeAttr(&attributes), S_OK);
+    EXPECT_TRUE(IsEqualIID(attributes->guid, __uuidof(IMapWinGISControl6)));
+    typeInfo->ReleaseTypeAttr(attributes);
+
+    std::wstring nameStorage(L"MouseMode");
+    LPOLESTR name = nameStorage.data();
+    DISPID id = DISPID_UNKNOWN;
+    ASSERT_EQ(dispatch->GetIDsOfNames(IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id), S_OK);
+    ASSERT_EQ(id, 21);
+    DISPPARAMS noArguments{};
+    ATL::CComVariant result;
+    ASSERT_EQ(dispatch->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET,
+        &noArguments, &result, nullptr, nullptr), S_OK);
+    ASSERT_EQ(result.vt, VT_I4);
+    EXPECT_EQ(result.lVal, 0);
+
+    DISPID propertyPut = DISPID_PROPERTYPUT;
+    ATL::CComVariant argument(1L);
+    DISPPARAMS parameters{&argument, &propertyPut, 1, 1};
+    ASSERT_EQ(dispatch->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT,
+        &parameters, nullptr, nullptr, nullptr), S_OK);
+    result.Clear();
+    ASSERT_EQ(dispatch->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET,
+        &noArguments, &result, nullptr, nullptr), S_OK);
+    ASSERT_EQ(result.vt, VT_I4);
+    EXPECT_EQ(result.lVal, 1);
+}
+
 
 TEST_F(ActiveXMapTest, ExposesClassInfoAndGdalTypeInformation)
 {
@@ -2554,7 +2706,28 @@ TEST_F(ActiveXMapTest, ExposesClassInfoAndGdalTypeInformation)
     TYPEATTR* coclassAttributes = nullptr;
     ASSERT_EQ(coclassInfo->GetTypeAttr(&coclassAttributes), S_OK);
     EXPECT_TRUE(IsEqualGUID(coclassAttributes->guid, __uuidof(MapWinGISControl)));
+    const UINT interfaceCount = coclassAttributes->cImplTypes;
     coclassInfo->ReleaseTypeAttr(coclassAttributes);
+    bool foundDefaultInterface = false;
+    for (UINT index = 0; index < interfaceCount; ++index)
+    {
+        INT flags = 0;
+        ASSERT_EQ(coclassInfo->GetImplTypeFlags(index, &flags), S_OK);
+        if ((flags & IMPLTYPEFLAG_FDEFAULT) == 0 || (flags & IMPLTYPEFLAG_FSOURCE) != 0)
+        {
+            continue;
+        }
+        HREFTYPE reference{};
+        ASSERT_EQ(coclassInfo->GetRefTypeOfImplType(index, &reference), S_OK);
+        ComPtr<ITypeInfo> defaultInfo;
+        ASSERT_EQ(coclassInfo->GetRefTypeInfo(reference, &defaultInfo), S_OK);
+        TYPEATTR* defaultAttributes = nullptr;
+        ASSERT_EQ(defaultInfo->GetTypeAttr(&defaultAttributes), S_OK);
+        EXPECT_TRUE(IsEqualIID(defaultAttributes->guid, __uuidof(IMapWinGISControl6)));
+        defaultInfo->ReleaseTypeAttr(defaultAttributes);
+        foundDefaultInterface = true;
+    }
+    EXPECT_TRUE(foundDefaultInterface);
 
     ComPtr<IMapWinGISControlGdal> gdal;
     ASSERT_EQ(_control.As(&gdal), S_OK);

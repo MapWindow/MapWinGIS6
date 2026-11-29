@@ -85,6 +85,8 @@
     <ClInclude Include="GdalEventSource.h" />
     <ClInclude Include="GdalOperationDispatcher.h" />
     <ClInclude Include="GdiVectorLayerRenderer.h" />
+    <ClInclude Include="InteractionCursors.h" />
+    <ClInclude Include="MapInteractionController.h" />
     <ClInclude Include="MapWinGISControl.h" />
     <ClInclude Include="OpenGlVectorLayerRenderer.h" />
     <ClInclude Include="PanBlit.h" />

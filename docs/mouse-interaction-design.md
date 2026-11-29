@@ -1,0 +1,39 @@
+# Mouse interaction design
+
+`MapView` owns navigation and viewport transformations. The ActiveX control
+adapts host input, capture, cursors and painting; it keeps the existing cached
+pan and rectangle overlay paths. A window-independent interaction controller
+owns the selected and effective mode and recognizes gestures.
+
+A press enters `Pressed`; movement beyond the host-supplied drag metrics enters
+`Dragging`. Release produces a click or completes the selected drag; capture
+loss, focus loss and mode changes cancel the gesture. Control-click takes
+priority for zoom-out clicks. Shift-drag in Pan and a ZoomIn drag use the
+existing rectangle overlay. Space temporarily selects Pan without changing the
+host-selected mode. Mode changes while Space is down update the selected mode
+but leave Pan effective until Space is released.
+
+The host forwards mouse messages to the controller and applies its decisions
+through `MapView`. It owns capture and resets gesture state before releasing it.
+Keyboard handling must cover both windowed and windowless in-place activation,
+including the active object's accelerator path and focus loss. Cursor selection
+is centralized and cached separately from rendering. The control requests focus
+on mouse press, accepts Space through both window messages and
+`IOleInPlaceActiveObject::TranslateAccelerator`, and clears the override on
+focus loss. Cached monochrome cursors provide open and closed hands and
+zoom-in and zoom-out magnifiers, with system-cursor fallbacks.
+
+A new derived automation interface adds `MouseMode` without altering published
+interfaces or their DISPIDs. Its getter reports the selected mode; invalid and
+reserved modes are rejected. Only Pan, ZoomIn and ZoomOut are exposed as usable.
+
+Controller tests cover threshold, gesture cancellation, overrides and mode
+changes independently of Windows. ActiveX tests cover interface discovery,
+direct accelerator routing, cancellation and existing zoom and pan behavior;
+the normal Debug x64 build and non-interactive test suite provide regression
+coverage.
+
+The registered-host regression currently fails in its GDAL retry-timer check
+before it reaches the input checks; the same failure occurs on the unchanged
+development build. Actual WinForms keyboard routing and visual cursor behavior
+still need host verification in addition to the direct accelerator tests.

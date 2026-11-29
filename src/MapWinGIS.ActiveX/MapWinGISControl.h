@@ -27,6 +27,7 @@
 #include "FrameBuffer.h"
 #include "GdalDispatchWindow.h"
 #include "GdalEventSource.h"
+#include "MapInteractionController.h"
 #include "VectorLayerRenderer.h"
 
 namespace mwg::activex::testing
@@ -60,8 +61,8 @@ class ATL_NO_VTABLE CMapWinGISControl :
     // Load the default dispatch type information from this OCX, not a
     // potentially older registered copy of the same type library.
     public ATL::IDispatchImpl<
-        IMapWinGISControl5,
-        &IID_IMapWinGISControl5,
+        IMapWinGISControl6,
+        &IID_IMapWinGISControl6,
         &LIBID_MapWinGISActiveXLib,
         0xFFFF,
         0xFFFF>,
@@ -86,6 +87,7 @@ public:
     DECLARE_PROTECT_FINAL_CONSTRUCT()
 
     BEGIN_COM_MAP(CMapWinGISControl)
+        COM_INTERFACE_ENTRY(IMapWinGISControl6)
         COM_INTERFACE_ENTRY(IMapWinGISControl5)
         COM_INTERFACE_ENTRY(IMapWinGISControl4)
         COM_INTERFACE_ENTRY(IMapWinGISControl3)
@@ -98,7 +100,7 @@ public:
         COM_INTERFACE_ENTRY(IProvideClassInfo2)
         COM_INTERFACE_ENTRY(IPersistPropertyBag)
         COM_INTERFACE_ENTRY(IConnectionPointContainer)
-        COM_INTERFACE_ENTRY2(IDispatch, IMapWinGISControl5)
+        COM_INTERFACE_ENTRY2(IDispatch, IMapWinGISControl6)
         COM_INTERFACE_ENTRY(IViewObjectEx)
         COM_INTERFACE_ENTRY(IViewObject2)
         COM_INTERFACE_ENTRY(IViewObject)
@@ -126,6 +128,11 @@ public:
         MESSAGE_HANDLER(WM_MOUSEMOVE, OnMouseMove)
         MESSAGE_HANDLER(WM_LBUTTONUP, OnLButtonUp)
         MESSAGE_HANDLER(WM_MOUSEWHEEL, OnMouseWheel)
+        MESSAGE_HANDLER(WM_KEYDOWN, OnKeyDown)
+        MESSAGE_HANDLER(WM_KEYUP, OnKeyUp)
+        MESSAGE_HANDLER(WM_KILLFOCUS, OnKillFocus)
+        MESSAGE_HANDLER(WM_GETDLGCODE, OnGetDlgCode)
+        MESSAGE_HANDLER(WM_SETCURSOR, OnSetCursor)
         MESSAGE_HANDLER(WM_CAPTURECHANGED, OnCaptureChanged)
         MESSAGE_HANDLER(WM_CANCELMODE, OnCancelMode)
         MESSAGE_HANDLER(WM_SIZE, OnSize)
@@ -138,6 +145,9 @@ public:
 
     STDMETHOD(Load)(IStream* stream) override;
     STDMETHOD(InterfaceSupportsErrorInfo)(REFIID interfaceId) override;
+    STDMETHOD(get_MouseMode)(LONG* mode) override;
+    STDMETHOD(put_MouseMode)(LONG mode) override;
+    STDMETHOD(TranslateAccelerator)(LPMSG message) override;
     STDMETHOD(get_CoreInitialized)(VARIANT_BOOL* initialized) override;
     STDMETHOD(LoadVectorDataset)(BSTR path) override;
     STDMETHOD(ClearLayers)() override;
@@ -203,6 +213,11 @@ public:
     LRESULT OnMouseMove(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnLButtonUp(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnMouseWheel(UINT, WPARAM, LPARAM, BOOL& handled);
+    LRESULT OnKeyDown(UINT, WPARAM, LPARAM, BOOL& handled);
+    LRESULT OnKeyUp(UINT, WPARAM, LPARAM, BOOL& handled);
+    LRESULT OnKillFocus(UINT, WPARAM, LPARAM, BOOL& handled);
+    LRESULT OnGetDlgCode(UINT, WPARAM, LPARAM, BOOL& handled);
+    LRESULT OnSetCursor(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnCaptureChanged(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnCancelMode(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnSize(UINT, WPARAM, LPARAM, BOOL& handled);
@@ -227,6 +242,9 @@ private:
     bool ResizeView(LONG width, LONG height) noexcept;
     bool CaptureMouse() noexcept;
     void ReleaseMouseCapture() noexcept;
+    void CancelInteraction() noexcept;
+    void UpdateInteractionCursor() noexcept;
+    void SetSpaceOverride(bool down) noexcept;
     void CancelMousePan() noexcept;
     /// Resets drag state before releasing capture; does not request a redraw.
     void CancelMouseZoom() noexcept;
@@ -278,6 +296,7 @@ private:
         bool retainRendererBuffers);
 
     mwg::MapView _view;
+    mwg::activex::MapInteractionController _interaction;
     LONGLONG _featureCount = 0;
     mwg::activex::FrameBuffer _frameBuffer;
     mwg::activex::FrameBuffer _layerCache;

@@ -15,6 +15,7 @@ set(MWG_ACTIVEX_SHARED_SOURCES
     ComConversion.cpp
     GdalOperationDispatcher.cpp
     GdiVectorLayerRenderer.cpp
+    MapInteractionController.cpp
     OpenGlVectorLayerRenderer.cpp
     VectorLayerRenderer.cpp
     ViewTransform.cpp
@@ -32,6 +33,8 @@ set(MWG_ACTIVEX_HEADERS
     GdalEventSource.h
     GdalOperationDispatcher.h
     GdiVectorLayerRenderer.h
+    InteractionCursors.h
+    MapInteractionController.h
     MapWinGISControl.h
     OpenGlVectorLayerRenderer.h
     PanBlit.h

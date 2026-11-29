@@ -60,6 +60,7 @@
     <ClCompile Include="ComConversionTests.cpp" />
     <ClCompile Include="FrameBufferTests.cpp" />
     <ClCompile Include="GdalOperationDispatcherTests.cpp" />
+    <ClCompile Include="MapInteractionControllerTests.cpp" />
     <ClCompile Include="..\MapWinGIS.Core.Tests\Main.cpp" />
     <ClCompile Include="RenderingBaselineTests.cpp" />
     <ClCompile Include="..\MapWinGIS.Core.Tests\TestData.cpp" />

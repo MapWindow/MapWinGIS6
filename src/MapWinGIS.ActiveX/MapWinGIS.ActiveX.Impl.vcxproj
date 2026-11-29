@@ -50,6 +50,7 @@
     <ClInclude Include="FrameBuffer.h" />
     <ClInclude Include="GdalOperationDispatcher.h" />
     <ClInclude Include="GdiVectorLayerRenderer.h" />
+    <ClInclude Include="MapInteractionController.h" />
     <ClInclude Include="OpenGlVectorLayerRenderer.h" />
     <ClInclude Include="VectorLayerRenderer.h" />
     <ClInclude Include="VectorRenderBackend.h" />
@@ -61,6 +62,7 @@
     <ClCompile Include="FrameBuffer.cpp" />
     <ClCompile Include="GdalOperationDispatcher.cpp" />
     <ClCompile Include="GdiVectorLayerRenderer.cpp" />
+    <ClCompile Include="MapInteractionController.cpp" />
     <ClCompile Include="OpenGlVectorLayerRenderer.cpp" />
     <ClCompile Include="VectorLayerRenderer.cpp" />
     <ClCompile Include="ViewTransform.cpp" />

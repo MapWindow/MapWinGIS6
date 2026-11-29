@@ -128,6 +128,19 @@ namespace mwg::activex::testing
             return control._isMouseZooming;
         }
 
+        static void StageMousePress(CMapWinGISControl& control, POINT point, bool ctrl = false, bool shift = false) noexcept
+        {
+            control._interaction.MouseDown(point.x, point.y, ctrl, shift);
+            control._lastPanPoint = point;
+            control._mouseZoomStart = point;
+            control._mouseZoomEnd = point;
+        }
+
+        [[nodiscard]] static MouseMode EffectiveMouseMode(const CMapWinGISControl& control) noexcept
+        {
+            return control._interaction.EffectiveMode();
+        }
+
         static void StageMouseZoom(
             CMapWinGISControl& control,
             const POINT start,
