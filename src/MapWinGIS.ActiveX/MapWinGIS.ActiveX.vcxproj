@@ -66,6 +66,7 @@
     </ResourceCompile>
     <Link>
       <ModuleDefinitionFile>MapWinGIS.ActiveX.def</ModuleDefinitionFile>
+      <AdditionalDependencies>msimg32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
 

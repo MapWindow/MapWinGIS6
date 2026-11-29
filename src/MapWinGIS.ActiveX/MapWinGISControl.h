@@ -228,6 +228,16 @@ private:
     bool CaptureMouse() noexcept;
     void ReleaseMouseCapture() noexcept;
     void CancelMousePan() noexcept;
+    /// Resets drag state before releasing capture; does not request a redraw.
+    void CancelMouseZoom() noexcept;
+    /// Completes a drag on button-up and applies zoom only when the rectangle
+    /// is at least 4x4 pixels; requests a redraw to erase the overlay.
+    void EndMouseZoom(bool applyZoom) noexcept;
+    /// Clamps drag endpoints to the viewport edges; the far edge is an
+    /// exclusive pixel bound.
+    [[nodiscard]] POINT ClampMousePointToViewport(POINT point) const noexcept;
+    /// Draws the active drag rectangle relative to the supplied frame bounds.
+    void DrawMouseZoomRectangle(HDC dc, const RECT& bounds) const noexcept;
 
     /// Ends an active drag pan through every termination path (button-up,
     /// capture loss, cancel mode, button released): stops panning,
@@ -293,4 +303,7 @@ private:
         std::shared_ptr<VectorLoadState>> _vectorLoadOperations;
     POINT _lastPanPoint{};
     bool _isPanning = false;
+    POINT _mouseZoomStart{};
+    POINT _mouseZoomEnd{};
+    bool _isMouseZooming = false;
 };

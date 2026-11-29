@@ -81,7 +81,7 @@ target_link_libraries(MapWinGIS.ActiveX PRIVATE
     MapWinGIS::Core
     MapWinGIS.ActiveX.Interface.Generated
     # Explicit Windows dependencies of the COM, registration, and rendering code.
-    ole32 oleaut32 uuid user32 gdi32 advapi32 kernel32
+    ole32 oleaut32 uuid user32 gdi32 msimg32 advapi32 kernel32
 )
 
 target_compile_definitions(MapWinGIS.ActiveX PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:_ATL_APARTMENT_THREADED>")

@@ -109,6 +109,10 @@ internal sealed class MainForm : Form
         toolbar.Items.Add(new ToolStripSeparator());
         AddToolButton(toolbar, "Recreate", RecreateManually, "Recreate the ActiveX control.");
         AddToolButton(toolbar, "Repaint", RequestManualRepaint, "Request a repaint of the control.");
+        toolbar.Items.Add(new ToolStripLabel("Shift-drag: zoom")
+        {
+            ToolTipText = "Hold Shift and drag a rectangle on the map to zoom to that area."
+        });
 
         var layerPanel = new Panel { Dock = DockStyle.Fill };
         _layerList = new ListView
