@@ -2263,6 +2263,8 @@ POINT CMapWinGISControl::ClampMousePointToViewport(POINT point) const noexcept
         return point;
     }
 
+    // Pixel coordinates end at width - 1 and height - 1, but drag endpoints
+    // may lie on the exclusive far edge so a selection can reach the boundary.
     point.x = std::clamp<LONG>(point.x, 0, viewport.Width());
     point.y = std::clamp<LONG>(point.y, 0, viewport.Height());
     return point;
@@ -2404,7 +2406,15 @@ void CMapWinGISControl::DrawMouseZoomRectangle(
 
 void CMapWinGISControl::CancelMouseZoom() noexcept
 {
-    EndMouseZoom(false);
+    if (!_isMouseZooming)
+    {
+        return;
+    }
+
+    _isMouseZooming = false;
+    _mouseZoomStart = {};
+    _mouseZoomEnd = {};
+    ReleaseMouseCapture();
 }
 
 void CMapWinGISControl::EndMouseZoom(const bool applyZoom) noexcept
@@ -2416,10 +2426,7 @@ void CMapWinGISControl::EndMouseZoom(const bool applyZoom) noexcept
 
     const POINT start = _mouseZoomStart;
     const POINT end = _mouseZoomEnd;
-    _isMouseZooming = false;
-    _mouseZoomStart = {};
-    _mouseZoomEnd = {};
-    ReleaseMouseCapture();
+    CancelMouseZoom();
 
     constexpr LONG kMinimumRectangleSize = 4;
     const LONG left = std::min(start.x, end.x);
@@ -2441,13 +2448,36 @@ void CMapWinGISControl::EndMouseZoom(const bool applyZoom) noexcept
             const mwg::ScreenPoint center{
                 (static_cast<double>(left) + right) / 2.0,
                 (static_cast<double>(top) + bottom) / 2.0};
-            bool changed = false;
-            const HRESULT result = RunViewOperation(
-                [this, center, factor]() { return _view.ZoomAt(center, factor); },
-                changed);
-            if (SUCCEEDED(result) && changed)
+            const std::optional<mwg::MapPoint> selectionCenter =
+                viewport.ScreenToMap(center);
+            if (selectionCenter.has_value())
             {
-                InvalidateLayerCache();
+                bool changed = false;
+                const HRESULT result = RunViewOperation(
+                    [this, center, factor, selectionCenter = *selectionCenter]()
+                    {
+                        if (!_view.ZoomAt(center, factor))
+                        {
+                            return false;
+                        }
+
+                        const std::optional<mwg::MapPoint> zoomedCenter =
+                            _view.GetViewport().Center();
+                        if (!zoomedCenter.has_value())
+                        {
+                            return true;
+                        }
+
+                        static_cast<void>(_view.Pan(
+                            selectionCenter.x - zoomedCenter->x,
+                            selectionCenter.y - zoomedCenter->y));
+                        return true;
+                    },
+                    changed);
+                if (SUCCEEDED(result) && changed)
+                {
+                    InvalidateLayerCache();
+                }
             }
         }
     }
@@ -2542,6 +2572,7 @@ LRESULT CMapWinGISControl::OnMouseMove(
         if ((wParam & MK_LBUTTON) == 0)
         {
             CancelMouseZoom();
+            FireViewChange();
             handled = TRUE;
             return 0;
         }
@@ -2654,6 +2685,7 @@ LRESULT CMapWinGISControl::OnMouseWheel(
     if (_isMouseZooming)
     {
         CancelMouseZoom();
+        FireViewChange();
     }
 
     const int wheelDelta = GET_WHEEL_DELTA_WPARAM(wParam);
@@ -2698,7 +2730,12 @@ LRESULT CMapWinGISControl::OnCaptureChanged(
     BOOL& handled)
 {
     EndMousePan();
+    const bool mouseZoomCancelled = _isMouseZooming;
     CancelMouseZoom();
+    if (mouseZoomCancelled)
+    {
+        FireViewChange();
+    }
     handled = TRUE;
     return 0;
 }
@@ -2710,7 +2747,12 @@ LRESULT CMapWinGISControl::OnCancelMode(
     BOOL& handled)
 {
     EndMousePan();
+    const bool mouseZoomCancelled = _isMouseZooming;
     CancelMouseZoom();
+    if (mouseZoomCancelled)
+    {
+        FireViewChange();
+    }
     handled = TRUE;
     return 0;
 }
@@ -2736,10 +2778,15 @@ LRESULT CMapWinGISControl::OnSize(
     BOOL& handled)
 {
     _gdalEvents.OnSize();
+    const bool mouseZoomCancelled = _isMouseZooming;
     CancelMouseZoom();
     if (ResizeView(LOWORD(lParam), HIWORD(lParam)))
     {
         InvalidateLayerCache();
+        FireViewChange();
+    }
+    else if (mouseZoomCancelled)
+    {
         FireViewChange();
     }
     handled = TRUE;
@@ -2929,6 +2976,7 @@ void CMapWinGISControl::PrepareFillMeshesInBackground() noexcept
 STDMETHODIMP CMapWinGISControl::Close(const DWORD saveOption)
 {
     CancelMousePan();
+    CancelMouseZoom();
     _renderer.InvalidateSceneCache();
     _renderer.ConfigureFillMeshPreparation(nullptr, nullptr);
     if (_fillMeshPreparationDispatch != nullptr)
@@ -2970,6 +3018,8 @@ STDMETHODIMP CMapWinGISControl::SetObjectRects(LPCRECT position, LPCRECT clip)
         ATL::IOleInPlaceObjectWindowlessImpl<CMapWinGISControl>::SetObjectRects(position, clip);
     if (SUCCEEDED(result) && m_bWndLess)
     {
+        const bool mouseZoomCancelled = _isMouseZooming;
+        CancelMouseZoom();
         const LONGLONG width = static_cast<LONGLONG>(position->right) - position->left;
         const LONGLONG height = static_cast<LONGLONG>(position->bottom) - position->top;
         if (ResizeView(
@@ -2977,6 +3027,10 @@ STDMETHODIMP CMapWinGISControl::SetObjectRects(LPCRECT position, LPCRECT clip)
                 static_cast<LONG>(std::clamp<LONGLONG>(height, 0, mwg::Viewport::kMaxDimension))))
         {
             InvalidateLayerCache();
+            FireViewChange();
+        }
+        else if (mouseZoomCancelled)
+        {
             FireViewChange();
         }
     }
