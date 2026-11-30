@@ -2371,10 +2371,32 @@ LRESULT CMapWinGISControl::OnKillFocus(UINT, WPARAM, LPARAM, BOOL& handled)
     return 0;
 }
 
-LRESULT CMapWinGISControl::OnGetDlgCode(UINT, WPARAM key, LPARAM, BOOL& handled)
+LRESULT CMapWinGISControl::OnGetDlgCode(
+    UINT,
+    const WPARAM key,
+    const LPARAM triggeringMessageAddress,
+    BOOL& handled)
 {
     handled = TRUE;
-    return key == VK_SPACE ? DLGC_WANTMESSAGE : 0;
+    bool spaceKey = key == VK_SPACE;
+    if (triggeringMessageAddress != 0)
+    {
+        const auto* const triggeringMessage =
+            reinterpret_cast<const MSG*>(triggeringMessageAddress);
+        switch (triggeringMessage->message)
+        {
+            case WM_KEYDOWN:
+            case WM_KEYUP:
+            case WM_SYSKEYDOWN:
+            case WM_SYSKEYUP:
+                spaceKey = triggeringMessage->wParam == VK_SPACE;
+                break;
+            default:
+                spaceKey = false;
+                break;
+        }
+    }
+    return spaceKey ? DLGC_WANTMESSAGE : 0;
 }
 
 LRESULT CMapWinGISControl::OnSetCursor(UINT, WPARAM, LPARAM lParam, BOOL& handled)
@@ -2385,8 +2407,8 @@ LRESULT CMapWinGISControl::OnSetCursor(UINT, WPARAM, LPARAM lParam, BOOL& handle
         return 0;
     }
     HCURSOR cursor = mwg::activex::InteractionCursors::Pan();
-    const auto cursorMode = (::GetKeyState(VK_CONTROL) & 0x8000) != 0
-        ? mwg::activex::MouseMode::ZoomOut : _interaction.EffectiveMode();
+    const auto cursorMode = _interaction.CursorMode(
+        (::GetKeyState(VK_CONTROL) & 0x8000) != 0);
     switch (cursorMode)
     {
         case mwg::activex::MouseMode::ZoomIn: cursor = mwg::activex::InteractionCursors::ZoomIn(); break;

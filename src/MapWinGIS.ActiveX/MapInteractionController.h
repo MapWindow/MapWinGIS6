@@ -8,6 +8,8 @@
 
 namespace mwg::activex
 {
+    // V6 uses Pan=0, ZoomIn=1 and ZoomOut=2, instead of v5 tkCursorMode's
+    // ZoomIn=0, ZoomOut=1 and Pan=2; this is not a legacy enum mapping.
     enum class MouseMode : int
     {
         Pan = 0,
@@ -39,6 +41,7 @@ namespace mwg::activex
         bool SetActiveMode(MouseMode mode) noexcept;
         [[nodiscard]] MouseMode ActiveMode() const noexcept;
         [[nodiscard]] MouseMode EffectiveMode() const noexcept;
+        [[nodiscard]] MouseMode CursorMode(bool controlDown) const noexcept;
         [[nodiscard]] GestureState State() const noexcept;
         [[nodiscard]] GestureKind Kind() const noexcept;
         /// Returns true and cancels the gesture only when the key state changes.

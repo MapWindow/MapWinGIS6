@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -34,6 +35,7 @@
 #include <gdalalgorithm.h>
 
 #include "MapWinGIS.ActiveX_i.h"
+#include "InteractionCursors.h"
 #include "MapWinGISControlTestAccess.h"
 #include "DllInstallScope.h"
 #include "GdalDispatchWindow.h"
@@ -1398,6 +1400,36 @@ namespace
 
 }
 
+TEST(InteractionCursors, ReturnsUsableCursorHandles)
+{
+    const std::array cursors{
+        mwg::activex::InteractionCursors::Pan(),
+        mwg::activex::InteractionCursors::PanDragging(),
+        mwg::activex::InteractionCursors::ZoomIn(),
+        mwg::activex::InteractionCursors::ZoomOut()};
+
+    for (const HCURSOR cursor : cursors)
+    {
+        ASSERT_NE(cursor, nullptr);
+        ICONINFO info{};
+        const BOOL gotInfo = ::GetIconInfo(cursor, &info);
+        EXPECT_NE(gotInfo, FALSE);
+        if (gotInfo != FALSE)
+        {
+            EXPECT_FALSE(info.fIcon);
+            EXPECT_NE(info.hbmMask, nullptr);
+            if (info.hbmMask != nullptr)
+            {
+                static_cast<void>(::DeleteObject(info.hbmMask));
+            }
+            if (info.hbmColor != nullptr)
+            {
+                static_cast<void>(::DeleteObject(info.hbmColor));
+            }
+        }
+    }
+}
+
 TEST_F(ActiveXMapTest, InvalidArgumentsSetComErrorInfoForEachAutomationInterface)
 {
     const auto expectDescription = [](const wchar_t* expected)
@@ -1837,6 +1869,59 @@ TEST_F(ActiveXMapTest, MouseZoomCentersTheSelectedMapArea)
     EXPECT_GE(visibleExtent.yMax + containmentTolerance, selection.yMax);
 }
 
+TEST_F(ActiveXMapTest, MouseModePanDragMovesTheViewAndClearsItsLayerCache)
+{
+    using Access = mwg::activex::testing::MapWinGISControlTestAccess;
+    ASSERT_EQ(LoadRectangles({{0, 0, 10, 5}}), S_OK);
+
+    CMapWinGISControl& native = Access::Control(_control.Get());
+    TestHostWindow host;
+    ASSERT_NE(host.Get(), nullptr);
+    RECT controlBounds{0, 0, 320, 240};
+    ASSERT_NE(native.CreateControlWindow(host.Get(), controlBounds), nullptr);
+    ASSERT_EQ(Resize(320, 240), S_OK);
+
+    BitmapSurface surface(320, 240);
+    ASSERT_TRUE(surface.IsValid());
+    ASSERT_EQ(Draw(surface.Get(), 320, 240), S_OK);
+    ASSERT_TRUE(Access::CacheValid(native));
+
+    const mwg::Viewport initialViewport = Access::Viewport(native);
+    const auto initialCenter = initialViewport.Center();
+    const auto resolution = initialViewport.Resolution();
+    ASSERT_TRUE(initialCenter.has_value());
+    ASSERT_TRUE(resolution.has_value());
+
+    constexpr POINT start{100, 80};
+    constexpr POINT finish{140, 110};
+    LRESULT result = 0;
+    ASSERT_EQ(_window->OnWindowMessage(
+        WM_LBUTTONDOWN,
+        MK_LBUTTON,
+        MAKELPARAM(start.x, start.y),
+        &result), S_OK);
+    ASSERT_EQ(_window->OnWindowMessage(
+        WM_MOUSEMOVE,
+        MK_LBUTTON,
+        MAKELPARAM(finish.x, finish.y),
+        &result), S_OK);
+
+    EXPECT_TRUE(Access::IsPanning(native));
+    EXPECT_TRUE(Access::CacheValid(native));
+    const auto draggingCenter = Access::Viewport(native).Center();
+    ASSERT_TRUE(draggingCenter.has_value());
+    EXPECT_NEAR(draggingCenter->x, initialCenter->x - 40.0 * *resolution, 1.0e-9);
+    EXPECT_NEAR(draggingCenter->y, initialCenter->y + 30.0 * *resolution, 1.0e-9);
+
+    ASSERT_EQ(_window->OnWindowMessage(
+        WM_LBUTTONUP,
+        0,
+        MAKELPARAM(finish.x, finish.y),
+        &result), S_OK);
+    EXPECT_FALSE(Access::IsPanning(native));
+    EXPECT_FALSE(Access::CacheValid(native));
+}
+
 TEST_F(ActiveXMapTest, MouseModeClickZoomKeepsThePointerAnchored)
 {
     using Access = mwg::activex::testing::MapWinGISControlTestAccess;
@@ -1896,6 +1981,48 @@ TEST_F(ActiveXMapTest, SpaceAcceleratorAndFocusLossRestoreSelectedMode)
     ComPtr<IOleInPlaceActiveObject> active;
     ASSERT_EQ(_control.As(&active), S_OK);
     CMapWinGISControl& native = Access::Control(_control.Get());
+    MSG dialogKey{};
+    dialogKey.message = WM_KEYDOWN;
+    dialogKey.wParam = VK_SPACE;
+    LRESULT result = 0;
+    ASSERT_EQ(_window->OnWindowMessage(
+        WM_GETDLGCODE,
+        0,
+        reinterpret_cast<LPARAM>(&dialogKey),
+        &result), S_OK);
+    EXPECT_EQ(result, DLGC_WANTMESSAGE);
+    dialogKey.wParam = VK_TAB;
+    ASSERT_EQ(_window->OnWindowMessage(
+        WM_GETDLGCODE,
+        0,
+        reinterpret_cast<LPARAM>(&dialogKey),
+        &result), S_OK);
+    EXPECT_EQ(result, 0);
+    dialogKey.message = WM_SYSKEYDOWN;
+    dialogKey.wParam = VK_SPACE;
+    ASSERT_EQ(_window->OnWindowMessage(
+        WM_GETDLGCODE,
+        0,
+        reinterpret_cast<LPARAM>(&dialogKey),
+        &result), S_OK);
+    EXPECT_EQ(result, DLGC_WANTMESSAGE);
+    dialogKey.message = WM_KEYUP;
+    ASSERT_EQ(_window->OnWindowMessage(
+        WM_GETDLGCODE,
+        0,
+        reinterpret_cast<LPARAM>(&dialogKey),
+        &result), S_OK);
+    EXPECT_EQ(result, DLGC_WANTMESSAGE);
+    dialogKey.message = WM_MOUSEMOVE;
+    ASSERT_EQ(_window->OnWindowMessage(
+        WM_GETDLGCODE,
+        0,
+        reinterpret_cast<LPARAM>(&dialogKey),
+        &result), S_OK);
+    EXPECT_EQ(result, 0);
+    ASSERT_EQ(_window->OnWindowMessage(WM_GETDLGCODE, VK_SPACE, 0, &result), S_OK);
+    EXPECT_EQ(result, DLGC_WANTMESSAGE);
+
     ASSERT_EQ(modes->put_MouseMode(1), S_OK);
     MSG key{};
     key.message = WM_KEYDOWN;
@@ -1913,7 +2040,6 @@ TEST_F(ActiveXMapTest, SpaceAcceleratorAndFocusLossRestoreSelectedMode)
     EXPECT_EQ(Access::EffectiveMouseMode(native), MouseMode::ZoomOut);
     key.message = WM_KEYDOWN;
     EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
-    LRESULT result = 0;
     (void)_window->OnWindowMessage(WM_KILLFOCUS, 0, 0, &result);
     EXPECT_EQ(Access::EffectiveMouseMode(native), MouseMode::ZoomOut);
 }

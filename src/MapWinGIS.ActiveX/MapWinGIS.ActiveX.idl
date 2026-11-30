@@ -154,7 +154,8 @@ library MapWinGISActiveXLib
     ]
     interface IMapWinGISControl6 : IMapWinGISControl5
     {
-        // Defaults to 0 (pan). 1 selects zoom in and 2 selects zoom out.
+        // Unlike v5 tkCursorMode (ZoomIn=0, ZoomOut=1, Pan=2), v6 uses
+        // 0=Pan, 1=ZoomIn and 2=ZoomOut.
         // All other values return E_INVALIDARG and leave the mode unchanged.
         [propget, id(21)]
         HRESULT MouseMode([out, retval] LONG* mode);

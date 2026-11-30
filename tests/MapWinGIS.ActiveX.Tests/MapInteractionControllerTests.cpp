@@ -99,6 +99,36 @@ TEST(MapInteractionController, ControlOverridesModeShiftAndSpaceForClicksOnly)
     EXPECT_EQ(controller.MouseUp(0, 0), GestureKind::ZoomOut);
 }
 
+TEST(MapInteractionController, MouseModeValuesAndCursorFollowTheSelectedGesture)
+{
+    EXPECT_EQ(static_cast<int>(MouseMode::Pan), 0);
+    EXPECT_EQ(static_cast<int>(MouseMode::ZoomIn), 1);
+    EXPECT_EQ(static_cast<int>(MouseMode::ZoomOut), 2);
+
+    MapInteractionController controller;
+    ASSERT_TRUE(controller.SetActiveMode(MouseMode::ZoomIn));
+    EXPECT_EQ(controller.CursorMode(false), MouseMode::ZoomIn);
+    EXPECT_EQ(controller.CursorMode(true), MouseMode::ZoomOut);
+
+    controller.MouseDown(0, 0, true, false);
+    EXPECT_EQ(controller.CursorMode(false), MouseMode::ZoomOut);
+    EXPECT_EQ(controller.MouseUp(0, 0), GestureKind::ZoomOut);
+
+    controller.MouseDown(0, 0, false, false);
+    EXPECT_EQ(controller.CursorMode(true), MouseMode::ZoomIn);
+    controller.MouseMove(1, 0);
+    EXPECT_EQ(controller.Kind(), GestureKind::Rectangle);
+    EXPECT_EQ(controller.CursorMode(true), MouseMode::ZoomIn);
+    controller.Cancel();
+
+    ASSERT_TRUE(controller.SetActiveMode(MouseMode::Pan));
+    controller.MouseDown(0, 0, false, false);
+    controller.MouseMove(1, 0);
+    EXPECT_EQ(controller.CursorMode(true), MouseMode::Pan);
+    controller.Cancel();
+    EXPECT_EQ(controller.CursorMode(true), MouseMode::ZoomOut);
+}
+
 TEST(MapInteractionController, SpaceTransitionsCancelButRepeatsDoNot)
 {
     MapInteractionController controller;

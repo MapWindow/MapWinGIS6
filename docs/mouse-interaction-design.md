@@ -13,6 +13,11 @@ existing rectangle overlay. Space temporarily selects Pan without changing the
 host-selected mode. Mode changes while Space is down update the selected mode
 but leave Pan effective until Space is released.
 
+Wheel zoom cancels an active gesture before changing the viewport, so later
+drag messages cannot continue a gesture created against the previous view.
+Cancellation releases capture and clears the pan or rectangle state before the
+wheel zoom is applied.
+
 The host forwards mouse messages to the controller and applies its decisions
 through `MapView`. It owns capture and resets gesture state before releasing it.
 Keyboard handling must cover both windowed and windowless in-place activation,

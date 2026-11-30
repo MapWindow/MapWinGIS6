@@ -39,6 +39,20 @@ namespace mwg::activex
     {
         return _spaceDown ? MouseMode::Pan : _activeMode;
     }
+    MouseMode MapInteractionController::CursorMode(const bool controlDown) const noexcept
+    {
+        if (_state == GestureState::Idle)
+        {
+            return controlDown ? MouseMode::ZoomOut : EffectiveMode();
+        }
+
+        switch (_kind)
+        {
+            case GestureKind::ZoomIn: return MouseMode::ZoomIn;
+            case GestureKind::ZoomOut: return MouseMode::ZoomOut;
+            default: return EffectiveMode();
+        }
+    }
     GestureState MapInteractionController::State() const noexcept { return _state; }
     GestureKind MapInteractionController::Kind() const noexcept { return _kind; }
 
