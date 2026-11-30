@@ -1922,7 +1922,7 @@ TEST_F(ActiveXMapTest, MouseModePanDragMovesTheViewAndClearsItsLayerCache)
     EXPECT_FALSE(Access::CacheValid(native));
 }
 
-TEST_F(ActiveXMapTest, MouseModeClickZoomKeepsThePointerAnchored)
+TEST_F(ActiveXMapTest, MouseModeZoomInCentersOnClickAndZoomOutKeepsPointerAnchored)
 {
     using Access = mwg::activex::testing::MapWinGISControlTestAccess;
     ASSERT_EQ(LoadRectangles({{0, 0, 10, 5}}), S_OK);
@@ -1941,14 +1941,22 @@ TEST_F(ActiveXMapTest, MouseModeClickZoomKeepsThePointerAnchored)
     ASSERT_EQ(_window->OnWindowMessage(WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y), &result), S_OK);
     const auto after = Access::Viewport(native);
     EXPECT_LT(after.Resolution().value(), before.Resolution().value());
-    const auto screen = after.MapToScreen(*anchor);
-    ASSERT_TRUE(screen.has_value());
-    EXPECT_NEAR(screen->x, 100.0, 1e-6);
-    EXPECT_NEAR(screen->y, 80.0, 1e-6);
+    const auto center = after.Center();
+    ASSERT_TRUE(center.has_value());
+    EXPECT_NEAR(center->x, anchor->x, 1e-6);
+    EXPECT_NEAR(center->y, anchor->y, 1e-6);
 
+    const auto beforeZoomOut = Access::Viewport(native);
+    const auto zoomOutAnchor = beforeZoomOut.ScreenToMap({100.0, 80.0});
+    ASSERT_TRUE(zoomOutAnchor.has_value());
     Access::StageMousePress(native, point, true);
     ASSERT_EQ(_window->OnWindowMessage(WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y), &result), S_OK);
-    EXPECT_GT(Access::Resolution(native), after.Resolution().value());
+    const auto afterZoomOut = Access::Viewport(native);
+    EXPECT_GT(afterZoomOut.Resolution().value(), after.Resolution().value());
+    const auto zoomOutScreen = afterZoomOut.MapToScreen(*zoomOutAnchor);
+    ASSERT_TRUE(zoomOutScreen.has_value());
+    EXPECT_NEAR(zoomOutScreen->x, 100.0, 1e-6);
+    EXPECT_NEAR(zoomOutScreen->y, 80.0, 1e-6);
 }
 
 TEST_F(ActiveXMapTest, MouseModeChangeCancelsAnInProgressRectangle)
@@ -4127,6 +4135,26 @@ TEST(ActiveXHosting, ResizesRepaintsAndRecreatesControl)
             ASSERT_NE(inputControl.p, nullptr);
             ATL::CComQIPtr<IMapWinGISControl4> navigationControl(hostedControl);
             ASSERT_NE(navigationControl.p, nullptr);
+            ATL::CComQIPtr<IMapWinGISControl6> interactionControl(hostedControl);
+            ASSERT_NE(interactionControl.p, nullptr);
+            LRESULT inputResult = 0;
+            const auto clickAt = [&inputControl, &inputResult](const POINT point)
+            {
+                ASSERT_EQ(
+                    inputControl->OnWindowMessage(
+                        WM_LBUTTONDOWN,
+                        MK_LBUTTON,
+                        MAKELPARAM(point.x, point.y),
+                        &inputResult),
+                    S_OK);
+                ASSERT_EQ(
+                    inputControl->OnWindowMessage(
+                        WM_LBUTTONUP,
+                        0,
+                        MAKELPARAM(point.x, point.y),
+                        &inputResult),
+                    S_OK);
+            };
             BitmapSurface initialNavigationSurface(resizedWidth, resizedHeight);
             BitmapSurface wheelNavigationSurface(resizedWidth, resizedHeight);
             BitmapSurface panNavigationSurface(resizedWidth, resizedHeight);
@@ -4160,7 +4188,6 @@ TEST(ActiveXHosting, ResizesRepaintsAndRecreatesControl)
                 resizedBounds.left + anchorX,
                 resizedBounds.top + anchorY};
             ASSERT_TRUE(ClientToScreen(hostWindow.Get(), &wheelPoint));
-            LRESULT inputResult = 0;
             ASSERT_EQ(
                 inputControl->OnWindowMessage(
                     WM_MOUSEWHEEL,
@@ -4288,6 +4315,67 @@ TEST(ActiveXHosting, ResizesRepaintsAndRecreatesControl)
                     expectedFeaturePixel->x,
                     expectedFeaturePixel->y),
                 RGB(61, 122, 169));
+
+            ASSERT_EQ(navigationControl->FitToMap(), S_OK);
+            const mwg::ScreenPoint zoomInScreenPoint{
+                static_cast<double>(anchorX),
+                static_cast<double>(anchorY)};
+            const mwg::Viewport beforeZoomIn =
+                mwg::activex::testing::MapWinGISControlTestAccess::Viewport(
+                    nativeControl);
+            const auto zoomInMapPoint = beforeZoomIn.ScreenToMap(zoomInScreenPoint);
+            ASSERT_TRUE(zoomInMapPoint.has_value());
+            const auto resolutionBeforeZoomIn = beforeZoomIn.Resolution();
+            ASSERT_TRUE(resolutionBeforeZoomIn.has_value());
+            ASSERT_EQ(interactionControl->put_MouseMode(1), S_OK);
+            clickAt(dragStart);
+
+            const mwg::Viewport afterZoomIn =
+                mwg::activex::testing::MapWinGISControlTestAccess::Viewport(
+                    nativeControl);
+            const auto zoomInCenter = afterZoomIn.Center();
+            const auto resolutionAfterZoomIn = afterZoomIn.Resolution();
+            ASSERT_TRUE(zoomInCenter.has_value());
+            ASSERT_TRUE(resolutionAfterZoomIn.has_value());
+            EXPECT_NEAR(zoomInCenter->x, zoomInMapPoint->x, 1.0e-10);
+            EXPECT_NEAR(zoomInCenter->y, zoomInMapPoint->y, 1.0e-10);
+            EXPECT_NEAR(
+                *resolutionAfterZoomIn,
+                *resolutionBeforeZoomIn / mwg::MapView::kDefaultZoomFactor,
+                1.0e-12);
+
+            ASSERT_EQ(navigationControl->FitToMap(), S_OK);
+            constexpr int zoomOutOffsetX = 36;
+            constexpr int zoomOutOffsetY = 20;
+            const mwg::ScreenPoint zoomOutScreenPoint{
+                static_cast<double>(anchorX + zoomOutOffsetX),
+                static_cast<double>(anchorY + zoomOutOffsetY)};
+            const mwg::Viewport beforeZoomOut =
+                mwg::activex::testing::MapWinGISControlTestAccess::Viewport(
+                    nativeControl);
+            const auto zoomOutMapPoint = beforeZoomOut.ScreenToMap(zoomOutScreenPoint);
+            ASSERT_TRUE(zoomOutMapPoint.has_value());
+            const auto resolutionBeforeZoomOut = beforeZoomOut.Resolution();
+            ASSERT_TRUE(resolutionBeforeZoomOut.has_value());
+            ASSERT_EQ(interactionControl->put_MouseMode(2), S_OK);
+            clickAt(POINT{
+                dragStart.x + zoomOutOffsetX,
+                dragStart.y + zoomOutOffsetY});
+
+            const mwg::Viewport afterZoomOut =
+                mwg::activex::testing::MapWinGISControlTestAccess::Viewport(
+                    nativeControl);
+            const auto zoomOutMapPointAfter = afterZoomOut.ScreenToMap(zoomOutScreenPoint);
+            const auto resolutionAfterZoomOut = afterZoomOut.Resolution();
+            ASSERT_TRUE(zoomOutMapPointAfter.has_value());
+            ASSERT_TRUE(resolutionAfterZoomOut.has_value());
+            EXPECT_NEAR(zoomOutMapPointAfter->x, zoomOutMapPoint->x, 1.0e-10);
+            EXPECT_NEAR(zoomOutMapPointAfter->y, zoomOutMapPoint->y, 1.0e-10);
+            EXPECT_NEAR(
+                *resolutionAfterZoomOut,
+                *resolutionBeforeZoomOut * mwg::MapView::kDefaultZoomFactor,
+                1.0e-12);
+            ASSERT_EQ(interactionControl->put_MouseMode(0), S_OK);
 
             constexpr int selectionHalfWidth = 24;
             constexpr int selectionHalfHeight = 12;

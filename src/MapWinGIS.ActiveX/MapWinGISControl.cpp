@@ -2915,11 +2915,36 @@ LRESULT CMapWinGISControl::OnLButtonUp(
             {
                 const double factor = action == mwg::activex::GestureKind::ZoomIn
                     ? mwg::MapView::kDefaultZoomFactor : 1.0 / mwg::MapView::kDefaultZoomFactor;
+                const mwg::ScreenPoint screenPoint{
+                    static_cast<double>(point.x),
+                    static_cast<double>(point.y)};
+                const std::optional<mwg::MapPoint> clickedMapPoint =
+                    _view.GetViewport().ScreenToMap(screenPoint);
                 bool changed = false;
                 const HRESULT result = RunViewOperation(
-                    [this, point, factor]()
+                    [this,
+                     screenPoint,
+                     factor,
+                     centerOnClick = action == mwg::activex::GestureKind::ZoomIn,
+                     clickedMapPoint]()
                     {
-                        return _view.ZoomAt({static_cast<double>(point.x), static_cast<double>(point.y)}, factor);
+                        if (!_view.ZoomAt(screenPoint, factor))
+                        {
+                            return false;
+                        }
+
+                        if (centerOnClick && clickedMapPoint.has_value())
+                        {
+                            const std::optional<mwg::MapPoint> zoomedCenter =
+                                _view.GetViewport().Center();
+                            if (zoomedCenter.has_value())
+                            {
+                                static_cast<void>(_view.Pan(
+                                    clickedMapPoint->x - zoomedCenter->x,
+                                    clickedMapPoint->y - zoomedCenter->y));
+                            }
+                        }
+                        return true;
                     }, changed);
                 if (SUCCEEDED(result) && changed)
                 {
