@@ -3822,11 +3822,12 @@ TEST(ActiveXHosting, ResizesRepaintsAndRecreatesControl)
                 {},
                 &nestedPumpOperationId)));
             nestedBarrier.MarkStarted();
-            const HWND dispatchWindow = ::FindWindowExW(
-                HWND_MESSAGE,
-                nullptr,
-                L"MapWinGIS6.GdalDispatchWindow",
-                nullptr);
+            ATL::CComQIPtr<IMapWinGISControl3> mapControl(hostedControl);
+            ASSERT_NE(mapControl.p, nullptr);
+            const HWND dispatchWindow =
+                mwg::activex::testing::MapWinGISControlTestAccess::DispatchWindowHandle(
+                    mwg::activex::testing::MapWinGISControlTestAccess::Control(
+                        mapControl.p));
             ASSERT_NE(dispatchWindow, nullptr);
             ASSERT_TRUE(::KillTimer(
                 dispatchWindow,

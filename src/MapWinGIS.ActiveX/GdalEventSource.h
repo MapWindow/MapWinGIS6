@@ -24,8 +24,15 @@
 
 namespace mwg::activex
 {
+    namespace testing
+    {
+        class MapWinGISControlTestAccess;
+    }
+
     class GdalEventSource final
     {
+        friend class testing::MapWinGISControlTestAccess;
+
     public:
         using CompletionCallback = void(*)(void*, std::uint64_t) noexcept;
 

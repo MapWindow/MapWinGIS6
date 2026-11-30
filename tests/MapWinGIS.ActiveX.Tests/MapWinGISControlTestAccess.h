@@ -73,6 +73,13 @@ namespace mwg::activex::testing
             return control._fillMeshPreparationDispatch != nullptr;
         }
 
+        [[nodiscard]] static HWND DispatchWindowHandle(
+            const CMapWinGISControl& control) noexcept
+        {
+            const auto& dispatchWindow = control._gdalEvents._dispatchWindow;
+            return dispatchWindow != nullptr ? dispatchWindow->m_hWnd : nullptr;
+        }
+
         [[nodiscard]] static bool WaitForCompletedFillMeshPreparation(
             const CMapWinGISControl& control)
         {

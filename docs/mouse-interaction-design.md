@@ -33,7 +33,11 @@ direct accelerator routing, cancellation and existing zoom and pan behavior;
 the normal Debug x64 build and non-interactive test suite provide regression
 coverage.
 
-The registered-host regression currently fails in its GDAL retry-timer check
-before it reaches the input checks; the same failure occurs on the unchanged
-development build. Actual WinForms keyboard routing and visual cursor behavior
-still need host verification in addition to the direct accelerator tests.
+The registered-control test gets the GDAL dispatch window from the hosted
+control instead of selecting a process-wide window by class name. It exercises
+the retry-timer path and registered-host pan and zoom. The C# WinForms host
+sends Space and mouse input through its UI message loop. It checks visible
+cursor changes and compares captured map pixels after pan and zoom. This check
+requires an interactive Windows desktop where the host can become the
+foreground window. A run that cannot focus the host fails and does not count
+as input verification.
