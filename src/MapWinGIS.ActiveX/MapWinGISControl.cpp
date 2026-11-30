@@ -45,6 +45,7 @@
 #include <windowsx.h>
 
 #include "ComConversion.h"
+#include "InteractionCursors.h"
 #include "PanBlit.h"
 #include "mapwingis/core/Error.h"
 #include "mapwingis/gdal/GdalEnvironment.h"
@@ -341,6 +342,8 @@ CMapWinGISControl::CMapWinGISControl()
           &CMapWinGISControl::DispatchGdalNotifications,
           this)
 {
+    _interaction.SetDragThreshold(
+        ::GetSystemMetrics(SM_CXDRAG), ::GetSystemMetrics(SM_CYDRAG));
     _gdalEvents.SetCompletionCallback(
         &CMapWinGISControl::CompleteVectorLoad,
         this);
@@ -374,8 +377,50 @@ STDMETHODIMP CMapWinGISControl::InterfaceSupportsErrorInfo(REFIID interfaceId)
         IsEqualIID(interfaceId, IID_IMapWinGISControl3) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControl4) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControl5) ||
+        IsEqualIID(interfaceId, IID_IMapWinGISControl6) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlGdal) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlProjection) ? S_OK : S_FALSE;
+}
+
+STDMETHODIMP CMapWinGISControl::get_MouseMode(LONG* const mode)
+{
+    if (mode == nullptr)
+    {
+        return SetControlComErrorInfo("The mouse mode output pointer is null.", IID_IMapWinGISControl6, E_POINTER);
+    }
+    *mode = static_cast<LONG>(_interaction.ActiveMode());
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::put_MouseMode(const LONG mode)
+{
+    if (mode < 0 || mode > 2)
+    {
+        return SetControlComErrorInfo("The mouse mode is not supported.", IID_IMapWinGISControl6, E_INVALIDARG);
+    }
+    const auto selected = static_cast<mwg::activex::MouseMode>(mode);
+    if (selected != _interaction.ActiveMode())
+    {
+        CancelInteraction();
+        (void)_interaction.SetActiveMode(selected);
+        UpdateInteractionCursor();
+    }
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::TranslateAccelerator(LPMSG message)
+{
+    if (message == nullptr)
+    {
+        return E_POINTER;
+    }
+    if (message->wParam == VK_SPACE &&
+        (message->message == WM_KEYDOWN || message->message == WM_KEYUP))
+    {
+        SetSpaceOverride(message->message == WM_KEYDOWN);
+        return S_OK;
+    }
+    return ATL::IOleInPlaceActiveObjectImpl<CMapWinGISControl>::TranslateAccelerator(message);
 }
 
 STDMETHODIMP CMapWinGISControl::BeginGdalOperation(
@@ -2224,6 +2269,162 @@ void CMapWinGISControl::ReleaseMouseCapture() noexcept
     }
 }
 
+void CMapWinGISControl::CancelInteraction() noexcept
+{
+    const bool captured = _interaction.State() != mwg::activex::GestureState::Idle;
+    _interaction.Cancel();
+    const bool zooming = _isMouseZooming;
+    const bool panning = _isPanning;
+    if (panning)
+    {
+        EndMousePan();
+    }
+    if (zooming)
+    {
+        CancelMouseZoom();
+        FireViewChange();
+    }
+    if (captured && !panning && !zooming)
+    {
+        ReleaseMouseCapture();
+    }
+    UpdateInteractionCursor();
+}
+
+void CMapWinGISControl::SetSpaceOverride(const bool down) noexcept
+{
+    if (_interaction.SpaceDown() == down)
+    {
+        return;
+    }
+    CancelInteraction();
+    (void)_interaction.SetSpaceDown(down);
+    UpdateInteractionCursor();
+}
+
+void CMapWinGISControl::UpdateInteractionCursor() noexcept
+{
+    POINT screen{};
+    if (!::GetCursorPos(&screen))
+    {
+        return;
+    }
+    HWND window = m_hWnd;
+    if (m_bWndLess && m_spInPlaceSite != nullptr)
+    {
+        (void)m_spInPlaceSite->GetWindow(&window);
+    }
+    if (window == nullptr || ::WindowFromPoint(screen) != window || !::ScreenToClient(window, &screen))
+    {
+        return;
+    }
+    RECT bounds{};
+    if (m_bWndLess)
+    {
+        bounds = m_rcPos;
+    }
+    else if (!::GetClientRect(window, &bounds))
+    {
+        return;
+    }
+    if (::PtInRect(&bounds, screen))
+    {
+        BOOL handled = FALSE;
+        (void)OnSetCursor(WM_SETCURSOR, 0, 0, handled);
+    }
+}
+
+LRESULT CMapWinGISControl::OnKeyDown(UINT, WPARAM key, LPARAM, BOOL& handled)
+{
+    if (key == VK_CONTROL)
+    {
+        UpdateInteractionCursor();
+    }
+    handled = key == VK_SPACE;
+    if (handled)
+    {
+        SetSpaceOverride(true);
+    }
+    return 0;
+}
+
+LRESULT CMapWinGISControl::OnKeyUp(UINT, WPARAM key, LPARAM, BOOL& handled)
+{
+    if (key == VK_CONTROL)
+    {
+        UpdateInteractionCursor();
+    }
+    handled = key == VK_SPACE;
+    if (handled)
+    {
+        SetSpaceOverride(false);
+    }
+    return 0;
+}
+
+LRESULT CMapWinGISControl::OnKillFocus(UINT, WPARAM, LPARAM, BOOL& handled)
+{
+    CancelInteraction();
+    (void)_interaction.SetSpaceDown(false);
+    UpdateInteractionCursor();
+    handled = FALSE;
+    return 0;
+}
+
+LRESULT CMapWinGISControl::OnGetDlgCode(
+    UINT,
+    const WPARAM key,
+    const LPARAM triggeringMessageAddress,
+    BOOL& handled)
+{
+    handled = TRUE;
+    bool spaceKey = key == VK_SPACE;
+    if (triggeringMessageAddress != 0)
+    {
+        const auto* const triggeringMessage =
+            reinterpret_cast<const MSG*>(triggeringMessageAddress);
+        switch (triggeringMessage->message)
+        {
+            case WM_KEYDOWN:
+            case WM_KEYUP:
+            case WM_SYSKEYDOWN:
+            case WM_SYSKEYUP:
+                spaceKey = triggeringMessage->wParam == VK_SPACE;
+                break;
+            default:
+                spaceKey = false;
+                break;
+        }
+    }
+    return spaceKey ? DLGC_WANTMESSAGE : 0;
+}
+
+LRESULT CMapWinGISControl::OnSetCursor(UINT, WPARAM, LPARAM lParam, BOOL& handled)
+{
+    if (lParam != 0 && LOWORD(lParam) != HTCLIENT)
+    {
+        handled = FALSE;
+        return 0;
+    }
+    HCURSOR cursor = mwg::activex::InteractionCursors::Pan();
+    const auto cursorMode = _interaction.CursorMode(
+        (::GetKeyState(VK_CONTROL) & 0x8000) != 0);
+    switch (cursorMode)
+    {
+        case mwg::activex::MouseMode::ZoomIn: cursor = mwg::activex::InteractionCursors::ZoomIn(); break;
+        case mwg::activex::MouseMode::ZoomOut: cursor = mwg::activex::InteractionCursors::ZoomOut(); break;
+        default:
+            if (_isPanning) cursor = mwg::activex::InteractionCursors::PanDragging();
+            break;
+    }
+    if (cursor != nullptr)
+    {
+        ::SetCursor(cursor);
+    }
+    handled = TRUE;
+    return TRUE;
+}
+
 void CMapWinGISControl::CancelMousePan() noexcept
 {
     if (_isPanning)
@@ -2525,6 +2726,11 @@ LRESULT CMapWinGISControl::OnLButtonDown(
     const LPARAM lParam,
     BOOL& handled)
 {
+    if (_interaction.State() != mwg::activex::GestureState::Idle)
+    {
+        handled = TRUE;
+        return 0;
+    }
     POINT point{};
     if (!GetMousePoint(lParam, false, point))
     {
@@ -2532,31 +2738,26 @@ LRESULT CMapWinGISControl::OnLButtonDown(
         return 0;
     }
 
-    if ((wParam & MK_SHIFT) != 0)
-    {
-        const mwg::Viewport& viewport = _view.GetViewport();
-        if (!viewport.IsValid() || point.x < 0 || point.x >= viewport.Width() ||
-            point.y < 0 || point.y >= viewport.Height() || !CaptureMouse())
-        {
-            handled = FALSE;
-            return 0;
-        }
-
-        _mouseZoomStart = ClampMousePointToViewport(point);
-        _mouseZoomEnd = _mouseZoomStart;
-        _isMouseZooming = true;
-        handled = TRUE;
-        return 0;
-    }
-
-    if (!CaptureMouse())
+    const mwg::Viewport& viewport = _view.GetViewport();
+    if (!viewport.IsValid() || point.x < 0 || point.x >= viewport.Width() ||
+        point.y < 0 || point.y >= viewport.Height() || !CaptureMouse())
     {
         handled = FALSE;
         return 0;
     }
 
+    if (m_bWndLess && m_spInPlaceSite != nullptr)
+    {
+        (void)m_spInPlaceSite->SetFocus(TRUE);
+    }
+    else if (m_hWnd != nullptr)
+    {
+        (void)::SetFocus(m_hWnd);
+    }
+    _interaction.MouseDown(point.x, point.y, (wParam & MK_CONTROL) != 0, (wParam & MK_SHIFT) != 0);
     _lastPanPoint = point;
-    _isPanning = true;
+    _mouseZoomStart = ClampMousePointToViewport(point);
+    _mouseZoomEnd = _mouseZoomStart;
     handled = TRUE;
     return 0;
 }
@@ -2567,6 +2768,39 @@ LRESULT CMapWinGISControl::OnMouseMove(
     const LPARAM lParam,
     BOOL& handled)
 {
+    if (_interaction.State() != mwg::activex::GestureState::Idle)
+    {
+        if ((wParam & MK_LBUTTON) == 0)
+        {
+            CancelInteraction();
+            handled = TRUE;
+            return 0;
+        }
+        POINT point{};
+        if (!GetMousePoint(lParam, false, point))
+        {
+            handled = TRUE;
+            return 0;
+        }
+        _interaction.MouseMove(point.x, point.y);
+        if (_interaction.State() == mwg::activex::GestureState::Dragging)
+        {
+            if (_interaction.Kind() == mwg::activex::GestureKind::Pan && !_isPanning)
+            {
+                _isPanning = true;
+                UpdateInteractionCursor();
+            }
+            else if (_interaction.Kind() == mwg::activex::GestureKind::Rectangle && !_isMouseZooming)
+            {
+                _isMouseZooming = true;
+            }
+        }
+        if (!_isPanning && !_isMouseZooming)
+        {
+            handled = TRUE;
+            return 0;
+        }
+    }
     if (_isMouseZooming)
     {
         if ((wParam & MK_LBUTTON) == 0)
@@ -2653,6 +2887,51 @@ LRESULT CMapWinGISControl::OnLButtonUp(
     const LPARAM lParam,
     BOOL& handled)
 {
+    if (_interaction.State() != mwg::activex::GestureState::Idle)
+    {
+        POINT point{};
+        if (!GetMousePoint(lParam, false, point))
+        {
+            CancelInteraction();
+            handled = TRUE;
+            return 0;
+        }
+        BOOL moveHandled = FALSE;
+        (void)OnMouseMove(WM_MOUSEMOVE, MK_LBUTTON, lParam, moveHandled);
+        const auto action = _interaction.MouseUp(point.x, point.y);
+        if (_isMouseZooming)
+        {
+            EndMouseZoom(action == mwg::activex::GestureKind::Rectangle);
+        }
+        else if (_isPanning)
+        {
+            EndMousePan();
+        }
+        else
+        {
+            ReleaseMouseCapture();
+            if (action == mwg::activex::GestureKind::ZoomIn ||
+                action == mwg::activex::GestureKind::ZoomOut)
+            {
+                const double factor = action == mwg::activex::GestureKind::ZoomIn
+                    ? mwg::MapView::kDefaultZoomFactor : 1.0 / mwg::MapView::kDefaultZoomFactor;
+                bool changed = false;
+                const HRESULT result = RunViewOperation(
+                    [this, point, factor]()
+                    {
+                        return _view.ZoomAt({static_cast<double>(point.x), static_cast<double>(point.y)}, factor);
+                    }, changed);
+                if (SUCCEEDED(result) && changed)
+                {
+                    InvalidateLayerCache();
+                    FireViewChange();
+                }
+            }
+        }
+        UpdateInteractionCursor();
+        handled = TRUE;
+        return 0;
+    }
     if (_isMouseZooming)
     {
         POINT point{};
@@ -2682,6 +2961,10 @@ LRESULT CMapWinGISControl::OnMouseWheel(
     const LPARAM lParam,
     BOOL& handled)
 {
+    if (_interaction.State() != mwg::activex::GestureState::Idle)
+    {
+        CancelInteraction();
+    }
     if (_isMouseZooming)
     {
         CancelMouseZoom();
@@ -2729,6 +3012,7 @@ LRESULT CMapWinGISControl::OnCaptureChanged(
     LPARAM,
     BOOL& handled)
 {
+    _interaction.Cancel();
     EndMousePan();
     const bool mouseZoomCancelled = _isMouseZooming;
     CancelMouseZoom();
@@ -2736,6 +3020,7 @@ LRESULT CMapWinGISControl::OnCaptureChanged(
     {
         FireViewChange();
     }
+    UpdateInteractionCursor();
     handled = TRUE;
     return 0;
 }
@@ -2746,13 +3031,7 @@ LRESULT CMapWinGISControl::OnCancelMode(
     LPARAM,
     BOOL& handled)
 {
-    EndMousePan();
-    const bool mouseZoomCancelled = _isMouseZooming;
-    CancelMouseZoom();
-    if (mouseZoomCancelled)
-    {
-        FireViewChange();
-    }
+    CancelInteraction();
     handled = TRUE;
     return 0;
 }
@@ -2777,6 +3056,10 @@ LRESULT CMapWinGISControl::OnSize(
     const LPARAM lParam,
     BOOL& handled)
 {
+    if (_interaction.State() != mwg::activex::GestureState::Idle)
+    {
+        CancelInteraction();
+    }
     _gdalEvents.OnSize();
     const bool mouseZoomCancelled = _isMouseZooming;
     CancelMouseZoom();
@@ -2808,6 +3091,13 @@ LRESULT CMapWinGISControl::OnDestroy(
     LPARAM,
     BOOL& handled)
 {
+    const bool captured = _interaction.State() != mwg::activex::GestureState::Idle;
+    _interaction.Cancel();
+    (void)_interaction.SetSpaceDown(false);
+    if (captured && !_isPanning && !_isMouseZooming)
+    {
+        ReleaseMouseCapture();
+    }
     CancelMousePan();
     CancelMouseZoom();
     _renderer.InvalidateSceneCache();
@@ -2975,6 +3265,13 @@ void CMapWinGISControl::PrepareFillMeshesInBackground() noexcept
 
 STDMETHODIMP CMapWinGISControl::Close(const DWORD saveOption)
 {
+    const bool captured = _interaction.State() != mwg::activex::GestureState::Idle;
+    _interaction.Cancel();
+    (void)_interaction.SetSpaceDown(false);
+    if (captured && !_isPanning && !_isMouseZooming)
+    {
+        ReleaseMouseCapture();
+    }
     CancelMousePan();
     CancelMouseZoom();
     _renderer.InvalidateSceneCache();
@@ -3018,6 +3315,10 @@ STDMETHODIMP CMapWinGISControl::SetObjectRects(LPCRECT position, LPCRECT clip)
         ATL::IOleInPlaceObjectWindowlessImpl<CMapWinGISControl>::SetObjectRects(position, clip);
     if (SUCCEEDED(result) && m_bWndLess)
     {
+        if (_interaction.State() != mwg::activex::GestureState::Idle)
+        {
+            CancelInteraction();
+        }
         const bool mouseZoomCancelled = _isMouseZooming;
         CancelMouseZoom();
         const LONGLONG width = static_cast<LONGLONG>(position->right) - position->left;

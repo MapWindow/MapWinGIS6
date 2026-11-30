@@ -135,8 +135,10 @@ context-initialization retry delays and resize-triggered retries.
 Diagnostic conversion tests verify that malformed UTF-8 and embedded NULs
 are replaced instead of rejecting a completed operation's result.
 Its registered-control host test also sends a wheel zoom and captured drag to
-the hosted control and verifies their viewport effects. Run this opt-in test
-with `tests\MapWinGIS.ActiveX.Tests\Verify-ActiveXActivation.ps1`.
+the hosted control and verifies their viewport effects. The nested retry-timer
+check uses the dispatch window owned by that control, not a process-wide class
+lookup. Run this opt-in test with
+`tests\MapWinGIS.ActiveX.Tests\Verify-ActiveXActivation.ps1`.
 
 ### C# ActiveX test host
 
@@ -162,7 +164,7 @@ the rendering backend, and rendering status or operation errors.
 From an interactive Windows desktop session, run:
 
 ```powershell
-pwsh -File samples\CSharp\ActiveXTestHost\Run-ActiveXTestHost.ps1 -Configuration Debug -Platform x64 -Automated
+pwsh -File samples\CSharp\ActiveXTestHost\Run-ActiveXTestHost.ps1 -Configuration Debug -Platform x64 -Automated -TimeoutSeconds 120
 ```
 
 The launcher makes no COM registration changes. Automated mode creates a
@@ -183,12 +185,20 @@ individual outcomes to
 `bin\Debug\x64\ActiveXTestHost-results.json`. Pixels are sampled from the host
 window's own composed content (`PrintWindow` with `PW_RENDERFULLCONTENT`), not
 from the screen, so another window on top or a lost foreground race does not
-affect the result. A watchdog enforces a 30-second
+affect pixel checks. The input check sends Space down and up, drags while Space
+is held, and clicks in the selected ZoomOut mode. It checks the visible ZoomOut,
+Pan, and pan-drag cursors, then compares map pixel positions and counts after
+pan and zoom. This check requires the host to become the foreground window. If
+the host does not activate itself, activate it during the foreground wait. The
+wait lasts at most 45 seconds and leaves 20 seconds for startup and cleanup
+within the configured timeout. The host reports an error when the desktop does
+not grant focus. A watchdog enforces a 30-second
 default timeout; `-TimeoutSeconds` changes it from 5 to 300 seconds. The first
 run after a fresh build can be slow while the new native DLLs load (one Win32
 run exceeded 30 seconds); rerun it before treating a timeout as a hang. These
-integration checks require Windows and an interactive desktop session; they
-are not currently part of CI.
+integration checks require Windows and an interactive desktop session; the
+input check also requires foreground-window access. They are not currently
+part of CI.
 
 The host executable accepts `--automated`, `--results <path>`, and
 `--timeout-seconds <5-300>`. The PowerShell launcher supplies these options

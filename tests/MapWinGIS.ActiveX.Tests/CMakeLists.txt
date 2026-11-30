@@ -23,6 +23,7 @@ set(MWG_ACTIVEX_TEST_SOURCES
     ComConversionTests.cpp
     FrameBufferTests.cpp
     GdalOperationDispatcherTests.cpp
+    MapInteractionControllerTests.cpp
     "${PROJECT_SOURCE_DIR}/tests/MapWinGIS.Core.Tests/Main.cpp"
     RenderingBaselineTests.cpp
     "${PROJECT_SOURCE_DIR}/tests/MapWinGIS.Core.Tests/TestData.cpp"
@@ -43,6 +44,7 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES
     ComConversionTests.cpp
     FrameBufferTests.cpp
     GdalOperationDispatcherTests.cpp
+    MapInteractionControllerTests.cpp
     RenderingBaselineTests.cpp
     VectorLayerRendererTests.cpp
 )

@@ -73,6 +73,13 @@ namespace mwg::activex::testing
             return control._fillMeshPreparationDispatch != nullptr;
         }
 
+        [[nodiscard]] static HWND DispatchWindowHandle(
+            const CMapWinGISControl& control) noexcept
+        {
+            const auto& dispatchWindow = control._gdalEvents._dispatchWindow;
+            return dispatchWindow != nullptr ? dispatchWindow->m_hWnd : nullptr;
+        }
+
         [[nodiscard]] static bool WaitForCompletedFillMeshPreparation(
             const CMapWinGISControl& control)
         {
@@ -126,6 +133,24 @@ namespace mwg::activex::testing
         [[nodiscard]] static bool IsMouseZooming(const CMapWinGISControl& control) noexcept
         {
             return control._isMouseZooming;
+        }
+
+        [[nodiscard]] static bool IsPanning(const CMapWinGISControl& control) noexcept
+        {
+            return control._isPanning;
+        }
+
+        static void StageMousePress(CMapWinGISControl& control, POINT point, bool ctrl = false, bool shift = false) noexcept
+        {
+            control._interaction.MouseDown(point.x, point.y, ctrl, shift);
+            control._lastPanPoint = point;
+            control._mouseZoomStart = point;
+            control._mouseZoomEnd = point;
+        }
+
+        [[nodiscard]] static MouseMode EffectiveMouseMode(const CMapWinGISControl& control) noexcept
+        {
+            return control._interaction.EffectiveMode();
         }
 
         static void StageMouseZoom(

@@ -17,6 +17,11 @@ internal sealed class MainForm : Form
     private const int HResultInvalidArgument = unchecked((int)0x80070057);
     private const int HResultDispatchException = unchecked((int)0x80020009);
     private const double ZoomStep = 1.5;
+    private const byte VirtualKeySpace = 0x20;
+    private const uint KeyEventKeyUp = 0x0002;
+    private const uint MouseEventLeftDown = 0x0002;
+    private const uint MouseEventLeftUp = 0x0004;
+    private const uint CursorShowing = 0x0001;
     private static readonly Color MapFillColor = Color.FromArgb(61, 122, 169);
 
 #if MWG_X64
@@ -286,6 +291,9 @@ internal sealed class MainForm : Form
             RecordCheck("ZoomAt", VerifyZoomAt);
             RecordCheck("Zoom to map", VerifyFitToMap);
             RecordCheck("Navigation after resizing", VerifyNavigationAfterResize);
+            await RecordCheckAsync(
+                "Space-key pan, mouse zoom, and cursors",
+                VerifyMouseInteractionAsync);
             RecordCheck("Clear and reload layers", VerifyClearAndReload);
             RecordCheck("Navigation on an empty map", VerifyEmptyMapNavigation);
             await RecordCheckAsync(
@@ -998,6 +1006,173 @@ internal sealed class MainForm : Form
         });
     }
 
+    private async Task VerifyMouseInteractionAsync()
+    {
+        ActiveXHostControl host = _host ??
+            throw new InvalidOperationException("The ActiveX control has not been created.");
+        dynamic automation = GetAutomation();
+        automation.FitToMap();
+        automation.MouseMode = 2;
+        RepaintHost();
+        await Task.Delay(100);
+
+        using Bitmap beforePanImage = CaptureWindowContent();
+        MapFillMetrics beforePan = MeasureMapFill(beforePanImage);
+
+        Activate();
+        BringToFront();
+        if (GetForegroundWindow() != Handle)
+        {
+            _ = SetForegroundWindow(Handle);
+            Stopwatch foregroundWait = Stopwatch.StartNew();
+            TimeSpan foregroundTimeout = TimeSpan.FromSeconds(
+                Math.Min(45, Math.Max(5, _options.TimeoutSeconds - 20)));
+            while (GetForegroundWindow() != Handle &&
+                   foregroundWait.Elapsed < foregroundTimeout)
+            {
+                await Task.Delay(100);
+            }
+        }
+        if (GetForegroundWindow() != Handle)
+        {
+            throw new InvalidOperationException(
+                $"The WinForms host could not become the foreground window for input checks " +
+                $"(host=0x{Handle.ToInt64():x}, " +
+                $"foreground=0x{GetForegroundWindow().ToInt64():x}).");
+        }
+        if (!host.Focus() || !host.Focused)
+        {
+            throw new InvalidOperationException(
+                "The ActiveX host could not receive focus for the Space-key check.");
+        }
+
+        Point start = new(host.Width / 2, host.Height / 2);
+        Point end = new(start.X + 36, start.Y + 24);
+        await MovePointerAsync(host, start);
+        IntPtr zoomOutCursor = GetVisibleCursorHandle();
+        bool spaceDown = false;
+        bool mouseDown = false;
+        try
+        {
+            InjectSpaceKey(keyUp: false);
+            spaceDown = true;
+            await WaitForInputDispatchAsync();
+            await MovePointerAsync(host, new Point(start.X + 2, start.Y));
+            await MovePointerAsync(host, start);
+            IntPtr panCursor = GetVisibleCursorHandle();
+            if (panCursor == zoomOutCursor)
+            {
+                throw new InvalidOperationException(
+                    "Space did not change the visible cursor from the selected ZoomOut mode to Pan.");
+            }
+
+            InjectLeftMouseButton(buttonDown: true);
+            mouseDown = true;
+            await WaitForInputDispatchAsync();
+            await MovePointerAsync(host, end);
+            IntPtr draggingCursor = GetVisibleCursorHandle();
+            if (draggingCursor == panCursor)
+            {
+                throw new InvalidOperationException(
+                    "A Space-pan drag did not show the closed-hand cursor.");
+            }
+
+            InjectLeftMouseButton(buttonDown: false);
+            mouseDown = false;
+            await WaitForInputDispatchAsync();
+            if (GetVisibleCursorHandle() != panCursor)
+            {
+                throw new InvalidOperationException(
+                    "Releasing the mouse button did not restore the open-hand Pan cursor.");
+            }
+
+            using Bitmap afterPanImage = CaptureWindowContent();
+            MapFillMetrics afterPan = MeasureMapFill(afterPanImage);
+            if (Math.Abs(afterPan.CenterX - beforePan.CenterX) < 8.0 &&
+                Math.Abs(afterPan.CenterY - beforePan.CenterY) < 8.0)
+            {
+                throw new InvalidOperationException(
+                    "A Space-held mouse drag did not move the rendered map.");
+            }
+
+            InjectSpaceKey(keyUp: true);
+            spaceDown = false;
+            await WaitForInputDispatchAsync();
+            if (GetVisibleCursorHandle() != zoomOutCursor ||
+                (int)automation.MouseMode != 2)
+            {
+                throw new InvalidOperationException(
+                    "Releasing Space did not restore the selected ZoomOut mode and cursor.");
+            }
+
+            await MovePointerAsync(host, start);
+            InjectLeftMouseButton(buttonDown: true);
+            mouseDown = true;
+            await WaitForInputDispatchAsync();
+            InjectLeftMouseButton(buttonDown: false);
+            mouseDown = false;
+            await WaitForInputDispatchAsync();
+            RepaintHost();
+            await Task.Delay(100);
+
+            using Bitmap afterZoomImage = CaptureWindowContent();
+            MapFillMetrics afterZoom = MeasureMapFill(afterZoomImage);
+            if (afterZoom.PixelCount >= afterPan.PixelCount)
+            {
+                throw new InvalidOperationException(
+                    "A click in the selected ZoomOut mode did not reduce the rendered map area.");
+            }
+        }
+        finally
+        {
+            if (mouseDown)
+            {
+                InjectLeftMouseButton(buttonDown: false);
+                await WaitForInputDispatchAsync();
+            }
+            if (spaceDown)
+            {
+                InjectSpaceKey(keyUp: true);
+                await WaitForInputDispatchAsync();
+            }
+        }
+    }
+
+    private async Task MovePointerAsync(ActiveXHostControl host, Point clientPoint)
+    {
+        Point screenPoint = host.PointToScreen(clientPoint);
+        if (!SetCursorPos(screenPoint.X, screenPoint.Y))
+        {
+            throw new InvalidOperationException(
+                "The test host could not move the pointer over the ActiveX control.");
+        }
+        await WaitForInputDispatchAsync();
+    }
+
+    private static async Task WaitForInputDispatchAsync()
+    {
+        await Task.Delay(80);
+    }
+
+    private static void InjectSpaceKey(bool keyUp)
+    {
+        keybd_event(
+            VirtualKeySpace,
+            0,
+            keyUp ? KeyEventKeyUp : 0,
+            UIntPtr.Zero);
+    }
+
+    private static void InjectLeftMouseButton(bool buttonDown)
+    {
+        mouse_event(
+            buttonDown ? MouseEventLeftDown : MouseEventLeftUp,
+            0,
+            0,
+            0,
+            UIntPtr.Zero);
+    }
+
     private void VerifyClearAndReload()
     {
         long previousLayerId = GetLoadedLayer(_layerList.Items.Count - 1).Id;
@@ -1464,6 +1639,51 @@ internal sealed class MainForm : Form
             "second polygon");
     }
 
+    private MapFillMetrics MeasureMapFill(Bitmap windowImage)
+    {
+        ActiveXHostControl host = _host ??
+            throw new InvalidOperationException("The ActiveX control has not been created.");
+        Point captureOrigin = (Point)windowImage.Tag!;
+        Point hostOrigin = host.PointToScreen(Point.Empty);
+        var hostBounds = new Rectangle(
+            hostOrigin.X - captureOrigin.X,
+            hostOrigin.Y - captureOrigin.Y,
+            host.ClientSize.Width,
+            host.ClientSize.Height);
+        Rectangle sampleBounds = Rectangle.Intersect(
+            hostBounds,
+            new Rectangle(0, 0, windowImage.Width, windowImage.Height));
+        uint fillColor = ColorToColorRef(MapFillColor);
+        long pixelCount = 0;
+        long sumX = 0;
+        long sumY = 0;
+        for (int y = sampleBounds.Top; y < sampleBounds.Bottom; y++)
+        {
+            for (int x = sampleBounds.Left; x < sampleBounds.Right; x++)
+            {
+                if (ColorToColorRef(windowImage.GetPixel(x, y)) != fillColor)
+                {
+                    continue;
+                }
+
+                pixelCount++;
+                sumX += x - hostBounds.Left;
+                sumY += y - hostBounds.Top;
+            }
+        }
+
+        if (pixelCount == 0)
+        {
+            throw new InvalidOperationException(
+                "The host capture contains no filled map pixels for interaction checks.");
+        }
+
+        return new MapFillMetrics(
+            pixelCount,
+            (double)sumX / pixelCount,
+            (double)sumY / pixelCount);
+    }
+
     // Sampling the screen DC reads whatever is on top at that position, so another
     // window or a lost foreground race made the check fail although the control had
     // painted correctly. PrintWindow with PW_RENDERFULLCONTENT reads this window's own
@@ -1718,6 +1938,15 @@ internal sealed class MainForm : Form
         public int Bottom;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CursorInfo
+    {
+        public uint Size;
+        public uint Flags;
+        public IntPtr Cursor;
+        public Point Position;
+    }
+
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
@@ -1729,6 +1958,60 @@ internal sealed class MainForm : Form
     [DllImport("user32.dll")]
     private static extern uint GetSysColor(int index);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetCursorPos(int x, int y);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorInfo(ref CursorInfo cursorInfo);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetFocus();
+
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(
+        byte virtualKey,
+        byte scanCode,
+        uint flags,
+        UIntPtr extraInfo);
+
+    [DllImport("user32.dll")]
+    private static extern void mouse_event(
+        uint flags,
+        uint dx,
+        uint dy,
+        uint data,
+        UIntPtr extraInfo);
+
     private sealed record CheckResult(string Check, bool Passed, string Details);
     private sealed record TestReport(bool Automated, int ExitCode, IReadOnlyList<CheckResult> Checks);
+    private sealed record MapFillMetrics(long PixelCount, double CenterX, double CenterY);
+
+    private static IntPtr GetVisibleCursorHandle()
+    {
+        var cursorInfo = new CursorInfo
+        {
+            Size = (uint)Marshal.SizeOf<CursorInfo>()
+        };
+        if (!GetCursorInfo(ref cursorInfo) ||
+            (cursorInfo.Flags & CursorShowing) == 0 ||
+            cursorInfo.Cursor == IntPtr.Zero)
+        {
+            throw new InvalidOperationException(
+                $"Windows did not report a visible cursor over the test host " +
+                $"(flags=0x{cursorInfo.Flags:x}, cursor=0x{cursorInfo.Cursor.ToInt64():x}, " +
+                $"focus=0x{GetFocus().ToInt64():x}, " +
+                $"foreground=0x{GetForegroundWindow().ToInt64():x}).");
+        }
+
+        return cursorInfo.Cursor;
+    }
 }
