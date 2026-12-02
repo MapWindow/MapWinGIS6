@@ -253,6 +253,31 @@ namespace
         }
     }
 
+    [[nodiscard]] bool ZoomAtAndCenter(
+        mwg::MapView& view,
+        const mwg::ScreenPoint& anchor,
+        const double factor,
+        const std::optional<mwg::MapPoint>& targetCenter)
+    {
+        if (!view.ZoomAt(anchor, factor))
+        {
+            return false;
+        }
+
+        if (targetCenter.has_value())
+        {
+            const std::optional<mwg::MapPoint> zoomedCenter =
+                view.GetViewport().Center();
+            if (zoomedCenter.has_value())
+            {
+                static_cast<void>(view.Pan(
+                    targetCenter->x - zoomedCenter->x,
+                    targetCenter->y - zoomedCenter->y));
+            }
+        }
+        return true;
+    }
+
     /// Explains why a scene without drawable layers drew nothing: the map
     /// has no layers, a layer could not be rendered, or every layer is
     /// hidden or has nothing to draw.
@@ -2655,24 +2680,10 @@ void CMapWinGISControl::EndMouseZoom(const bool applyZoom) noexcept
             {
                 bool changed = false;
                 const HRESULT result = RunViewOperation(
-                    [this, center, factor, selectionCenter = *selectionCenter]()
+                    [this, center, factor, selectionCenter]()
                     {
-                        if (!_view.ZoomAt(center, factor))
-                        {
-                            return false;
-                        }
-
-                        const std::optional<mwg::MapPoint> zoomedCenter =
-                            _view.GetViewport().Center();
-                        if (!zoomedCenter.has_value())
-                        {
-                            return true;
-                        }
-
-                        static_cast<void>(_view.Pan(
-                            selectionCenter.x - zoomedCenter->x,
-                            selectionCenter.y - zoomedCenter->y));
-                        return true;
+                        return ZoomAtAndCenter(
+                            _view, center, factor, selectionCenter);
                     },
                     changed);
                 if (SUCCEEDED(result) && changed)
@@ -2915,11 +2926,22 @@ LRESULT CMapWinGISControl::OnLButtonUp(
             {
                 const double factor = action == mwg::activex::GestureKind::ZoomIn
                     ? mwg::MapView::kDefaultZoomFactor : 1.0 / mwg::MapView::kDefaultZoomFactor;
+                const mwg::ScreenPoint screenPoint{
+                    static_cast<double>(point.x),
+                    static_cast<double>(point.y)};
+                const std::optional<mwg::MapPoint> clickedMapPoint =
+                    action == mwg::activex::GestureKind::ZoomIn
+                        ? _view.GetViewport().ScreenToMap(screenPoint)
+                        : std::nullopt;
                 bool changed = false;
                 const HRESULT result = RunViewOperation(
-                    [this, point, factor]()
+                    [this,
+                     screenPoint,
+                     factor,
+                     clickedMapPoint]()
                     {
-                        return _view.ZoomAt({static_cast<double>(point.x), static_cast<double>(point.y)}, factor);
+                        return ZoomAtAndCenter(
+                            _view, screenPoint, factor, clickedMapPoint);
                     }, changed);
                 if (SUCCEEDED(result) && changed)
                 {

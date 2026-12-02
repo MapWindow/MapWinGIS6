@@ -38,6 +38,9 @@ internal sealed class MainForm : Form
     private readonly Panel _surfacePanel;
     private readonly ListView _layerList;
     private readonly NumericUpDown _panStep;
+    private readonly ToolStripButton _panModeButton;
+    private readonly ToolStripButton _zoomInModeButton;
+    private readonly ToolStripButton _zoomOutModeButton;
     private readonly ToolStripStatusLabel _coreStatusLabel;
     private readonly ToolStripStatusLabel _layerCountLabel;
     private readonly ToolStripStatusLabel _featureCountLabel;
@@ -59,6 +62,7 @@ internal sealed class MainForm : Form
     private string TestRasterPath => Path.Combine(_testDatasetDirectory, "sample.asc");
     private string TestRasterOutputPath => Path.Combine(_testDatasetDirectory, "sample.tif");
     private ActiveXHostControl? _host;
+    private HostMouseMode _selectedMouseMode = HostMouseMode.Pan;
     private Exception? _reportWriteError;
 
     public MainForm(HostOptions options)
@@ -83,6 +87,12 @@ internal sealed class MainForm : Form
         toolbar.Items.Add(new ToolStripSeparator());
         AddToolButton(toolbar, "Zoom +", () => RunNavigation(automation => automation.ZoomIn(ZoomStep)));
         AddToolButton(toolbar, "Zoom -", () => RunNavigation(automation => automation.ZoomOut(ZoomStep)));
+        toolbar.Items.Add(new ToolStripSeparator());
+        toolbar.Items.Add(new ToolStripLabel("Mouse mode:"));
+        _panModeButton = AddMouseModeButton(toolbar, "Pan", HostMouseMode.Pan);
+        _zoomInModeButton = AddMouseModeButton(toolbar, "Zoom In", HostMouseMode.ZoomIn);
+        _zoomOutModeButton = AddMouseModeButton(toolbar, "Zoom Out", HostMouseMode.ZoomOut);
+        toolbar.Items.Add(new ToolStripSeparator());
         AddToolButton(
             toolbar,
             "Map",
@@ -262,6 +272,7 @@ internal sealed class MainForm : Form
             RecordCheck("Automation contract", () =>
             {
                 _ = ReadCoreInitialized();
+                VerifyMouseModeSelection(HostMouseMode.Pan);
                 RefreshStatus();
             });
             RecordCheck("Load vector layer", LoadTestLayer);
@@ -274,11 +285,15 @@ internal sealed class MainForm : Form
 
             RecordCheck("Resize", VerifyResize);
             await RecordCheckAsync("Repaint", VerifyRepaintAsync);
+            RecordCheck(
+                "Mouse mode selected before recreation",
+                () => SelectMouseModeFromToolbar(HostMouseMode.ZoomOut));
             RecordCheck("Dispose", VerifyDispose);
             RecordCheck("Recreation", CreateHostedControl);
             RecordCheck("Recreated automation contract", () =>
             {
                 _ = ReadCoreInitialized();
+                VerifyMouseModeSelection(HostMouseMode.ZoomOut);
                 RefreshStatus();
             });
             RecordCheck("Reload vector layer", LoadTestLayer);
@@ -439,6 +454,7 @@ internal sealed class MainForm : Form
                 "AxHost did not create a window and automation object for the ActiveX control.");
         }
 
+        ApplyMouseMode(_selectedMouseMode);
         Application.DoEvents();
     }
 
@@ -1012,7 +1028,7 @@ internal sealed class MainForm : Form
             throw new InvalidOperationException("The ActiveX control has not been created.");
         dynamic automation = GetAutomation();
         automation.FitToMap();
-        automation.MouseMode = 2;
+        SelectMouseModeFromToolbar(HostMouseMode.ZoomOut);
         RepaintHost();
         await Task.Delay(100);
 
@@ -1099,12 +1115,13 @@ internal sealed class MainForm : Form
             spaceDown = false;
             await WaitForInputDispatchAsync();
             if (GetVisibleCursorHandle() != zoomOutCursor ||
-                (int)automation.MouseMode != 2)
+                (int)automation.MouseMode != (int)HostMouseMode.ZoomOut)
             {
                 throw new InvalidOperationException(
                     "Releasing Space did not restore the selected ZoomOut mode and cursor.");
             }
 
+            SelectMouseModeFromToolbar(HostMouseMode.ZoomOut);
             await MovePointerAsync(host, start);
             InjectLeftMouseButton(buttonDown: true);
             mouseDown = true;
@@ -1115,12 +1132,39 @@ internal sealed class MainForm : Form
             RepaintHost();
             await Task.Delay(100);
 
-            using Bitmap afterZoomImage = CaptureWindowContent();
-            MapFillMetrics afterZoom = MeasureMapFill(afterZoomImage);
-            if (afterZoom.PixelCount >= afterPan.PixelCount)
+            using Bitmap afterZoomOutImage = CaptureWindowContent();
+            MapFillMetrics afterZoomOut = MeasureMapFill(afterZoomOutImage);
+            if (afterZoomOut.PixelCount >= afterPan.PixelCount)
             {
                 throw new InvalidOperationException(
-                    "A click in the selected ZoomOut mode did not reduce the rendered map area.");
+                    $"A click in the selected ZoomOut mode did not reduce the rendered map area " +
+                    $"({afterPan.PixelCount} before, {afterZoomOut.PixelCount} after).");
+            }
+
+            automation.FitToMap();
+            RepaintHost();
+            await Task.Delay(100);
+            using Bitmap beforeZoomInImage = CaptureWindowContent();
+            MapFillMetrics beforeZoomIn = MeasureMapFill(beforeZoomInImage);
+            SelectMouseModeFromToolbar(HostMouseMode.ZoomIn);
+            await MovePointerAsync(host, new Point(start.X + 4, start.Y));
+            await MovePointerAsync(host, start);
+            InjectLeftMouseButton(buttonDown: true);
+            mouseDown = true;
+            await WaitForInputDispatchAsync();
+            InjectLeftMouseButton(buttonDown: false);
+            mouseDown = false;
+            await WaitForInputDispatchAsync();
+            RepaintHost();
+            await Task.Delay(100);
+
+            using Bitmap afterZoomInImage = CaptureWindowContent();
+            MapFillMetrics afterZoomIn = MeasureMapFill(afterZoomInImage);
+            if (afterZoomIn.PixelCount <= beforeZoomIn.PixelCount)
+            {
+                throw new InvalidOperationException(
+                    $"A click in the selected ZoomIn mode did not increase the rendered map area " +
+                    $"({beforeZoomIn.PixelCount} before, {afterZoomIn.PixelCount} after).");
             }
         }
         finally
@@ -1219,6 +1263,64 @@ internal sealed class MainForm : Form
         }
 
         return automationObject;
+    }
+
+    private void ApplyMouseMode(HostMouseMode mode)
+    {
+        dynamic automation = GetAutomation();
+        automation.MouseMode = (int)mode;
+        _selectedMouseMode = mode;
+        _panModeButton.Checked = mode == HostMouseMode.Pan;
+        _zoomInModeButton.Checked = mode == HostMouseMode.ZoomIn;
+        _zoomOutModeButton.Checked = mode == HostMouseMode.ZoomOut;
+    }
+
+    private void RequestMouseModeChange(HostMouseMode mode)
+    {
+        try
+        {
+            ApplyMouseMode(mode);
+        }
+        catch (Exception exception)
+        {
+            if (_options.Automated)
+            {
+                throw;
+            }
+
+            ShowOperationError(exception);
+        }
+    }
+
+    private void SelectMouseModeFromToolbar(HostMouseMode mode)
+    {
+        ToolStripButton button = mode switch
+        {
+            HostMouseMode.Pan => _panModeButton,
+            HostMouseMode.ZoomIn => _zoomInModeButton,
+            HostMouseMode.ZoomOut => _zoomOutModeButton,
+            _ => throw new ArgumentOutOfRangeException(nameof(mode))
+        };
+        button.PerformClick();
+        VerifyMouseModeSelection(mode);
+    }
+
+    private void VerifyMouseModeSelection(HostMouseMode expectedMode)
+    {
+        dynamic automation = GetAutomation();
+        int actualMode = (int)automation.MouseMode;
+        if (actualMode != (int)expectedMode ||
+            _selectedMouseMode != expectedMode ||
+            _panModeButton.Checked != (expectedMode == HostMouseMode.Pan) ||
+            _zoomInModeButton.Checked != (expectedMode == HostMouseMode.ZoomIn) ||
+            _zoomOutModeButton.Checked != (expectedMode == HostMouseMode.ZoomOut))
+        {
+            throw new InvalidOperationException(
+                $"Expected {expectedMode} but the control reported {actualMode}, " +
+                $"the host tracked {_selectedMouseMode}, and the buttons read " +
+                $"Pan={_panModeButton.Checked}, ZoomIn={_zoomInModeButton.Checked}, " +
+                $"ZoomOut={_zoomOutModeButton.Checked}.");
+        }
     }
 
     private LoadedLayer GetLoadedLayer(int index)
@@ -1407,6 +1509,21 @@ internal sealed class MainForm : Form
         };
         button.Click += (_, _) => action();
         toolbar.Items.Add(button);
+    }
+
+    private ToolStripButton AddMouseModeButton(
+        ToolStrip toolbar,
+        string text,
+        HostMouseMode mode)
+    {
+        var button = new ToolStripButton(text)
+        {
+            ToolTipText = $"Use {text} mode when clicking the map.",
+            DisplayStyle = ToolStripItemDisplayStyle.Text
+        };
+        button.Click += (_, _) => RequestMouseModeChange(mode);
+        toolbar.Items.Add(button);
+        return button;
     }
 
     private void EnableDatasetDrop(Control control)
@@ -1924,6 +2041,15 @@ internal sealed class MainForm : Form
 
     private static uint ColorToColorRef(Color color) =>
         (uint)(color.R | (color.G << 8) | (color.B << 16));
+
+    // Values mirror mwg::activex::MouseMode and deliberately differ from the
+    // MapWinGIS 5 tkCursorMode numbering.
+    private enum HostMouseMode
+    {
+        Pan = 0,
+        ZoomIn = 1,
+        ZoomOut = 2
+    }
 
     private sealed record LoadedLayer(long Id, string Name, long? FeatureCount, string Path);
 
