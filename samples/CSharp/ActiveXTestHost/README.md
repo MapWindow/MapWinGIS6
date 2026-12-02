@@ -47,7 +47,7 @@ facts and display operations.
 
 Choose `Zoom +` or `Zoom -` to change the map scale immediately. Select `Pan`, `Zoom In`, or `Zoom Out` to choose what a map click does. Use the arrow buttons to pan by the `Pan units` value.
 
-In `Pan` mode, drag with the left mouse button to pan. In `Zoom In` mode, click the map to zoom in and center on that point; in `Zoom Out` mode, click to zoom out around that point. Hold `Shift` while dragging a rectangle to zoom to that area, or hold `Space` while dragging to pan temporarily. Ctrl-click keeps its existing Zoom Out override. The mouse wheel zooms at the cursor.
+In `Pan` mode, drag with the left mouse button to pan. In `Zoom In` mode, click the map to zoom in and center on that point; in `Zoom Out` mode, click to zoom out around that point. To zoom to a rectangle, hold `Shift` while dragging in `Pan` mode, or drag in `Zoom In` mode. Hold `Space` while dragging to pan temporarily. Ctrl-click keeps its existing Zoom Out override. The mouse wheel zooms at the cursor.
 
 Choose `Repaint` to request a redraw. Choose `Recreate` to dispose of the control and create it again.
 
