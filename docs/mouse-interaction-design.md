@@ -20,6 +20,8 @@ wheel zoom is applied.
 
 The host forwards mouse messages to the controller and applies its decisions
 through `MapView`. It owns capture and resets gesture state before releasing it.
+A ZoomIn click centers the view on the clicked map point; a ZoomOut click keeps
+that map point anchored under the pointer.
 Keyboard handling must cover both windowed and windowless in-place activation,
 including the active object's accelerator path and focus loss. Cursor selection
 is centralized and cached separately from rendering. The control requests focus

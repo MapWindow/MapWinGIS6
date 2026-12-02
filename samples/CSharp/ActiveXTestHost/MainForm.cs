@@ -1308,14 +1308,18 @@ internal sealed class MainForm : Form
     private void VerifyMouseModeSelection(HostMouseMode expectedMode)
     {
         dynamic automation = GetAutomation();
-        if ((int)automation.MouseMode != (int)expectedMode ||
+        int actualMode = (int)automation.MouseMode;
+        if (actualMode != (int)expectedMode ||
             _selectedMouseMode != expectedMode ||
             _panModeButton.Checked != (expectedMode == HostMouseMode.Pan) ||
             _zoomInModeButton.Checked != (expectedMode == HostMouseMode.ZoomIn) ||
             _zoomOutModeButton.Checked != (expectedMode == HostMouseMode.ZoomOut))
         {
             throw new InvalidOperationException(
-                $"The host did not select the expected {expectedMode} mouse mode.");
+                $"Expected {expectedMode} but the control reported {actualMode}, " +
+                $"the host tracked {_selectedMouseMode}, and the buttons read " +
+                $"Pan={_panModeButton.Checked}, ZoomIn={_zoomInModeButton.Checked}, " +
+                $"ZoomOut={_zoomOutModeButton.Checked}.");
         }
     }
 
@@ -2038,6 +2042,8 @@ internal sealed class MainForm : Form
     private static uint ColorToColorRef(Color color) =>
         (uint)(color.R | (color.G << 8) | (color.B << 16));
 
+    // Values mirror mwg::activex::MouseMode and deliberately differ from the
+    // MapWinGIS 5 tkCursorMode numbering.
     private enum HostMouseMode
     {
         Pan = 0,

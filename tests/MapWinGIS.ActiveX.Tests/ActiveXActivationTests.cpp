@@ -42,6 +42,7 @@
 #include "TestData.h"
 #include "mapwingis/gdal/GdalAlgorithmRunner.h"
 #include "mapwingis/gdal/GdalEnvironment.h"
+#include "mapwingis/map/MapView.h"
 #include "mapwingis/map/Viewport.h"
 #include "mapwingis/vector/VectorDataset.h"
 
@@ -4140,20 +4141,21 @@ TEST(ActiveXHosting, ResizesRepaintsAndRecreatesControl)
             LRESULT inputResult = 0;
             const auto clickAt = [&inputControl, &inputResult](const POINT point)
             {
-                ASSERT_EQ(
+                const HRESULT buttonDown =
                     inputControl->OnWindowMessage(
                         WM_LBUTTONDOWN,
                         MK_LBUTTON,
                         MAKELPARAM(point.x, point.y),
-                        &inputResult),
-                    S_OK);
-                ASSERT_EQ(
-                    inputControl->OnWindowMessage(
-                        WM_LBUTTONUP,
-                        0,
-                        MAKELPARAM(point.x, point.y),
-                        &inputResult),
-                    S_OK);
+                        &inputResult);
+                if (buttonDown != S_OK)
+                {
+                    return buttonDown;
+                }
+                return inputControl->OnWindowMessage(
+                    WM_LBUTTONUP,
+                    0,
+                    MAKELPARAM(point.x, point.y),
+                    &inputResult);
             };
             BitmapSurface initialNavigationSurface(resizedWidth, resizedHeight);
             BitmapSurface wheelNavigationSurface(resizedWidth, resizedHeight);
@@ -4328,7 +4330,7 @@ TEST(ActiveXHosting, ResizesRepaintsAndRecreatesControl)
             const auto resolutionBeforeZoomIn = beforeZoomIn.Resolution();
             ASSERT_TRUE(resolutionBeforeZoomIn.has_value());
             ASSERT_EQ(interactionControl->put_MouseMode(1), S_OK);
-            clickAt(dragStart);
+            ASSERT_EQ(clickAt(dragStart), S_OK);
 
             const mwg::Viewport afterZoomIn =
                 mwg::activex::testing::MapWinGISControlTestAccess::Viewport(
@@ -4358,9 +4360,9 @@ TEST(ActiveXHosting, ResizesRepaintsAndRecreatesControl)
             const auto resolutionBeforeZoomOut = beforeZoomOut.Resolution();
             ASSERT_TRUE(resolutionBeforeZoomOut.has_value());
             ASSERT_EQ(interactionControl->put_MouseMode(2), S_OK);
-            clickAt(POINT{
+            ASSERT_EQ(clickAt(POINT{
                 dragStart.x + zoomOutOffsetX,
-                dragStart.y + zoomOutOffsetY});
+                dragStart.y + zoomOutOffsetY}), S_OK);
 
             const mwg::Viewport afterZoomOut =
                 mwg::activex::testing::MapWinGISControlTestAccess::Viewport(
