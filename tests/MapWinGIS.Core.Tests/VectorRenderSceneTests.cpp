@@ -9,6 +9,7 @@
  */
 #include <gtest/gtest.h>
 
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -333,6 +334,124 @@ namespace
         {
             return nullptr;
         }
+    };
+
+    class NonFiniteGeometryLayer final : public OGRLayer
+    {
+    public:
+        NonFiniteGeometryLayer(
+            const bool lineGeometry,
+            const bool fastExtent)
+            : _lineGeometry(lineGeometry),
+              _fastExtent(fastExtent),
+              _definition(OGRFeatureDefn::CreateFeatureDefn("non-finite"))
+        {
+            _definition->Reference();
+            _definition->SetGeomType(
+                lineGeometry ? wkbLineString : wkbPoint);
+        }
+
+        ~NonFiniteGeometryLayer() override
+        {
+            _definition->Release();
+        }
+
+        void ResetReading() override
+        {
+            _nextFeature = 0;
+        }
+
+        OGRFeature* GetNextFeature() override
+        {
+            if (_nextFeature >= 2)
+            {
+                return nullptr;
+            }
+
+            OGRFeatureUniquePtr feature(
+                OGRFeature::CreateFeature(_definition));
+            std::unique_ptr<OGRGeometry> geometry;
+            if (_lineGeometry)
+            {
+                auto line = std::make_unique<OGRLineString>();
+                line->addPoint(1.0, 2.0);
+                line->addPoint(
+                    _nextFeature == 0 ? 4.0 : 10.0,
+                    _nextFeature == 0
+                        ? 5.0
+                        : std::numeric_limits<double>::infinity());
+                geometry = std::move(line);
+            }
+            else
+            {
+                geometry = std::make_unique<OGRPoint>(
+                    _nextFeature == 0 ? 1.0 : 3.0,
+                    _nextFeature == 0
+                        ? 2.0
+                        : std::numeric_limits<double>::infinity());
+            }
+            ++_nextFeature;
+            feature->SetGeometryDirectly(geometry.release());
+            return feature.release();
+        }
+
+        const OGRFeatureDefn* GetLayerDefn() const override
+        {
+            return _definition;
+        }
+
+        int TestCapability(const char* capability) const override
+        {
+            return capability != nullptr &&
+                    std::string_view(capability) == OLCFastGetExtent &&
+                    _fastExtent
+                ? TRUE
+                : FALSE;
+        }
+
+    protected:
+        OGRErr IGetExtent(
+            int,
+            OGREnvelope* extent,
+            bool) override
+        {
+            extent->MinX = 1.0;
+            extent->MinY = 2.0;
+            extent->MaxX = 10.0;
+            extent->MaxY =
+                std::numeric_limits<double>::infinity();
+            return OGRERR_NONE;
+        }
+
+    private:
+        bool _lineGeometry;
+        bool _fastExtent;
+        OGRFeatureDefn* _definition;
+        int _nextFeature = 0;
+    };
+
+    class NonFiniteGeometryDataset final : public GDALDataset
+    {
+    public:
+        NonFiniteGeometryDataset(
+            const bool lineGeometry,
+            const bool fastExtent)
+            : _layer(lineGeometry, fastExtent)
+        {
+        }
+
+        int GetLayerCount() const override
+        {
+            return 1;
+        }
+
+        const OGRLayer* GetLayer(const int index) const override
+        {
+            return index == 0 ? &_layer : nullptr;
+        }
+
+    private:
+        NonFiniteGeometryLayer _layer;
     };
 
     class VectorRenderSceneTest : public testing::TestWithParam<const char*>
@@ -856,6 +975,61 @@ TEST(VectorRenderScene, RejectsALineWithNoUsableParts)
     EXPECT_THROW(
         (void)rendering::CreateVectorRenderScene(dataset->Layer(0)),
         CoreError);
+}
+
+TEST(VectorRenderScene, RebuildsInvalidExtentFromRetainedFiniteGeometry)
+{
+    GdalEnvironment::Initialize();
+    const auto deregister = [](GDALDriver* driver)
+    {
+        GetGDALDriverManager()->DeregisterDriver(driver);
+        delete driver;
+    };
+    const std::unique_ptr<GDALDriver, decltype(deregister)> driver{
+        std::make_unique<GDALDriver>().release(), deregister};
+    driver->SetDescription("MWGNonFiniteGeometry");
+    driver->SetMetadataItem(GDAL_DCAP_VECTOR, "YES");
+    driver->SetMetadataItem(GDAL_DCAP_OPEN, "YES");
+    driver->pfnIdentify = [](GDALOpenInfo* info)
+    {
+        return std::string_view(info->pszFilename).starts_with(
+                   "MWG_NONFINITE:")
+            ? TRUE
+            : FALSE;
+    };
+    driver->pfnOpen = [](GDALOpenInfo* info) -> GDALDataset*
+    {
+        const std::string_view name(info->pszFilename);
+        if (!name.starts_with("MWG_NONFINITE:"))
+        {
+            return nullptr;
+        }
+        return new NonFiniteGeometryDataset(
+            name.find("line") != std::string_view::npos,
+            name.ends_with("fast"));
+    };
+    GetGDALDriverManager()->RegisterDriver(driver.get());
+
+    for (const bool lineGeometry : {false, true})
+    {
+        for (const bool fastExtent : {false, true})
+        {
+            const std::string path = std::string("MWG_NONFINITE:")
+                + (lineGeometry ? "line-" : "point-")
+                + (fastExtent ? "fast" : "slow");
+            const auto dataset = VectorDataset::Open(path);
+            const rendering::VectorRenderScene scene =
+                rendering::CreateVectorRenderScene(dataset->Layer(0));
+
+            EXPECT_EQ(scene.points.size(), lineGeometry ? 0U : 1U);
+            EXPECT_EQ(scene.polylines.size(), lineGeometry ? 1U : 0U);
+            ASSERT_TRUE(scene.extent.IsValid());
+            EXPECT_DOUBLE_EQ(scene.extent.xMin, 1.0);
+            EXPECT_DOUBLE_EQ(scene.extent.yMin, 2.0);
+            EXPECT_DOUBLE_EQ(scene.extent.xMax, lineGeometry ? 4.0 : 1.0);
+            EXPECT_DOUBLE_EQ(scene.extent.yMax, lineGeometry ? 5.0 : 2.0);
+        }
+    }
 }
 
 TEST(VectorRenderScene, RejectsAnEmptyGeometry)

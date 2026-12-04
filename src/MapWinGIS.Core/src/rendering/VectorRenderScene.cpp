@@ -182,6 +182,32 @@ namespace mwg::rendering
 
     namespace
     {
+        [[nodiscard]] Extent RetainedGeometryExtent(
+            const VectorRenderScene& scene)
+        {
+            Extent result;
+            const auto include = [&result](const Point& point)
+            {
+                const Extent extent{
+                    point.x, point.y, point.x, point.y};
+                result = result.Union(extent);
+            };
+
+            for (const Point& point : scene.points)
+            {
+                include(point);
+            }
+            for (const Point& point : scene.polylines.Coordinates())
+            {
+                include(point);
+            }
+            for (const Point& point : scene.polygons.Coordinates())
+            {
+                include(point);
+            }
+            return result;
+        }
+
         class GeometryBuilder
         {
         public:
@@ -437,6 +463,11 @@ namespace mwg::rendering
             },
             hasFastExtent ? nullptr : &scene.extent,
             options.spatialFilter ? &*options.spatialFilter : nullptr);
+
+        if (!scene.extent.IsValid())
+        {
+            scene.extent = RetainedGeometryExtent(scene);
+        }
 
         if (!options.prepareFillMeshes)
         {

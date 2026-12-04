@@ -13,6 +13,7 @@
 #include <memory>
 #include <new>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -285,6 +286,125 @@ namespace mwg::rendering
             }
         }
 
+        [[nodiscard]] Point TransformPoint(
+            Point point,
+            const ProjectionTransform& transform)
+        {
+            if (!transform(point.x, point.y))
+            {
+                throw CoreError("Cannot transform vector layer geometry");
+            }
+            return point;
+        }
+
+        [[nodiscard]] double SeamAdjustedLongitudeDelta(
+            Point start,
+            Point end)
+        {
+            constexpr double kSeamTolerance = 1e-2;
+            if (std::abs(std::abs(start.x) - 180.0) <= kSeamTolerance)
+            {
+                start.x = std::copysign(180.0, end.x);
+            }
+            if (std::abs(std::abs(end.x) - 180.0) <= kSeamTolerance)
+            {
+                end.x = std::copysign(180.0, start.x);
+            }
+            return end.x - start.x;
+        }
+
+        void AppendDensifiedSegment(
+            std::vector<Point>& destination,
+            const Point& sourceStart,
+            const Point& sourceEnd,
+            const ProjectionTransform& transform,
+            const int depth,
+            const Point& transformedStart,
+            const Point& transformedEnd)
+        {
+            constexpr int kMaxLongitudeDensificationDepth = 16;
+            if (std::abs(SeamAdjustedLongitudeDelta(
+                    transformedStart, transformedEnd)) <= 180.0)
+            {
+                destination.push_back(sourceEnd);
+                return;
+            }
+            if (depth >= kMaxLongitudeDensificationDepth)
+            {
+                throw CoreError(
+                    "Cannot distinguish a longitude seam crossing "
+                    "from a long projected segment at longitudes "
+                    + std::to_string(transformedStart.x) + " and "
+                    + std::to_string(transformedEnd.x));
+            }
+
+            const Point midpoint{
+                sourceStart.x / 2.0 + sourceEnd.x / 2.0,
+                sourceStart.y / 2.0 + sourceEnd.y / 2.0};
+            const Point transformedMidpoint =
+                TransformPoint(midpoint, transform);
+            AppendDensifiedSegment(
+                destination,
+                sourceStart,
+                midpoint,
+                transform,
+                depth + 1,
+                transformedStart,
+                transformedMidpoint);
+            AppendDensifiedSegment(
+                destination,
+                midpoint,
+                sourceEnd,
+                transform,
+                depth + 1,
+                transformedMidpoint,
+                transformedEnd);
+        }
+
+        void DensifyPolylinesAtLongitudeSeam(
+            PolylineBuffer& polylines,
+            const ProjectionTransform& transform)
+        {
+            PolylineBuffer densified;
+            for (std::size_t partIndex = 0;
+                 partIndex < polylines.size();
+                 ++partIndex)
+            {
+                const std::span<const Point> source = polylines[partIndex];
+                if (source.empty())
+                {
+                    const std::size_t end = 0;
+                    densified.AppendParts({}, std::span{&end, 1});
+                    continue;
+                }
+
+                std::vector<Point> part;
+                part.reserve(source.size());
+                part.push_back(source.front());
+                Point transformedStart =
+                    TransformPoint(source.front(), transform);
+                for (std::size_t index = 1;
+                     index < source.size();
+                     ++index)
+                {
+                    const Point transformedEnd =
+                        TransformPoint(source[index], transform);
+                    AppendDensifiedSegment(
+                        part,
+                        part.back(),
+                        source[index],
+                        transform,
+                        0,
+                        transformedStart,
+                        transformedEnd);
+                    transformedStart = transformedEnd;
+                }
+                const std::size_t end = part.size();
+                densified.AppendParts(part, std::span{&end, 1});
+            }
+            polylines = std::move(densified);
+        }
+
         void SplitPolylineAtLongitudeSeam(
             PolylineBuffer& destination,
             const std::span<const Point> source)
@@ -303,8 +423,8 @@ namespace mwg::rendering
             const auto [xMin, xMax] = XRange(unwrapped);
             if (xMin >= -180.0 && xMax <= 180.0)
             {
-                const std::size_t end = source.size();
-                destination.AppendParts(source, std::span{&end, 1});
+                const std::size_t end = unwrapped.size();
+                destination.AppendParts(unwrapped, std::span{&end, 1});
                 return;
             }
 
@@ -321,43 +441,38 @@ namespace mwg::rendering
                 }
             };
 
-            const double firstWorld =
-                std::floor((unwrapped.front().x + 180.0) / 360.0);
-            double longitudeShift = firstWorld * 360.0;
+            int world = static_cast<int>(
+                std::floor((unwrapped.front().x + 180.0) / 360.0));
             part.push_back({
-                unwrapped.front().x - longitudeShift,
+                unwrapped.front().x - world * 360.0,
                 unwrapped.front().y});
 
             for (std::size_t index = 1; index < unwrapped.size(); ++index)
             {
                 const Point previous = unwrapped[index - 1];
                 const Point next = unwrapped[index];
-                double boundaryX = previous.x;
+                bool endsAtBoundary = false;
                 while (true)
                 {
+                    const double boundaryX = next.x > previous.x
+                        ? world * 360.0 + 180.0
+                        : world * 360.0 - 180.0;
+                    endsAtBoundary = next.x == boundaryX;
                     if (next.x > previous.x)
                     {
-                        boundaryX =
-                            (std::floor((boundaryX + 180.0) / 360.0) + 1.0)
-                                * 360.0
-                            - 180.0;
+                        if (next.x < boundaryX)
+                        {
+                            break;
+                        }
                     }
                     else if (next.x < previous.x)
                     {
-                        boundaryX =
-                            std::ceil((boundaryX - 180.0) / 360.0)
-                                * 360.0
-                            - 180.0;
+                        if (next.x > boundaryX)
+                        {
+                            break;
+                        }
                     }
                     else
-                    {
-                        break;
-                    }
-
-                    const bool crossed = next.x > previous.x
-                        ? boundaryX <= next.x
-                        : boundaryX >= next.x;
-                    if (!crossed)
                     {
                         break;
                     }
@@ -366,18 +481,37 @@ namespace mwg::rendering
                         (boundaryX - previous.x) / (next.x - previous.x);
                     const double boundaryY =
                         previous.y + fraction * (next.y - previous.y);
-                    part.push_back({
+                    const Point boundaryPoint{
                         next.x > previous.x ? 180.0 : -180.0,
-                        boundaryY});
+                        boundaryY};
+                    if (part.empty() ||
+                        part.back().x != boundaryPoint.x ||
+                        part.back().y != boundaryPoint.y)
+                    {
+                        part.push_back(boundaryPoint);
+                    }
                     appendPart();
                     part.clear();
                     part.push_back({
                         next.x > previous.x ? -180.0 : 180.0,
                         boundaryY});
+                    world += next.x > previous.x ? 1 : -1;
+                    if (endsAtBoundary)
+                    {
+                        break;
+                    }
                 }
-                longitudeShift =
-                    std::floor((next.x + 180.0) / 360.0) * 360.0;
-                part.push_back({next.x - longitudeShift, next.y});
+                if (!endsAtBoundary)
+                {
+                    const Point normalized{
+                        next.x - world * 360.0, next.y};
+                    if (part.empty() ||
+                        part.back().x != normalized.x ||
+                        part.back().y != normalized.y)
+                    {
+                        part.push_back(normalized);
+                    }
+                }
             }
             appendPart();
 
@@ -395,6 +529,11 @@ namespace mwg::rendering
             const bool prepareFillMeshes,
             const bool splitLongitudeSeam)
         {
+            if (splitLongitudeSeam)
+            {
+                DensifyPolylinesAtLongitudeSeam(
+                    scene.polylines, forward);
+            }
             TransformPoints(scene.polygons.Coordinates(), forward);
             TransformPoints(std::span<Point>(scene.points), forward);
             TransformPoints(scene.polylines.Coordinates(), forward);
