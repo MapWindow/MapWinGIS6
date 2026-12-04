@@ -2,10 +2,10 @@
 
 /**
  * @file VectorRenderSceneTests.cpp
- * @brief Tests backend-neutral scene creation from polygon vector layers.
+ * @brief Tests backend-neutral scene creation from vector layers.
  *
- * Verifies that generated polygon dataset geometry becomes owned scene data
- * with the source extent and coordinates preserved.
+ * Verifies that generated geometry becomes owned scene data with feature
+ * boundaries, source extents, and coordinates preserved.
  */
 #include <gtest/gtest.h>
 
@@ -141,6 +141,52 @@ namespace
         }
 
         output.reset();
+        return path;
+    }
+
+    std::filesystem::path MakeMultiFeatureLineDataset(
+        const std::filesystem::path& directory)
+    {
+        GdalEnvironment::Initialize();
+        const std::filesystem::path path =
+            directory / "multi-feature-lines.gpkg";
+        GDALDriver* driver =
+            GetGDALDriverManager()->GetDriverByName("GPKG");
+        if (driver == nullptr)
+        {
+            throw std::runtime_error("GPKG driver is not available");
+        }
+
+        GDALDatasetUniquePtr output(
+            driver->Create(ToUtf8(path).c_str(), 0, 0, 0, GDT_Unknown, nullptr));
+        if (output == nullptr)
+        {
+            throw std::runtime_error("Cannot create line dataset");
+        }
+        OGRLayer* layer =
+            output->CreateLayer("lines", nullptr, wkbLineString, nullptr);
+        if (layer == nullptr)
+        {
+            throw std::runtime_error("Cannot create line layer");
+        }
+
+        OGRLineString lines[] = {
+            OGRLineString(),
+            OGRLineString()};
+        lines[0].addPoint(0.0, 0.0);
+        lines[0].addPoint(1.0, 1.0);
+        lines[1].addPoint(10.0, 10.0);
+        lines[1].addPoint(12.0, 10.0);
+        for (const OGRLineString& line : lines)
+        {
+            OGRFeatureUniquePtr feature(
+                OGRFeature::CreateFeature(layer->GetLayerDefn()));
+            if (feature->SetGeometry(&line) != OGRERR_NONE ||
+                layer->CreateFeature(feature.get()) != OGRERR_NONE)
+            {
+                throw std::runtime_error("Cannot write line feature");
+            }
+        }
         return path;
     }
 
@@ -505,6 +551,133 @@ TEST(VectorRenderScene, CountsAllFeaturesDuringTheGeometryTraversal)
     EXPECT_EQ(driver.countCalls, 0);
 }
 
+TEST(VectorRenderScene, ConvertsPointAndMultiPointCoordinates)
+{
+    GdalEnvironment::Initialize();
+    TempDirectory directory;
+    const std::tuple<OGRwkbGeometryType, const char*, const char*, std::size_t> cases[] = {
+        {wkbPoint, "point-scene.gpkg", "POINT (1 2)", 1},
+        {wkbMultiPoint, "multipoint-scene.gpkg",
+         "MULTIPOINT ((1 2), (3 4), (5 6))", 3}};
+
+    for (const auto& [geometryType, fileName, wkt, expectedCount] : cases)
+    {
+        SCOPED_TRACE(fileName);
+        const auto dataset = VectorDataset::Open(MakeGeometryDataset(
+            directory.Path(), fileName, geometryType, wkt));
+        const auto scene =
+            rendering::CreateVectorRenderScene(dataset->Layer(0));
+
+        ASSERT_EQ(scene.points.size(), expectedCount);
+        EXPECT_TRUE(scene.polylines.empty());
+        EXPECT_TRUE(scene.polygons.empty());
+        ASSERT_EQ(scene.features.size(), 1u);
+        EXPECT_EQ(scene.features.front().points.offset, 0u);
+        EXPECT_EQ(scene.features.front().points.count, expectedCount);
+        EXPECT_EQ(scene.features.front().polylines.count, 0u);
+        EXPECT_EQ(scene.features.front().polygons.count, 0u);
+    }
+}
+
+TEST(VectorRenderScene, ConvertsPointAndLineZAndMCoordinates)
+{
+    GdalEnvironment::Initialize();
+    TempDirectory directory;
+    const std::tuple<OGRwkbGeometryType, const char*, const char*, bool> cases[] = {
+        {wkbPoint25D, "point-z-scene.gpkg", "POINT Z (1 2 9)", true},
+        {wkbPointM, "point-m-scene.gpkg", "POINT M (3 4 8)", true},
+        {wkbLineString25D, "line-z-scene.gpkg",
+         "LINESTRING Z (0 0 9, 1 1 8)", false},
+        {wkbLineStringM, "line-m-scene.gpkg",
+         "LINESTRING M (2 2 7, 3 3 6)", false}};
+
+    for (const auto& [geometryType, fileName, wkt, isPoint] : cases)
+    {
+        SCOPED_TRACE(fileName);
+        const auto dataset = VectorDataset::Open(MakeGeometryDataset(
+            directory.Path(), fileName, geometryType, wkt));
+        const auto scene =
+            rendering::CreateVectorRenderScene(dataset->Layer(0));
+
+        if (isPoint)
+        {
+            ASSERT_EQ(scene.points.size(), 1u);
+            EXPECT_TRUE(scene.polylines.empty());
+        }
+        else
+        {
+            EXPECT_TRUE(scene.points.empty());
+            ASSERT_EQ(scene.polylines.size(), 1u);
+        }
+    }
+}
+
+TEST(VectorRenderScene, ConvertsLineStringAndMultiLineStringParts)
+{
+    GdalEnvironment::Initialize();
+    TempDirectory directory;
+    const std::tuple<OGRwkbGeometryType, const char*, const char*, std::size_t> cases[] = {
+        {wkbLineString, "line-scene.gpkg",
+         "LINESTRING (0 0, 2 3, 4 0)", 1},
+        {wkbMultiLineString, "multiline-scene.gpkg",
+         "MULTILINESTRING ((0 0, 2 3), (10 10, 12 10, 12 12))", 2}};
+
+    for (const auto& [geometryType, fileName, wkt, expectedParts] : cases)
+    {
+        SCOPED_TRACE(fileName);
+        const auto dataset = VectorDataset::Open(MakeGeometryDataset(
+            directory.Path(), fileName, geometryType, wkt));
+        const auto scene =
+            rendering::CreateVectorRenderScene(dataset->Layer(0));
+
+        EXPECT_TRUE(scene.points.empty());
+        ASSERT_EQ(scene.polylines.size(), expectedParts);
+        EXPECT_TRUE(scene.polygons.empty());
+        ASSERT_EQ(scene.features.size(), 1u);
+        EXPECT_EQ(scene.features.front().polylines.offset, 0u);
+        EXPECT_EQ(scene.features.front().polylines.count, expectedParts);
+        EXPECT_EQ(scene.polylines.front().front().x, 0.0);
+    }
+}
+
+TEST(VectorRenderScene, PreservesSourceFeatureBoundaries)
+{
+    TempDirectory directory;
+    const auto dataset =
+        VectorDataset::Open(MakeMultiFeatureLineDataset(directory.Path()));
+
+    const auto scene =
+        rendering::CreateVectorRenderScene(dataset->Layer(0));
+
+    ASSERT_EQ(scene.features.size(), 2u);
+    EXPECT_EQ(scene.features[0].polylines.offset, 0u);
+    EXPECT_EQ(scene.features[0].polylines.count, 1u);
+    EXPECT_EQ(scene.features[1].polylines.offset, 1u);
+    EXPECT_EQ(scene.features[1].polylines.count, 1u);
+    ASSERT_EQ(scene.polylines.size(), 2u);
+    EXPECT_EQ(scene.polylines[0].front().x, 0.0);
+    EXPECT_EQ(scene.polylines[1].front().x, 10.0);
+}
+
+TEST(VectorRenderScene, LinearizesCurvedLineGeometry)
+{
+    GdalEnvironment::Initialize();
+    TempDirectory directory;
+    const auto path = MakeGeometryDataset(
+        directory.Path(),
+        "curved-line.gpkg",
+        wkbCircularString,
+        "CIRCULARSTRING (0 0, 1 1, 2 0)");
+    const auto dataset = VectorDataset::Open(path);
+
+    const auto scene =
+        rendering::CreateVectorRenderScene(dataset->Layer(0));
+
+    ASSERT_EQ(scene.polylines.size(), 1u);
+    EXPECT_GT(scene.polylines.front().size(), 3u);
+    EXPECT_EQ(scene.skippedGeometryCount, 0);
+}
+
 TEST(VectorRenderScene, ComputesSlowExtentWithoutReadingAttributesOrRequestingAnExtent)
 {
     VectorReadTestDriver driver;
@@ -624,6 +797,78 @@ TEST(PolygonBuffer, RejectsInvalidRingPartitionsWithoutChangingExistingGeometry)
     EXPECT_THROW((void)rendering::PolygonBuffer{}.front(), InvalidArgument);
 }
 
+TEST(PolylineBuffer, StoresPartsInContiguousOwnedStorage)
+{
+    rendering::PolylineBuffer buffer;
+    const std::vector<rendering::Point> points = {
+        {0, 0}, {1, 1}, {10, 10}, {12, 10}, {12, 12}};
+    const std::vector<std::size_t> ends = {2, 5};
+    buffer.AppendParts(points, ends);
+
+    ASSERT_EQ(buffer.size(), 2u);
+    ASSERT_EQ(buffer[0].size(), 2u);
+    ASSERT_EQ(buffer[1].size(), 3u);
+    EXPECT_EQ(buffer.Coordinates().size(), 5u);
+    EXPECT_EQ(buffer[0].data(), buffer.Coordinates().data());
+    EXPECT_EQ(buffer[1].data(), buffer.Coordinates().data() + 2);
+    EXPECT_DOUBLE_EQ(buffer[1].front().x, 10.0);
+    EXPECT_THROW((void)buffer[2], InvalidArgument);
+
+    auto copy = buffer;
+    buffer.Coordinates().front().x = 99.0;
+    EXPECT_DOUBLE_EQ(copy[0].front().x, 0.0);
+}
+
+TEST(PolylineBuffer, RejectsInvalidPartPartitionsWithoutChangingGeometry)
+{
+    rendering::PolylineBuffer buffer;
+    const std::vector<rendering::Point> first = {{0, 0}, {1, 1}};
+    const std::size_t end = 2;
+    buffer.AppendParts(first, std::span{&end, 1});
+    const std::vector<rendering::Point> points = {{2, 2}, {3, 3}};
+    const std::vector<std::vector<std::size_t>> invalidEnds = {
+        {}, {1}, {3}, {2, 1}};
+    for (const auto& ends : invalidEnds)
+    {
+        EXPECT_THROW(buffer.AppendParts(points, ends), InvalidArgument);
+        ASSERT_EQ(buffer.size(), 1u);
+        EXPECT_DOUBLE_EQ(buffer.front().front().x, 0.0);
+    }
+}
+
+TEST(VectorRenderScene, RejectsALineWithNoUsableParts)
+{
+    GdalEnvironment::Initialize();
+    TempDirectory directory;
+    const GdalEnvironment::QuietScope quiet;
+    const auto path = MakeGeometryDataset(
+        directory.Path(),
+        "degenerate-line.gpkg",
+        wkbLineString,
+        "LINESTRING (0 0)");
+    const auto dataset = VectorDataset::Open(path);
+
+    EXPECT_THROW(
+        (void)rendering::CreateVectorRenderScene(dataset->Layer(0)),
+        CoreError);
+}
+
+TEST(VectorRenderScene, RejectsAnEmptyGeometry)
+{
+    GdalEnvironment::Initialize();
+    TempDirectory directory;
+    const auto path = MakeGeometryDataset(
+        directory.Path(),
+        "empty-line.gpkg",
+        wkbLineString,
+        "LINESTRING EMPTY");
+    const auto dataset = VectorDataset::Open(path);
+
+    EXPECT_THROW(
+        (void)rendering::CreateVectorRenderScene(dataset->Layer(0)),
+        CoreError);
+}
+
 TEST(VectorRenderScene, LinearizesCurvedPolygonGeometry)
 {
     GdalEnvironment::Initialize();
@@ -643,7 +888,7 @@ TEST(VectorRenderScene, LinearizesCurvedPolygonGeometry)
     EXPECT_GT(scene.polygons.front().front().size(), 5u);
 }
 
-TEST(VectorRenderScene, RendersPolygonalCollectionMembersAndCountsSkippedParts)
+TEST(VectorRenderScene, ConvertsAllSupportedGeometryCollectionMembers)
 {
     GdalEnvironment::Initialize();
     TempDirectory directory;
@@ -664,7 +909,13 @@ TEST(VectorRenderScene, RendersPolygonalCollectionMembersAndCountsSkippedParts)
 
     ASSERT_EQ(scene.polygons.size(), 1u);
     EXPECT_EQ(scene.polygons.front().front().size(), 5u);
-    EXPECT_EQ(scene.skippedGeometryCount, 2);
+    ASSERT_EQ(scene.points.size(), 1u);
+    ASSERT_EQ(scene.polylines.size(), 1u);
+    ASSERT_EQ(scene.features.size(), 1u);
+    EXPECT_EQ(scene.features.front().points.count, 1u);
+    EXPECT_EQ(scene.features.front().polylines.count, 1u);
+    EXPECT_EQ(scene.features.front().polygons.count, 1u);
+    EXPECT_EQ(scene.skippedGeometryCount, 0);
 }
 
 TEST(VectorRenderScene, SkipsPolygonsWithADegenerateExteriorInsteadOfPromotingAHole)
@@ -725,7 +976,7 @@ TEST(VectorRenderScene, RejectsDatasetWithoutLayers)
         CoreError);
 }
 
-TEST(VectorRenderScene, ExplicitlyRejectsPointAndLineLayers)
+TEST(VectorRenderScene, ConvertsPointAndLineLayers)
 {
     GdalEnvironment::Initialize();
     TempDirectory directory;
@@ -739,13 +990,12 @@ TEST(VectorRenderScene, ExplicitlyRejectsPointAndLineLayers)
         const auto path = MakeGeometryDataset(
             directory.Path(), fileName, geometryType, geometryWkt);
         const auto dataset = VectorDataset::Open(path);
-
-        EXPECT_THROW(
-            (void)rendering::CreateVectorRenderScene(dataset->Layer(0)),
-            CoreError);
-        EXPECT_THROW(
-            (void)rendering::CreateVectorRenderScene(*dataset),
-            CoreError);
+        const auto layerScene =
+            rendering::CreateVectorRenderScene(dataset->Layer(0));
+        const auto datasetScene =
+            rendering::CreateVectorRenderScene(*dataset);
+        EXPECT_FALSE(layerScene.Empty());
+        EXPECT_FALSE(datasetScene.Empty());
     }
 }
 
@@ -770,7 +1020,7 @@ TEST(VectorRenderScene, DatasetOverloadUsesFirstPolygonLayer)
     ExpectSameScene(scene, firstLayerScene);
 }
 
-TEST(VectorRenderScene, DatasetOverloadDoesNotSearchPastNonPolygonFirstLayer)
+TEST(VectorRenderScene, DatasetOverloadUsesFirstPointLayer)
 {
     TempDirectory directory;
     const auto path = MakeTwoLayerDataset(
@@ -783,9 +1033,9 @@ TEST(VectorRenderScene, DatasetOverloadDoesNotSearchPastNonPolygonFirstLayer)
     const auto dataset = VectorDataset::Open(path);
 
     ASSERT_EQ(dataset->LayerCount(), 2);
-    EXPECT_THROW(
-        (void)rendering::CreateVectorRenderScene(*dataset),
-        CoreError);
+    const auto scene = rendering::CreateVectorRenderScene(*dataset);
+    ASSERT_EQ(scene.points.size(), 1u);
+    EXPECT_TRUE(scene.polygons.empty());
 }
 
 TEST(VectorRenderScene, PropagatesMidStreamFeatureReadFailure)

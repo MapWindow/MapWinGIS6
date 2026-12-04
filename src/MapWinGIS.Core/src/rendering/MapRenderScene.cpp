@@ -292,12 +292,32 @@ namespace mwg::rendering
             const bool splitLongitudeSeam)
         {
             TransformPoints(scene.polygons.Coordinates(), forward);
+            TransformPoints(std::span<Point>(scene.points), forward);
+            TransformPoints(scene.polylines.Coordinates(), forward);
             if (splitLongitudeSeam)
             {
                 PolygonBuffer split;
-                for (std::size_t index = 0; index < scene.polygons.size(); ++index)
+                if (scene.features.empty())
                 {
-                    SplitPolygonAtLongitudeSeam(split, scene.polygons[index]);
+                    for (std::size_t index = 0; index < scene.polygons.size(); ++index)
+                    {
+                        SplitPolygonAtLongitudeSeam(split, scene.polygons[index]);
+                    }
+                }
+                else
+                {
+                    for (FeatureGeometryRanges& feature : scene.features)
+                    {
+                        const GeometryRange source = feature.polygons;
+                        feature.polygons.offset = split.size();
+                        for (std::size_t offset = 0; offset < source.count; ++offset)
+                        {
+                            SplitPolygonAtLongitudeSeam(
+                                split, scene.polygons[source.offset + offset]);
+                        }
+                        feature.polygons.count =
+                            split.size() - feature.polygons.offset;
+                    }
                 }
                 scene.polygons = std::move(split);
             }
@@ -428,7 +448,7 @@ namespace mwg::rendering
             return SkippedLayer{layer.Id(), LayerSkipReason::Failed, error.what()};
         }
 
-        if (scene.polygons.empty())
+        if (scene.Empty())
         {
             const LayerSkipReason reason = options.spatialFilter.has_value()
                 ? LayerSkipReason::OutsideViewport

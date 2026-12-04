@@ -2,16 +2,17 @@
 
 /**
  * @file VectorRenderScene.cpp
- * @brief Builds owned polygon source geometry and optional fill meshes.
+ * @brief Builds owned vector geometry and optional polygon fill meshes.
  *
- * Reads vector geometries sequentially and copies supported polygon
- * coordinates into owned scene data before releasing each feature.
+ * Reads vector geometries sequentially and copies supported point, polyline,
+ * and polygon coordinates into owned scene data before releasing each feature.
  * Triangulation is a separate, opt-in preparation step after source
  * geometry conversion. Unsupported or degenerate parts are skipped and
  * counted rather than failing the layer.
  */
 #include "mapwingis/rendering/VectorRenderScene.h"
 
+#include <cmath>
 #include <memory>
 #include <string>
 #include <utility>
@@ -28,6 +29,59 @@
 
 namespace mwg::rendering
 {
+    std::span<const Point> PolylineBuffer::operator[](
+        const std::size_t index) const
+    {
+        if (index >= _parts.size())
+        {
+            throw InvalidArgument("Polyline part index out of range");
+        }
+        const GeometryRange range = _parts[index];
+        return std::span<const Point>(_coordinates).subspan(
+            range.offset, range.count);
+    }
+
+    void PolylineBuffer::AppendParts(
+        const std::span<const Point> coordinates,
+        const std::span<const std::size_t> partEnds)
+    {
+        std::size_t previous = 0;
+        for (const std::size_t end : partEnds)
+        {
+            if (end < previous || end > coordinates.size())
+            {
+                throw InvalidArgument(
+                    "Polyline part offsets must partition the coordinates");
+            }
+            previous = end;
+        }
+        if (previous != coordinates.size())
+        {
+            throw InvalidArgument(
+                "Polyline part offsets must cover all coordinates");
+        }
+
+        const std::size_t pointCount = _coordinates.size();
+        const std::size_t partCount = _parts.size();
+        try
+        {
+            _coordinates.insert(
+                _coordinates.end(), coordinates.begin(), coordinates.end());
+            previous = 0;
+            for (const std::size_t end : partEnds)
+            {
+                _parts.push_back({pointCount + previous, end - previous});
+                previous = end;
+            }
+        }
+        catch (...)
+        {
+            _coordinates.resize(pointCount);
+            _parts.resize(partCount);
+            throw;
+        }
+    }
+
     std::span<const Point> PolygonView::operator[](const std::size_t index) const
     {
         if (index >= _rings.size())
@@ -134,6 +188,49 @@ namespace mwg::rendering
                 }
                 switch (wkbFlatten(geometry.getGeometryType()))
                 {
+                case wkbPoint:
+                    AppendPoint(static_cast<const OGRPoint&>(geometry));
+                    return;
+
+                case wkbMultiPoint:
+                {
+                    const auto& multiPoint =
+                        static_cast<const OGRMultiPoint&>(geometry);
+                    for (int index = 0;
+                         index < multiPoint.getNumGeometries();
+                         ++index)
+                    {
+                        if (const OGRPoint* point =
+                                multiPoint.getGeometryRef(index))
+                        {
+                            AppendPoint(*point);
+                        }
+                    }
+                    return;
+                }
+
+                case wkbLineString:
+                    AppendLineString(
+                        static_cast<const OGRLineString&>(geometry));
+                    return;
+
+                case wkbMultiLineString:
+                {
+                    const auto& multiLine =
+                        static_cast<const OGRMultiLineString&>(geometry);
+                    for (int index = 0;
+                         index < multiLine.getNumGeometries();
+                         ++index)
+                    {
+                        if (const OGRLineString* line =
+                                multiLine.getGeometryRef(index))
+                        {
+                            AppendLineString(*line);
+                        }
+                    }
+                    return;
+                }
+
                 case wkbPolygon:
                     AppendPolygon(static_cast<const OGRPolygon&>(geometry));
                     return;
@@ -154,6 +251,9 @@ namespace mwg::rendering
 
                 case wkbCurvePolygon:
                 case wkbMultiSurface:
+                case wkbCircularString:
+                case wkbCompoundCurve:
+                case wkbMultiCurve:
                 {
                     const std::unique_ptr<OGRGeometry> linear(geometry.getLinearGeometry());
                     if (linear == nullptr)
@@ -178,17 +278,75 @@ namespace mwg::rendering
                 }
 
                 default:
-                    // A polygon layer can still contain stray points or lines; drop them
-                    // rather than failing the whole layer.
                     ++_scene.skippedGeometryCount;
                     return;
                 }
             }
 
         private:
+            [[nodiscard]] static bool IsFinite(const Point& point) noexcept
+            {
+                return std::isfinite(point.x) && std::isfinite(point.y);
+            }
+
             [[nodiscard]] static bool IsUsableRing(const OGRLinearRing* ring)
             {
-                return ring != nullptr && ring->getNumPoints() >= 3;
+                if (ring == nullptr || ring->getNumPoints() < 3)
+                {
+                    return false;
+                }
+                for (int index = 0; index < ring->getNumPoints(); ++index)
+                {
+                    if (!IsFinite({ring->getX(index), ring->getY(index)}))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            void AppendPoint(const OGRPoint& source)
+            {
+                if (source.IsEmpty())
+                {
+                    return;
+                }
+                const Point point{source.getX(), source.getY()};
+                if (!IsFinite(point))
+                {
+                    ++_scene.skippedGeometryCount;
+                    return;
+                }
+                _scene.points.push_back(point);
+            }
+
+            void AppendLineString(const OGRLineString& source)
+            {
+                if (source.IsEmpty())
+                {
+                    return;
+                }
+                if (source.getNumPoints() < 2)
+                {
+                    ++_scene.skippedGeometryCount;
+                    return;
+                }
+
+                _coordinates.clear();
+                _coordinates.reserve(
+                    static_cast<std::size_t>(source.getNumPoints()));
+                for (int index = 0; index < source.getNumPoints(); ++index)
+                {
+                    const Point point{source.getX(index), source.getY(index)};
+                    if (!IsFinite(point))
+                    {
+                        ++_scene.skippedGeometryCount;
+                        return;
+                    }
+                    _coordinates.push_back(point);
+                }
+                const std::size_t end = _coordinates.size();
+                _scene.polylines.AppendParts(_coordinates, std::span{&end, 1});
             }
 
             void AppendRing(const OGRLinearRing& source)
@@ -223,6 +381,10 @@ namespace mwg::rendering
                     {
                         AppendRing(*ring);
                     }
+                    else if (ring != nullptr && !ring->IsEmpty())
+                    {
+                        ++_scene.skippedGeometryCount;
+                    }
                 }
                 _scene.polygons.AppendPolygon(_coordinates, _ringEnds);
             }
@@ -240,10 +402,6 @@ namespace mwg::rendering
         const diagnostics::PerformanceScope scope(
             diagnostics::PerformanceOperation::SceneBuild);
         detail::ValidateVectorRenderSceneOptions(options);
-        if (BaseShapeType(layer.Type()) != ShapeType::Polygon)
-        {
-            throw CoreError("Vector rendering supports polygon layers only");
-        }
 
         VectorRenderScene scene;
         const bool supportsFastExtent =
@@ -257,11 +415,18 @@ namespace mwg::rendering
         GeometryBuilder builder(scene);
         scene.sourceFeatureCount = mwg::detail::VectorLayerAccess::ForEachGeometry(
             layer,
-            [&builder](const OGRGeometry& geometry)
+            [&builder, &scene](const OGRGeometry& geometry)
             {
                 const diagnostics::PerformanceScope conversionScope(
                     diagnostics::PerformanceOperation::GeometryConversion);
+                const std::size_t pointOffset = scene.points.size();
+                const std::size_t polylineOffset = scene.polylines.size();
+                const std::size_t polygonOffset = scene.polygons.size();
                 builder.AppendGeometry(geometry);
+                scene.features.push_back({
+                    {pointOffset, scene.points.size() - pointOffset},
+                    {polylineOffset, scene.polylines.size() - polylineOffset},
+                    {polygonOffset, scene.polygons.size() - polygonOffset}});
             },
             hasFastExtent ? nullptr : &scene.extent,
             options.spatialFilter ? &*options.spatialFilter : nullptr);
@@ -306,9 +471,9 @@ namespace mwg::rendering
         const VectorRenderSceneOptions& options)
     {
         VectorRenderScene scene = detail::BuildVectorRenderScene(layer, options);
-        if (scene.polygons.empty())
+        if (scene.Empty())
         {
-            throw CoreError("Vector layer contains no polygon geometry to render");
+            throw CoreError("Vector layer contains no supported geometry to render");
         }
         return scene;
     }

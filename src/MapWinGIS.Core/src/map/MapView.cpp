@@ -200,7 +200,7 @@ namespace mwg
         }
 
         (void)Scene();
-        const bool empty = scene->polygons.empty();
+        const bool empty = scene->Empty();
         if (empty)
         {
             _impl->_scene.skippedLayers.reserve(_impl->_scene.skippedLayers.size() + 1);

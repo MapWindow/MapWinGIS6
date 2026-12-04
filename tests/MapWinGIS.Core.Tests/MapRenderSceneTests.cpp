@@ -132,7 +132,8 @@ namespace
         const std::filesystem::path& directory,
         const std::string_view fileName,
         const int epsg,
-        const char* const wkt)
+        const char* const wkt,
+        const OGRwkbGeometryType geometryType = wkbPolygon)
     {
         GdalEnvironment::Initialize();
         const std::filesystem::path path = directory / fileName;
@@ -153,7 +154,7 @@ namespace
             throw std::runtime_error("Cannot create the WKT dataset projection");
         }
         OGRLayer* layer =
-            output->CreateLayer("polygons", &reference, wkbPolygon, nullptr);
+            output->CreateLayer("geometry", &reference, geometryType, nullptr);
         if (layer == nullptr)
         {
             throw std::runtime_error("Cannot create the WKT dataset layer");
@@ -285,7 +286,7 @@ TEST_F(MapRenderSceneTest, RejectsInvalidOptionsBeforeBuildingLayers)
         InvalidArgument);
 }
 
-TEST_F(MapRenderSceneTest, LayerThatCannotBeRenderedDoesNotStopTheOthers)
+TEST_F(MapRenderSceneTest, IncludesPolylineLayersAlongsidePolygons)
 {
     const LayerId below = _map.AddLayer(OpenRectangles({{0.0, 0.0, 1.0, 1.0}}));
     const LayerId lines = _map.AddLayer(VectorDataset::Open(MakeLineDataset(_directory.Path())));
@@ -293,13 +294,12 @@ TEST_F(MapRenderSceneTest, LayerThatCannotBeRenderedDoesNotStopTheOthers)
 
     const rendering::MapRenderScene scene = rendering::CreateMapRenderScene(_map);
 
-    ASSERT_EQ(scene.layers.size(), 2U);
+    ASSERT_EQ(scene.layers.size(), 3U);
     EXPECT_EQ(scene.layers[0].layerId, below);
-    EXPECT_EQ(scene.layers[1].layerId, above);
-    ASSERT_EQ(scene.skippedLayers.size(), 1U);
-    EXPECT_EQ(scene.skippedLayers[0].layerId, lines);
-    EXPECT_EQ(scene.skippedLayers[0].reason, rendering::LayerSkipReason::Failed);
-    EXPECT_EQ(scene.skippedLayers[0].message, "Vector rendering supports polygon layers only");
+    EXPECT_EQ(scene.layers[1].layerId, lines);
+    EXPECT_EQ(scene.layers[2].layerId, above);
+    EXPECT_TRUE(scene.skippedLayers.empty());
+    ASSERT_EQ(scene.layers[1].scene->polylines.size(), 1u);
 }
 
 TEST_F(MapRenderSceneTest, DuplicateLayersAreSeparateSceneLayers)
@@ -387,6 +387,46 @@ TEST_F(MapRenderSceneTest, RebuildsFillMeshesAfterNonlinearReprojection)
     }
 }
 
+TEST_F(MapRenderSceneTest, ReprojectsPointAndPolylineCoordinates)
+{
+    const std::shared_ptr<VectorDataset> pointDataset = VectorDataset::Open(
+        MakeWktDataset(
+            _directory.Path(),
+            "point-projection.gpkg",
+            4326,
+            "POINT (10 20)",
+            wkbPoint));
+    const std::shared_ptr<VectorDataset> lineDataset = VectorDataset::Open(
+        MakeWktDataset(
+            _directory.Path(),
+            "line-projection.gpkg",
+            4326,
+            "LINESTRING (10 20, 30 40)",
+            wkbLineString));
+    const LayerId pointLayer = _map.AddLayer(pointDataset);
+    const LayerId lineLayer = _map.AddLayer(lineDataset);
+    const Projection display = Projection::FromEpsg(3857);
+    ASSERT_TRUE(_map.SetLayerDisplayProjection(pointLayer, display));
+    ASSERT_TRUE(_map.SetLayerDisplayProjection(lineLayer, display));
+
+    const rendering::MapRenderScene scene =
+        rendering::CreateMapRenderScene(_map);
+
+    ASSERT_EQ(scene.layers.size(), 2u);
+    const rendering::Point& point = scene.layers[0].scene->points.front();
+    const rendering::Point& lineStart =
+        scene.layers[1].scene->polylines.front().front();
+    const ProjectionTransform transform =
+        pointDataset->Layer(0).Projection().TransformTo(display);
+    double expectedX = 10.0;
+    double expectedY = 20.0;
+    ASSERT_TRUE(transform(expectedX, expectedY));
+    EXPECT_NEAR(point.x, expectedX, 1e-10);
+    EXPECT_NEAR(point.y, expectedY, 1e-10);
+    EXPECT_NEAR(lineStart.x, expectedX, 1e-10);
+    EXPECT_NEAR(lineStart.y, expectedY, 1e-10);
+}
+
 TEST_F(MapRenderSceneTest, SplitsWrappedProjectedPolygonsAtTheLongitudeSeam)
 {
     const std::shared_ptr<VectorDataset> dataset = VectorDataset::Open(
@@ -435,6 +475,8 @@ TEST_F(MapRenderSceneTest, SplitsWrappedProjectedPolygonsAtTheLongitudeSeam)
             EXPECT_LT(std::abs(point.x), 180.000001);
         }
     }
+    ASSERT_EQ(projected.features.size(), 1u);
+    EXPECT_EQ(projected.features.front().polygons.count, 2u);
 }
 
 TEST_F(MapRenderSceneTest, IsolatesStandardExceptionsButPropagatesAllocationFailures)

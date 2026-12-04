@@ -4,7 +4,7 @@
  * @file VectorRenderSceneBuilder.h
  * @brief Declares private scene building shared by layer and map scenes.
  *
- * Shares polygon preparation and per-layer failure classification between
+ * Shares vector geometry preparation and per-layer failure classification between
  * standalone map snapshots and the map view's scene cache.
  */
 #pragma once
@@ -25,11 +25,10 @@ namespace mwg::rendering::detail
         const MapLayer& layer,
         const VectorRenderSceneOptions& options = {});
 
-    /// Copies polygon geometry from a layer into scene data. Unlike
-    /// CreateVectorRenderScene, a layer without polygon geometry gives a
-    /// scene with no polygons instead of an error.
-    /// \throws CoreError when the layer is not polygonal or its geometry
-    ///         cannot be converted.
+    /// Copies supported geometry from a layer into scene data. Unlike
+    /// CreateVectorRenderScene, a layer without supported geometry returns an
+    /// empty scene instead of an error.
+    /// \throws CoreError when the layer's geometry cannot be converted.
     [[nodiscard]] VectorRenderScene BuildVectorRenderScene(
         const VectorLayer& layer,
         const VectorRenderSceneOptions& options = {});
