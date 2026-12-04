@@ -46,9 +46,12 @@ buffers unchanged.
 Vector loads add layers rather than replace them. Call `ClearLayers` to
 release the loaded datasets before switching or refreshing them.
 
-Core stores polygon coordinates in flat buffers and caches prepared geometry
-per map layer. Visibility changes reuse that geometry without rereading
-datasets or triangulating polygons again. The control paints a pending
+Core stores point coordinates, polyline parts, and polygon rings in flat
+backend-neutral buffers and caches prepared geometry per map layer. Source
+feature boundaries are retained across all supported geometry families, and
+curved OGR geometry is linearized during scene construction. The current
+ActiveX renderers still draw polygons only. Visibility changes reuse geometry
+without rereading datasets or triangulating polygons again. The control paints a pending
 `Automatic` frame with GDI while bounded background workers prepare missing
 fill meshes with earcut; a later frame switches to OpenGL. The meshes are
 cached per stable map layer. Viewport changes, backend selection, layer

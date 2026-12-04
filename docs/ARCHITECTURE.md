@@ -243,11 +243,15 @@ It is the only map and view state: the ActiveX control owns a `MapView` and
 has no extent or transform of its own.
 
 - **Render scene.** `rendering::CreateMapRenderScene`
-  (`mapwingis/rendering/MapRenderScene.h`) copies the polygon geometry of
+  (`mapwingis/rendering/MapRenderScene.h`) copies the supported point,
+  polyline, and polygon geometry of
   every visible layer into an immutable, shared per-layer scene in a
-  `MapRenderScene`, bottom layer first. Each
-  layer is converted on its own: hidden layers, layers without polygon
-  geometry, and layers that fail (for example, non-polygon layers) are listed
+  `MapRenderScene`, bottom layer first. Point coordinates, polyline vertices,
+  polygon vertices, and their multipart ranges use contiguous storage.
+  Per-feature ranges associate those buffers with each non-empty source
+  geometry, including members of geometry collections. Curved OGR geometry is
+  linearized once while the scene is built. Each layer is converted on its own:
+  hidden layers, layers without supported geometry, and layers that fail are listed
   in `skippedLayers` with a reason and do not stop the other layers.
   This includes `std::exception` errors except `std::bad_alloc`, which propagates.
   Exceptions outside that hierarchy also propagate. The scene
@@ -255,9 +259,10 @@ has no extent or transform of its own.
   lower-level scene options can apply an OGR spatial filter so callers load
   only feature envelopes that intersect a requested extent. Before a
   reprojected scene reads source data, Core inverse-transforms that display
-  extent; it then transforms polygon coordinates, prepared meshes, and the
-  result extent into display coordinates. Native layers skip the transform
-  path.
+  extent; it then transforms point, polyline, and polygon coordinates,
+  prepared polygon meshes, and the result extent into display coordinates.
+  Native layers skip the transform path. The ActiveX GDI and OpenGL backends
+  currently consume the polygon portion of a scene.
 - **Shared viewport.** Renderers draw the scene through the `Viewport` passed
   with it, so every layer uses the same transformation. `MapView` builds
   automatically prepared layer scenes from the visible extent plus a

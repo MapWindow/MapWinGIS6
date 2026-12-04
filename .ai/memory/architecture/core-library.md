@@ -54,8 +54,9 @@ Layer scenes are immutable and shared: `LayerRenderScene::scene` is a
 `std::shared_ptr<const VectorRenderScene>`, so composing a `MapRenderScene` or
 handing a prepared scene to `MapView::AddLayer` does not copy geometry.
 Renderers must treat a null scene as a failed layer. Scene building skips empty
-geometry, renders polygonal members of geometry collections, and counts other
-skipped parts in `VectorRenderScene::skippedGeometryCount`.
+geometry, converts supported point, line, and polygon members of geometry
+collections, and counts unsupported or degenerate parts in
+`VectorRenderScene::skippedGeometryCount`.
 
 `MapView` automatically builds viewport-filtered layer scenes with a calculated
 margin only when the OGR driver reports a native fast spatial filter. The
@@ -70,11 +71,14 @@ with the selected subset. See `VectorRenderSceneOptions`,
 
 A `MapLayer` can set an independent display projection without modifying its
 dataset. Scene construction inverse-transforms display-space spatial filters
-to source coordinates, then transforms polygon coordinates, prepared meshes,
-and extents into display coordinates. `MapLayer::GetExtent` uses a densified
-bounds transform, and `MapView` invalidates only the changed layer's scene.
-Native layers retain the original no-transform path. See `Map.cpp`,
-`MapRenderScene.cpp`, and `ProjectionTransform::TransformBounds`.
+to source coordinates, then transforms point, polyline, and polygon
+coordinates, prepared polygon meshes, and extents into display coordinates.
+`VectorRenderScene::features` retains the source-feature ranges into all
+three geometry stores, including multipart geometry and geometry-collection
+members. `MapLayer::GetExtent` uses a densified bounds transform, and `MapView`
+invalidates only the changed layer's scene. Native layers retain the original
+no-transform path. See `Map.cpp`, `MapRenderScene.cpp`, and
+`ProjectionTransform::TransformBounds`.
 
 ## References
 

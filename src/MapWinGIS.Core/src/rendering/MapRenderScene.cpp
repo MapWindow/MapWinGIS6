@@ -13,6 +13,7 @@
 #include <memory>
 #include <new>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -285,21 +286,314 @@ namespace mwg::rendering
             }
         }
 
+        [[nodiscard]] Point TransformPoint(
+            Point point,
+            const ProjectionTransform& transform)
+        {
+            if (!transform(point.x, point.y))
+            {
+                throw CoreError("Cannot transform vector layer geometry");
+            }
+            return point;
+        }
+
+        [[nodiscard]] bool IsNearLongitudeSeam(const Point& point)
+        {
+            constexpr double kSeamTolerance = 1e-2;
+            return std::abs(std::abs(point.x) - 180.0)
+                <= kSeamTolerance;
+        }
+
+        void AppendDensifiedSegment(
+            std::vector<Point>& destination,
+            const Point& sourceStart,
+            const Point& sourceEnd,
+            const ProjectionTransform& transform,
+            const int depth,
+            const Point& transformedStart,
+            const Point& transformedEnd)
+        {
+            constexpr int kMaxLongitudeDensificationDepth = 16;
+            if (std::abs(transformedEnd.x - transformedStart.x) <= 180.0)
+            {
+                destination.push_back(sourceEnd);
+                return;
+            }
+            const Point midpoint{
+                sourceStart.x / 2.0 + sourceEnd.x / 2.0,
+                sourceStart.y / 2.0 + sourceEnd.y / 2.0};
+            const Point transformedMidpoint =
+                TransformPoint(midpoint, transform);
+            if (IsNearLongitudeSeam(transformedStart) &&
+                IsNearLongitudeSeam(transformedMidpoint) &&
+                IsNearLongitudeSeam(transformedEnd))
+            {
+                destination.push_back(sourceEnd);
+                return;
+            }
+            if (depth >= kMaxLongitudeDensificationDepth)
+            {
+                throw CoreError(
+                    "Cannot distinguish a longitude seam crossing "
+                    "from a long projected segment at longitudes "
+                    + std::to_string(transformedStart.x) + " and "
+                    + std::to_string(transformedEnd.x));
+            }
+            AppendDensifiedSegment(
+                destination,
+                sourceStart,
+                midpoint,
+                transform,
+                depth + 1,
+                transformedStart,
+                transformedMidpoint);
+            AppendDensifiedSegment(
+                destination,
+                midpoint,
+                sourceEnd,
+                transform,
+                depth + 1,
+                transformedMidpoint,
+                transformedEnd);
+        }
+
+        void DensifyPolylinesAtLongitudeSeam(
+            PolylineBuffer& polylines,
+            const ProjectionTransform& transform)
+        {
+            PolylineBuffer densified;
+            for (std::size_t partIndex = 0;
+                 partIndex < polylines.size();
+                 ++partIndex)
+            {
+                const std::span<const Point> source = polylines[partIndex];
+                if (source.empty())
+                {
+                    const std::size_t end = 0;
+                    densified.AppendParts({}, std::span{&end, 1});
+                    continue;
+                }
+
+                std::vector<Point> part;
+                part.reserve(source.size());
+                part.push_back(source.front());
+                Point transformedStart =
+                    TransformPoint(source.front(), transform);
+                for (std::size_t index = 1;
+                     index < source.size();
+                     ++index)
+                {
+                    const Point transformedEnd =
+                        TransformPoint(source[index], transform);
+                    AppendDensifiedSegment(
+                        part,
+                        part.back(),
+                        source[index],
+                        transform,
+                        0,
+                        transformedStart,
+                        transformedEnd);
+                    transformedStart = transformedEnd;
+                }
+                const std::size_t end = part.size();
+                densified.AppendParts(part, std::span{&end, 1});
+            }
+            polylines = std::move(densified);
+        }
+
+        void SplitPolylineAtLongitudeSeam(
+            PolylineBuffer& destination,
+            const std::span<const Point> source)
+        {
+            if (source.size() < 2)
+            {
+                const std::size_t end = source.size();
+                if (end != 0)
+                {
+                    destination.AppendParts(source, std::span{&end, 1});
+                }
+                return;
+            }
+
+            const Ring unwrapped = UnwrapRing(source);
+            const auto [xMin, xMax] = XRange(unwrapped);
+            if (xMin >= -180.0 && xMax <= 180.0)
+            {
+                const std::size_t end = unwrapped.size();
+                destination.AppendParts(unwrapped, std::span{&end, 1});
+                return;
+            }
+
+            std::vector<Point> coordinates;
+            std::vector<std::size_t> partEnds;
+            std::vector<Point> part;
+            const auto appendPart = [&coordinates, &partEnds, &part]()
+            {
+                if (part.size() >= 2)
+                {
+                    coordinates.insert(
+                        coordinates.end(), part.begin(), part.end());
+                    partEnds.push_back(coordinates.size());
+                }
+            };
+
+            int world = static_cast<int>(
+                std::floor((unwrapped.front().x + 180.0) / 360.0));
+            part.push_back({
+                unwrapped.front().x - world * 360.0,
+                unwrapped.front().y});
+
+            for (std::size_t index = 1; index < unwrapped.size(); ++index)
+            {
+                const Point previous = unwrapped[index - 1];
+                const Point next = unwrapped[index];
+                bool endsAtBoundary = false;
+                while (true)
+                {
+                    if (next.x == previous.x)
+                    {
+                        break;
+                    }
+                    const double boundaryX = next.x > previous.x
+                        ? world * 360.0 + 180.0
+                        : world * 360.0 - 180.0;
+                    endsAtBoundary = next.x == boundaryX;
+                    if (next.x > previous.x)
+                    {
+                        if (next.x < boundaryX)
+                        {
+                            break;
+                        }
+                    }
+                    else if (next.x < previous.x)
+                    {
+                        if (next.x > boundaryX)
+                        {
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        break;
+                    }
+
+                    const double fraction =
+                        (boundaryX - previous.x) / (next.x - previous.x);
+                    const double boundaryY =
+                        previous.y + fraction * (next.y - previous.y);
+                    const Point boundaryPoint{
+                        next.x > previous.x ? 180.0 : -180.0,
+                        boundaryY};
+                    if (part.empty() ||
+                        part.back().x != boundaryPoint.x ||
+                        part.back().y != boundaryPoint.y)
+                    {
+                        part.push_back(boundaryPoint);
+                    }
+                    appendPart();
+                    part.clear();
+                    part.push_back({
+                        next.x > previous.x ? -180.0 : 180.0,
+                        boundaryY});
+                    world += next.x > previous.x ? 1 : -1;
+                    if (endsAtBoundary)
+                    {
+                        break;
+                    }
+                }
+                if (!endsAtBoundary)
+                {
+                    const Point normalized{
+                        next.x - world * 360.0, next.y};
+                    if (part.empty() ||
+                        part.back().x != normalized.x ||
+                        part.back().y != normalized.y)
+                    {
+                        part.push_back(normalized);
+                    }
+                }
+            }
+            appendPart();
+
+            if (partEnds.empty())
+            {
+                throw CoreError(
+                    "Longitude-seam splitting removed the polyline part");
+            }
+            destination.AppendParts(coordinates, partEnds);
+        }
+
         void TransformScene(
             VectorRenderScene& scene,
             const ProjectionTransform& forward,
             const bool prepareFillMeshes,
             const bool splitLongitudeSeam)
         {
+            if (splitLongitudeSeam)
+            {
+                DensifyPolylinesAtLongitudeSeam(
+                    scene.polylines, forward);
+            }
             TransformPoints(scene.polygons.Coordinates(), forward);
+            TransformPoints(std::span<Point>(scene.points), forward);
+            TransformPoints(scene.polylines.Coordinates(), forward);
             if (splitLongitudeSeam)
             {
                 PolygonBuffer split;
-                for (std::size_t index = 0; index < scene.polygons.size(); ++index)
+                if (scene.features.empty())
                 {
-                    SplitPolygonAtLongitudeSeam(split, scene.polygons[index]);
+                    for (std::size_t index = 0; index < scene.polygons.size(); ++index)
+                    {
+                        SplitPolygonAtLongitudeSeam(split, scene.polygons[index]);
+                    }
+                }
+                else
+                {
+                    for (FeatureGeometryRanges& feature : scene.features)
+                    {
+                        const GeometryRange source = feature.polygons;
+                        feature.polygons.offset = split.size();
+                        for (std::size_t offset = 0; offset < source.count; ++offset)
+                        {
+                            SplitPolygonAtLongitudeSeam(
+                                split, scene.polygons[source.offset + offset]);
+                        }
+                        feature.polygons.count =
+                            split.size() - feature.polygons.offset;
+                    }
                 }
                 scene.polygons = std::move(split);
+
+                PolylineBuffer splitPolylines;
+                if (scene.features.empty())
+                {
+                    for (std::size_t index = 0;
+                         index < scene.polylines.size();
+                         ++index)
+                    {
+                        SplitPolylineAtLongitudeSeam(
+                            splitPolylines, scene.polylines[index]);
+                    }
+                }
+                else
+                {
+                    for (FeatureGeometryRanges& feature : scene.features)
+                    {
+                        const GeometryRange source = feature.polylines;
+                        feature.polylines.offset = splitPolylines.size();
+                        for (std::size_t offset = 0;
+                             offset < source.count;
+                             ++offset)
+                        {
+                            SplitPolylineAtLongitudeSeam(
+                                splitPolylines,
+                                scene.polylines[source.offset + offset]);
+                        }
+                        feature.polylines.count =
+                            splitPolylines.size() - feature.polylines.offset;
+                    }
+                }
+                scene.polylines = std::move(splitPolylines);
             }
             if (!prepareFillMeshes)
             {
@@ -428,7 +722,7 @@ namespace mwg::rendering
             return SkippedLayer{layer.Id(), LayerSkipReason::Failed, error.what()};
         }
 
-        if (scene.polygons.empty())
+        if (scene.Empty())
         {
             const LayerSkipReason reason = options.spatialFilter.has_value()
                 ? LayerSkipReason::OutsideViewport

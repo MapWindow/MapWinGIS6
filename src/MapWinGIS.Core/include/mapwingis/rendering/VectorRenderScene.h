@@ -2,11 +2,12 @@
 
 /**
  * @file VectorRenderScene.h
- * @brief Declares source polygon geometry and optional fill data for rendering.
+ * @brief Declares backend-neutral point, polyline, and polygon render data.
  *
- * Stores scene coordinates and polygon/ring ranges in flat buffers. Borrowed
- * polygon views let renderers read them without per-polygon allocations.
- * Fill meshes are prepared only when explicitly requested.
+ * Stores scene coordinates and multipart ranges in flat buffers. Borrowed
+ * views let renderers read them without per-geometry allocations. Feature
+ * ranges associate the stored geometry with its source feature. Fill meshes
+ * are prepared only when explicitly requested.
  */
 #pragma once
 
@@ -41,11 +42,56 @@ namespace mwg
         /// A polygon and its rings. The first ring is the exterior boundary.
         using Polygon = std::vector<Ring>;
 
-        /// A contiguous range of coordinates or rings in a PolygonBuffer.
+        /// A contiguous range within one of the scene's flat geometry stores.
         struct GeometryRange
         {
             std::size_t offset;
             std::size_t count;
+        };
+
+        /// Owned flat coordinates and one range for each polyline part.
+        ///
+        /// Copies own their storage. Feature grouping is recorded separately
+        /// in VectorRenderScene::features, so a source feature can contain any
+        /// number of parts. Not thread-safe. Part access throws InvalidArgument
+        /// for an out-of-range index, including front() on an empty buffer.
+        class MWG_CORE_API PolylineBuffer
+        {
+        public:
+            PolylineBuffer() = default;
+            PolylineBuffer(const PolylineBuffer&) = default;
+            PolylineBuffer(PolylineBuffer&&) noexcept = default;
+            PolylineBuffer& operator=(PolylineBuffer other) noexcept;
+
+            [[nodiscard]] std::size_t size() const noexcept { return _parts.size(); }
+            [[nodiscard]] bool empty() const noexcept { return _parts.empty(); }
+            [[nodiscard]] std::span<const Point> operator[](std::size_t index) const;
+            [[nodiscard]] std::span<const Point> front() const { return (*this)[0]; }
+            [[nodiscard]] std::span<const Point> Coordinates() const noexcept
+            {
+                return _coordinates;
+            }
+            [[nodiscard]] std::span<Point> Coordinates() noexcept
+            {
+                return _coordinates;
+            }
+            [[nodiscard]] std::span<const GeometryRange> Parts() const noexcept
+            {
+                return _parts;
+            }
+
+            /// Appends parts without retaining the input. partEnds contains
+            /// nondecreasing exclusive coordinate ends, including the final
+            /// coordinates.size(). Empty parts are allowed.
+            /// Input spans must not refer to this buffer's storage.
+            /// \throws InvalidArgument when partEnds does not partition coordinates.
+            /// \throws std::bad_alloc when memory runs out.
+            void AppendParts(std::span<const Point> coordinates,
+                             std::span<const std::size_t> partEnds);
+
+        private:
+            std::vector<Point> _coordinates;
+            std::vector<GeometryRange> _parts;
         };
 
         /// Borrowed read-only rings of one polygon. The first is its exterior.
@@ -144,15 +190,25 @@ namespace mwg
             std::optional<Extent> spatialFilter;
         };
 
-        /// Owned polygon geometry and the bounds of its coordinate system.
+        /// Ranges of geometry owned by one non-empty source feature.
+        ///
+        /// Point and polyline offsets identify coordinates and parts,
+        /// respectively. Polygon offsets identify polygons. A geometry
+        /// collection can populate all three ranges.
+        struct FeatureGeometryRanges
+        {
+            GeometryRange points;
+            GeometryRange polylines;
+            GeometryRange polygons;
+        };
+
+        /// Owned point, polyline, and polygon geometry with source feature ranges.
         struct MWG_CORE_API VectorRenderScene
         {
             Extent extent;
             /// Feature count of the layer used to create this scene.
             std::int64_t sourceFeatureCount = 0;
-            /// Non-empty geometry parts that were not rendered: non-polygonal
-            /// geometries or collection members, and polygons without an
-            /// exterior ring of at least three points.
+            /// Non-empty geometry parts that were unsupported or degenerate.
             std::int64_t skippedGeometryCount = 0;
             PolygonBuffer polygons;
             /// Optional fill meshes prepared when the scene is created. This
@@ -161,22 +217,31 @@ namespace mwg
             /// when that polygon could not be triangulated; its rings remain
             /// available for outline drawing and for backends such as GDI.
             std::vector<std::optional<TriangleMesh>> fillMeshes;
+            std::vector<Point> points;
+            PolylineBuffer polylines;
+            /// One entry per non-empty source geometry visited while building
+            /// the scene. Null and empty source geometries do not add entries.
+            std::vector<FeatureGeometryRanges> features;
+
+            [[nodiscard]] bool Empty() const noexcept
+            {
+                return points.empty() && polylines.empty() && polygons.empty();
+            }
         };
 
-        /// Copies polygon geometry from a layer into backend-neutral scene data.
+        /// Copies supported geometry from a layer into backend-neutral scene data.
         ///
-        /// Supports Polygon, MultiPolygon, and curved polygon layers. Empty
-        /// geometries are skipped. Polygonal members of geometry collections
-        /// are rendered; other geometries, and polygons whose exterior ring
-        /// has fewer than three points, are skipped and counted in
-        /// skippedGeometryCount. Interior rings with fewer than three points
-        /// are dropped. The returned coordinates remain in the layer's coordinate
-        /// system; this function does not transform projections. When options
-        /// specify a spatial filter, sourceFeatureCount is the number of
-        /// matching source features and extent covers only their geometry.
+        /// Supports point, line, polygon, and their multi-part and curved
+        /// variants. Supported members of geometry collections retain the
+        /// collection's feature boundary. Empty geometries are skipped.
+        /// Unsupported geometry and degenerate parts are counted in
+        /// skippedGeometryCount instead of being reinterpreted. The returned
+        /// coordinates remain in the layer's coordinate system; this function
+        /// does not transform projections. When options specify a spatial
+        /// filter, sourceFeatureCount is the number of matching source features
+        /// and extent covers only their geometry.
         /// Not thread-safe, consistent with the input layer's contract.
-        /// \throws CoreError when the layer is not polygonal or contains no
-        ///         polygon geometry to render.
+        /// \throws CoreError when the layer contains no supported geometry.
         [[nodiscard]] MWG_CORE_API VectorRenderScene CreateVectorRenderScene(
             const VectorLayer& layer);
 
@@ -193,12 +258,12 @@ namespace mwg
             const VectorLayer& layer,
             const VectorRenderSceneOptions& options);
 
-        /// Copies polygon geometry from the first layer into owned scene data.
+        /// Copies supported geometry from the first layer into owned scene data.
         ///
         /// A dataset with no layers is rejected. Only the first layer is
         /// considered. The scene's sourceFeatureCount matches that layer.
         /// \throws CoreError when the dataset has no layers or its first layer
-        ///         is not polygonal or contains no polygon geometry to render.
+        ///         contains no supported geometry.
         [[nodiscard]] MWG_CORE_API VectorRenderScene CreateVectorRenderScene(
             const VectorDataset& dataset);
 

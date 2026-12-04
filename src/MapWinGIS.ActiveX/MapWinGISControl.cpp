@@ -177,6 +177,10 @@ namespace
         {
             throw mwg::CoreError("Vector dataset contains no layers");
         }
+        if (mwg::BaseShapeType(dataset->Layer(0).Type()) != mwg::ShapeType::Polygon)
+        {
+            throw mwg::CoreError("Vector rendering supports polygon layers only");
+        }
 
         mwg::Map candidate;
         candidate.AddLayer(dataset);
