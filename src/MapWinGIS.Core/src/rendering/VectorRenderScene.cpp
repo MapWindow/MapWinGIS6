@@ -41,6 +41,13 @@ namespace mwg::rendering
             range.offset, range.count);
     }
 
+    PolylineBuffer& PolylineBuffer::operator=(PolylineBuffer other) noexcept
+    {
+        _coordinates.swap(other._coordinates);
+        _parts.swap(other._parts);
+        return *this;
+    }
+
     void PolylineBuffer::AppendParts(
         const std::span<const Point> coordinates,
         const std::span<const std::size_t> partEnds)

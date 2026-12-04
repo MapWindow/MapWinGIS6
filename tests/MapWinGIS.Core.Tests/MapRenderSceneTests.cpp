@@ -479,6 +479,47 @@ TEST_F(MapRenderSceneTest, SplitsWrappedProjectedPolygonsAtTheLongitudeSeam)
     EXPECT_EQ(projected.features.front().polygons.count, 2u);
 }
 
+TEST_F(MapRenderSceneTest, SplitsWrappedProjectedPolylinesAtTheLongitudeSeam)
+{
+    const std::shared_ptr<VectorDataset> dataset = VectorDataset::Open(
+        MakeWktDataset(
+            _directory.Path(),
+            "antimeridian-line.gpkg",
+            3857,
+            "LINESTRING (18924313 0, 21150790 0)",
+            wkbLineString));
+    const LayerId id = _map.AddLayer(dataset);
+    ASSERT_TRUE(_map.SetLayerDisplayProjection(id, Projection::FromEpsg(4326)));
+
+    const rendering::MapRenderScene scene =
+        rendering::CreateMapRenderScene(_map);
+
+    ASSERT_EQ(scene.layers.size(), 1U);
+    ASSERT_TRUE(scene.skippedLayers.empty());
+    const rendering::VectorRenderScene& projected =
+        *scene.layers.front().scene;
+    ASSERT_EQ(projected.polylines.size(), 2U);
+    EXPECT_NEAR(projected.polylines[0].back().x, 180.0, 1e-10);
+    EXPECT_NEAR(projected.polylines[1].front().x, -180.0, 1e-10);
+    EXPECT_GT(projected.polylines[0].front().x, 169.0);
+    EXPECT_LT(projected.polylines[1].back().x, -169.0);
+    for (std::size_t index = 0;
+         index < projected.polylines.size();
+         ++index)
+    {
+        const std::span<const rendering::Point> part =
+            projected.polylines[index];
+        ASSERT_GE(part.size(), 2U);
+        for (std::size_t point = 1; point < part.size(); ++point)
+        {
+            EXPECT_LT(std::abs(part[point].x - part[point - 1].x), 180.0);
+        }
+    }
+    ASSERT_EQ(projected.features.size(), 1U);
+    EXPECT_EQ(projected.features.front().polylines.offset, 0U);
+    EXPECT_EQ(projected.features.front().polylines.count, 2U);
+}
+
 TEST_F(MapRenderSceneTest, IsolatesStandardExceptionsButPropagatesAllocationFailures)
 {
     GdalEnvironment::Initialize();

@@ -817,6 +817,11 @@ TEST(PolylineBuffer, StoresPartsInContiguousOwnedStorage)
     auto copy = buffer;
     buffer.Coordinates().front().x = 99.0;
     EXPECT_DOUBLE_EQ(copy[0].front().x, 0.0);
+    rendering::PolylineBuffer assigned;
+    assigned = copy;
+    copy = {};
+    ASSERT_EQ(assigned.size(), 2u);
+    EXPECT_DOUBLE_EQ(assigned[1].front().x, 10.0);
 }
 
 TEST(PolylineBuffer, RejectsInvalidPartPartitionsWithoutChangingGeometry)

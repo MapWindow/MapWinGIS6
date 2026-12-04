@@ -285,6 +285,110 @@ namespace mwg::rendering
             }
         }
 
+        void SplitPolylineAtLongitudeSeam(
+            PolylineBuffer& destination,
+            const std::span<const Point> source)
+        {
+            if (source.size() < 2)
+            {
+                const std::size_t end = source.size();
+                if (end != 0)
+                {
+                    destination.AppendParts(source, std::span{&end, 1});
+                }
+                return;
+            }
+
+            const Ring unwrapped = UnwrapRing(source);
+            const auto [xMin, xMax] = XRange(unwrapped);
+            if (xMin >= -180.0 && xMax <= 180.0)
+            {
+                const std::size_t end = source.size();
+                destination.AppendParts(source, std::span{&end, 1});
+                return;
+            }
+
+            std::vector<Point> coordinates;
+            std::vector<std::size_t> partEnds;
+            std::vector<Point> part;
+            const auto appendPart = [&coordinates, &partEnds, &part]()
+            {
+                if (part.size() >= 2)
+                {
+                    coordinates.insert(
+                        coordinates.end(), part.begin(), part.end());
+                    partEnds.push_back(coordinates.size());
+                }
+            };
+
+            const double firstWorld =
+                std::floor((unwrapped.front().x + 180.0) / 360.0);
+            double longitudeShift = firstWorld * 360.0;
+            part.push_back({
+                unwrapped.front().x - longitudeShift,
+                unwrapped.front().y});
+
+            for (std::size_t index = 1; index < unwrapped.size(); ++index)
+            {
+                const Point previous = unwrapped[index - 1];
+                const Point next = unwrapped[index];
+                double boundaryX = previous.x;
+                while (true)
+                {
+                    if (next.x > previous.x)
+                    {
+                        boundaryX =
+                            (std::floor((boundaryX + 180.0) / 360.0) + 1.0)
+                                * 360.0
+                            - 180.0;
+                    }
+                    else if (next.x < previous.x)
+                    {
+                        boundaryX =
+                            std::ceil((boundaryX - 180.0) / 360.0)
+                                * 360.0
+                            - 180.0;
+                    }
+                    else
+                    {
+                        break;
+                    }
+
+                    const bool crossed = next.x > previous.x
+                        ? boundaryX <= next.x
+                        : boundaryX >= next.x;
+                    if (!crossed)
+                    {
+                        break;
+                    }
+
+                    const double fraction =
+                        (boundaryX - previous.x) / (next.x - previous.x);
+                    const double boundaryY =
+                        previous.y + fraction * (next.y - previous.y);
+                    part.push_back({
+                        next.x > previous.x ? 180.0 : -180.0,
+                        boundaryY});
+                    appendPart();
+                    part.clear();
+                    part.push_back({
+                        next.x > previous.x ? -180.0 : 180.0,
+                        boundaryY});
+                }
+                longitudeShift =
+                    std::floor((next.x + 180.0) / 360.0) * 360.0;
+                part.push_back({next.x - longitudeShift, next.y});
+            }
+            appendPart();
+
+            if (partEnds.empty())
+            {
+                throw CoreError(
+                    "Longitude-seam splitting removed the polyline part");
+            }
+            destination.AppendParts(coordinates, partEnds);
+        }
+
         void TransformScene(
             VectorRenderScene& scene,
             const ProjectionTransform& forward,
@@ -320,6 +424,37 @@ namespace mwg::rendering
                     }
                 }
                 scene.polygons = std::move(split);
+
+                PolylineBuffer splitPolylines;
+                if (scene.features.empty())
+                {
+                    for (std::size_t index = 0;
+                         index < scene.polylines.size();
+                         ++index)
+                    {
+                        SplitPolylineAtLongitudeSeam(
+                            splitPolylines, scene.polylines[index]);
+                    }
+                }
+                else
+                {
+                    for (FeatureGeometryRanges& feature : scene.features)
+                    {
+                        const GeometryRange source = feature.polylines;
+                        feature.polylines.offset = splitPolylines.size();
+                        for (std::size_t offset = 0;
+                             offset < source.count;
+                             ++offset)
+                        {
+                            SplitPolylineAtLongitudeSeam(
+                                splitPolylines,
+                                scene.polylines[source.offset + offset]);
+                        }
+                        feature.polylines.count =
+                            splitPolylines.size() - feature.polylines.offset;
+                    }
+                }
+                scene.polylines = std::move(splitPolylines);
             }
             if (!prepareFillMeshes)
             {

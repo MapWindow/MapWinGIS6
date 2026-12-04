@@ -58,6 +58,11 @@ namespace mwg
         class MWG_CORE_API PolylineBuffer
         {
         public:
+            PolylineBuffer() = default;
+            PolylineBuffer(const PolylineBuffer&) = default;
+            PolylineBuffer(PolylineBuffer&&) noexcept = default;
+            PolylineBuffer& operator=(PolylineBuffer other) noexcept;
+
             [[nodiscard]] std::size_t size() const noexcept { return _parts.size(); }
             [[nodiscard]] bool empty() const noexcept { return _parts.empty(); }
             [[nodiscard]] std::span<const Point> operator[](std::size_t index) const;
