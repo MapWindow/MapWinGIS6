@@ -297,20 +297,11 @@ namespace mwg::rendering
             return point;
         }
 
-        [[nodiscard]] double SeamAdjustedLongitudeDelta(
-            Point start,
-            Point end)
+        [[nodiscard]] bool IsNearLongitudeSeam(const Point& point)
         {
             constexpr double kSeamTolerance = 1e-2;
-            if (std::abs(std::abs(start.x) - 180.0) <= kSeamTolerance)
-            {
-                start.x = std::copysign(180.0, end.x);
-            }
-            if (std::abs(std::abs(end.x) - 180.0) <= kSeamTolerance)
-            {
-                end.x = std::copysign(180.0, start.x);
-            }
-            return end.x - start.x;
+            return std::abs(std::abs(point.x) - 180.0)
+                <= kSeamTolerance;
         }
 
         void AppendDensifiedSegment(
@@ -323,8 +314,19 @@ namespace mwg::rendering
             const Point& transformedEnd)
         {
             constexpr int kMaxLongitudeDensificationDepth = 16;
-            if (std::abs(SeamAdjustedLongitudeDelta(
-                    transformedStart, transformedEnd)) <= 180.0)
+            if (std::abs(transformedEnd.x - transformedStart.x) <= 180.0)
+            {
+                destination.push_back(sourceEnd);
+                return;
+            }
+            const Point midpoint{
+                sourceStart.x / 2.0 + sourceEnd.x / 2.0,
+                sourceStart.y / 2.0 + sourceEnd.y / 2.0};
+            const Point transformedMidpoint =
+                TransformPoint(midpoint, transform);
+            if (IsNearLongitudeSeam(transformedStart) &&
+                IsNearLongitudeSeam(transformedMidpoint) &&
+                IsNearLongitudeSeam(transformedEnd))
             {
                 destination.push_back(sourceEnd);
                 return;
@@ -337,12 +339,6 @@ namespace mwg::rendering
                     + std::to_string(transformedStart.x) + " and "
                     + std::to_string(transformedEnd.x));
             }
-
-            const Point midpoint{
-                sourceStart.x / 2.0 + sourceEnd.x / 2.0,
-                sourceStart.y / 2.0 + sourceEnd.y / 2.0};
-            const Point transformedMidpoint =
-                TransformPoint(midpoint, transform);
             AppendDensifiedSegment(
                 destination,
                 sourceStart,
@@ -454,6 +450,10 @@ namespace mwg::rendering
                 bool endsAtBoundary = false;
                 while (true)
                 {
+                    if (next.x == previous.x)
+                    {
+                        break;
+                    }
                     const double boundaryX = next.x > previous.x
                         ? world * 360.0 + 180.0
                         : world * 360.0 - 180.0;

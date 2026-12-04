@@ -550,6 +550,35 @@ TEST_F(MapRenderSceneTest, KeepsLongProjectedPolylinesAcrossGreenwich)
     EXPECT_GT(part.back().x, 169.0);
 }
 
+TEST_F(MapRenderSceneTest, KeepsNearSeamProjectedPolylinesAcrossGreenwich)
+{
+    const std::shared_ptr<VectorDataset> dataset = VectorDataset::Open(
+        MakeWktDataset(
+            _directory.Path(),
+            "near-seam-long-line.gpkg",
+            3857,
+            "LINESTRING (-20037400 0, 20037400 0)",
+            wkbLineString));
+    const LayerId id = _map.AddLayer(dataset);
+    ASSERT_TRUE(_map.SetLayerDisplayProjection(id, Projection::FromEpsg(4326)));
+
+    const rendering::MapRenderScene scene =
+        rendering::CreateMapRenderScene(_map);
+
+    ASSERT_TRUE(scene.skippedLayers.empty())
+        << scene.skippedLayers.front().message;
+    ASSERT_EQ(scene.layers.size(), 1U);
+    const rendering::VectorRenderScene& projected =
+        *scene.layers.front().scene;
+    ASSERT_EQ(projected.polylines.size(), 1U);
+    const std::span<const rendering::Point> part =
+        projected.polylines.front();
+    ASSERT_EQ(part.size(), 3U);
+    EXPECT_LT(part.front().x, -179.99);
+    EXPECT_NEAR(part[1].x, 0.0, 1e-10);
+    EXPECT_GT(part.back().x, 179.99);
+}
+
 TEST_F(MapRenderSceneTest, HandlesExactSeamVerticesWithoutLongSegments)
 {
     const std::shared_ptr<VectorDataset> dataset = VectorDataset::Open(
@@ -588,6 +617,40 @@ TEST_F(MapRenderSceneTest, HandlesExactSeamVerticesWithoutLongSegments)
     EXPECT_EQ(
         projected.features.front().polylines.count,
         projected.polylines.size());
+}
+
+TEST_F(MapRenderSceneTest, RetainsVerticesOnTheLongitudeSeam)
+{
+    const std::shared_ptr<VectorDataset> dataset = VectorDataset::Open(
+        MakeWktDataset(
+            _directory.Path(),
+            "seam-following-line.gpkg",
+            3857,
+            "LINESTRING (18924313 0, 20037508.342789244 0, "
+            "20037508.342789244 1118889.974857959, "
+            "21150790 1118889.974857959)",
+            wkbLineString));
+    const LayerId id = _map.AddLayer(dataset);
+    ASSERT_TRUE(_map.SetLayerDisplayProjection(id, Projection::FromEpsg(4326)));
+
+    const rendering::MapRenderScene scene =
+        rendering::CreateMapRenderScene(_map);
+
+    ASSERT_TRUE(scene.skippedLayers.empty())
+        << scene.skippedLayers.front().message;
+    ASSERT_EQ(scene.layers.size(), 1U);
+    const rendering::VectorRenderScene& projected =
+        *scene.layers.front().scene;
+    ASSERT_EQ(projected.polylines.size(), 2U);
+    const std::span<const rendering::Point> second =
+        projected.polylines[1];
+    ASSERT_GE(second.size(), 3U);
+    EXPECT_NEAR(second[0].x, -180.0, 1e-10);
+    EXPECT_NEAR(second[0].y, 0.0, 1e-10);
+    EXPECT_NEAR(second[1].x, -180.0, 1e-10);
+    EXPECT_NEAR(second[1].y, 10.0, 1e-10);
+    EXPECT_NEAR(second.back().x, -170.0, 1e-3);
+    EXPECT_NEAR(second.back().y, 10.0, 1e-10);
 }
 
 TEST_F(MapRenderSceneTest, IsolatesStandardExceptionsButPropagatesAllocationFailures)
