@@ -355,6 +355,34 @@ namespace
         }
         return count;
     }
+
+    [[nodiscard]] RECT NonBackgroundBounds(
+        const HDC surface,
+        const RECT& bounds)
+    {
+        const COLORREF background = GetSysColor(COLOR_WINDOW);
+        RECT result{
+            bounds.right,
+            bounds.bottom,
+            bounds.left,
+            bounds.top};
+        for (int y = bounds.top; y < bounds.bottom; ++y)
+        {
+            for (int x = bounds.left; x < bounds.right; ++x)
+            {
+                if (GetPixel(surface, x, y) == background)
+                {
+                    continue;
+                }
+                result.left = std::min(result.left, static_cast<LONG>(x));
+                result.top = std::min(result.top, static_cast<LONG>(y));
+                result.right = std::max(result.right, static_cast<LONG>(x + 1));
+                result.bottom =
+                    std::max(result.bottom, static_cast<LONG>(y + 1));
+            }
+        }
+        return result;
+    }
 }
 
 TEST(VectorLayerRenderer, GdiDrawsPointsAndMultiPointMembers)
@@ -454,12 +482,190 @@ TEST(VectorLayerRenderer, GdiClipsPointsOutsideTheViewport)
         FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)),
         0);
     const mwg::rendering::MapRenderScene scene =
-        MakeMapScene({MakePointLayer({{5.0, 5.0}, {1.0e100, 1.0e100}})});
+        MakeMapScene({MakePointLayer({
+            {5.0, 5.0},
+            {std::numeric_limits<double>::max(),
+             std::numeric_limits<double>::max()}})});
     const mwg::Viewport viewport = FitViewport(bounds);
 
     mwg::activex::GdiVectorLayerRenderer renderer;
     ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
     EXPECT_EQ(MapPixel(surface.Get(), viewport, 5.0, 5.0), kFill);
+}
+
+TEST(VectorLayerRenderer, BackendsKeepWidePointOutlineInsideTheDiameter)
+{
+    BitmapSurface gdiSurface(80, 80);
+    BitmapSurface openGlSurface(80, 80);
+    ASSERT_TRUE(gdiSurface.IsValid());
+    ASSERT_TRUE(openGlSurface.IsValid());
+    const RECT bounds{0, 0, 80, 80};
+    ASSERT_NE(
+        FillRect(gdiSurface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)),
+        0);
+    ASSERT_NE(
+        FillRect(
+            openGlSurface.Get(),
+            &bounds,
+            GetSysColorBrush(COLOR_WINDOW)),
+        0);
+    const mwg::rendering::MapRenderScene scene =
+        MakeMapScene({MakePointLayer({{5.0, 5.0}})});
+    const mwg::Viewport viewport = FitViewport(bounds);
+    mwg::activex::PointSymbolStyle style{};
+    style.diameter = 12;
+    style.fillColor = RGB(15, 200, 80);
+    style.outlineColor = RGB(160, 10, 180);
+    style.outlineWidth = 4;
+
+    mwg::activex::GdiVectorLayerRenderer gdi;
+    ASSERT_EQ(
+        gdi.Draw(
+            gdiSurface.Get(),
+            bounds,
+            scene,
+            viewport,
+            true,
+            mwg::activex::VectorRenderMode::Fill,
+            style),
+        S_OK);
+    mwg::activex::OpenGlVectorLayerRenderer openGl;
+    const HRESULT warmUp = openGl.WarmUp(80, 80);
+    if (warmUp == S_FALSE)
+    {
+        GTEST_SKIP() << "No OpenGL context with framebuffer objects is available.";
+    }
+    ASSERT_EQ(warmUp, S_OK);
+    ASSERT_EQ(
+        openGl.Draw(
+            openGlSurface.Get(),
+            bounds,
+            scene,
+            viewport,
+            true,
+            mwg::activex::VectorRenderMode::Fill,
+            style),
+        S_OK);
+
+    const RECT gdiFootprint = NonBackgroundBounds(gdiSurface.Get(), bounds);
+    const RECT openGlFootprint =
+        NonBackgroundBounds(openGlSurface.Get(), bounds);
+    EXPECT_LE(gdiFootprint.right - gdiFootprint.left, style.diameter + 1);
+    EXPECT_LE(gdiFootprint.bottom - gdiFootprint.top, style.diameter + 1);
+    EXPECT_LE(
+        std::abs(
+            (gdiFootprint.right - gdiFootprint.left) -
+            (openGlFootprint.right - openGlFootprint.left)),
+        1);
+    EXPECT_LE(
+        std::abs(
+            (gdiFootprint.bottom - gdiFootprint.top) -
+            (openGlFootprint.bottom - openGlFootprint.top)),
+        1);
+}
+
+TEST(VectorLayerRenderer, OpenGlPreservesPointSymbolsAcrossViewportEdges)
+{
+    using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    for (const bool disableGpuBuffers : {false, true})
+    {
+        BitmapSurface surface(40, 30);
+        ASSERT_TRUE(surface.IsValid());
+        const RECT bounds{0, 0, 40, 30};
+        ASSERT_NE(
+            FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)),
+            0);
+        mwg::rendering::VectorRenderScene layer;
+        layer.extent = {-21.0, 0.0, -21.0, 0.0};
+        layer.sourceFeatureCount = 1;
+        layer.points = {{-21.0, 0.0}};
+        const mwg::rendering::MapRenderScene scene =
+            MakeMapScene({std::move(layer)});
+        mwg::Viewport viewport(40, 30);
+        viewport.SetView({0.0, 0.0}, 1.0);
+        mwg::activex::PointSymbolStyle style{};
+        style.diameter = 8;
+        style.outlineWidth = 2;
+
+        mwg::activex::OpenGlVectorLayerRenderer renderer;
+        const HRESULT warmUp = renderer.WarmUp(40, 30);
+        if (warmUp == S_FALSE)
+        {
+            GTEST_SKIP() << "No OpenGL context with framebuffer objects is available.";
+        }
+        ASSERT_EQ(warmUp, S_OK);
+        if (disableGpuBuffers)
+        {
+            Access::DisableGpuBuffers(renderer);
+        }
+        ASSERT_EQ(
+            renderer.Draw(
+                surface.Get(),
+                bounds,
+                scene,
+                viewport,
+                true,
+                mwg::activex::VectorRenderMode::Fill,
+                style),
+            S_OK)
+            << "GPU buffers disabled: " << disableGpuBuffers;
+        const RECT edge{0, 10, 4, 21};
+        EXPECT_GT(
+            CountPixels(surface.Get(), edge, style.outlineColor),
+            0U)
+            << "GPU buffers disabled: " << disableGpuBuffers;
+    }
+}
+
+TEST(VectorLayerRenderer, OpenGlKeepsLaterPointOutlineAboveEarlierFill)
+{
+    using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    for (const bool disableGpuBuffers : {false, true})
+    {
+        BitmapSurface surface(40, 30);
+        ASSERT_TRUE(surface.IsValid());
+        const RECT bounds{0, 0, 40, 30};
+        ASSERT_NE(
+            FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)),
+            0);
+        mwg::rendering::VectorRenderScene layer;
+        layer.extent = {-2.0, 0.0, 2.0, 0.0};
+        layer.sourceFeatureCount = 1;
+        layer.points = {{-2.0, 0.0}, {2.0, 0.0}};
+        const mwg::rendering::MapRenderScene scene =
+            MakeMapScene({std::move(layer)});
+        mwg::Viewport viewport(40, 30);
+        viewport.SetView({0.0, 0.0}, 1.0);
+        mwg::activex::PointSymbolStyle style{};
+        style.diameter = 12;
+        style.fillColor = RGB(20, 190, 70);
+        style.outlineColor = RGB(170, 20, 190);
+        style.outlineWidth = 3;
+
+        mwg::activex::OpenGlVectorLayerRenderer renderer;
+        const HRESULT warmUp = renderer.WarmUp(40, 30);
+        if (warmUp == S_FALSE)
+        {
+            GTEST_SKIP() << "No OpenGL context with framebuffer objects is available.";
+        }
+        ASSERT_EQ(warmUp, S_OK);
+        if (disableGpuBuffers)
+        {
+            Access::DisableGpuBuffers(renderer);
+        }
+        ASSERT_EQ(
+            renderer.Draw(
+                surface.Get(),
+                bounds,
+                scene,
+                viewport,
+                true,
+                mwg::activex::VectorRenderMode::Fill,
+                style),
+            S_OK);
+        EXPECT_EQ(GetPixel(surface.Get(), 17, 15), style.outlineColor)
+            << "GPU buffers disabled: " << disableGpuBuffers;
+    }
 }
 
 TEST(VectorLayerRenderer, BackendsDrawLargePointDatasets)

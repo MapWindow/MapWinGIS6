@@ -536,7 +536,8 @@ namespace mwg::activex
             const double originY,
             const RECT& bounds,
             const PointSymbolStyle& style,
-            const HGDIOBJ brush,
+            const HGDIOBJ fillBrush,
+            const HGDIOBJ outlineBrush,
             const HGDIOBJ pen)
         {
             if (!style.visible || scene.points.empty())
@@ -568,8 +569,20 @@ namespace mwg::activex
                 }
                 return static_cast<LONG>(std::floor(coordinate));
             };
+            const auto toCeilingDeviceCoordinate = [](const double coordinate)
+            {
+                if (coordinate <= minimumDeviceCoordinate)
+                {
+                    return std::numeric_limits<LONG>::min();
+                }
+                if (coordinate >= maximumDeviceCoordinate)
+                {
+                    return std::numeric_limits<LONG>::max();
+                }
+                return static_cast<LONG>(std::ceil(coordinate));
+            };
 
-            const ScopedSelection selectedBrush(deviceContext, brush);
+            const ScopedSelection selectedBrush(deviceContext, fillBrush);
             const ScopedSelection selectedPen(deviceContext, pen);
             if (!selectedBrush.IsValid() || !selectedPen.IsValid())
             {
@@ -580,9 +593,13 @@ namespace mwg::activex
             {
                 const double x = ToDeviceX(point, transform, originX);
                 const double y = ToDeviceY(point, transform, originY);
-                if (!std::isfinite(x) || !std::isfinite(y))
+                if (std::isnan(x) || std::isnan(y))
                 {
                     return E_INVALIDARG;
+                }
+                if (!std::isfinite(x) || !std::isfinite(y))
+                {
+                    continue;
                 }
                 if (x < minimumX || x > maximumX ||
                     y < minimumY || y > maximumY)
@@ -590,18 +607,46 @@ namespace mwg::activex
                     continue;
                 }
 
-                const LONG left = toDeviceCoordinate(x - radius);
-                const LONG top = toDeviceCoordinate(y - radius);
-                const LONG right =
-                    toDeviceCoordinate(x - radius + style.diameter);
-                const LONG bottom =
-                    toDeviceCoordinate(y - radius + style.diameter);
+                const LONG outerLeft = toDeviceCoordinate(x - radius);
+                const LONG outerTop = toDeviceCoordinate(y - radius);
+                const LONG outerRight =
+                    toCeilingDeviceCoordinate(x + radius);
+                const LONG outerBottom =
+                    toCeilingDeviceCoordinate(y + radius);
+                const HGDIOBJ outerBrush = style.outlineWidth > 0
+                    ? outlineBrush
+                    : fillBrush;
+                if (SelectObject(deviceContext, outerBrush) == nullptr)
+                {
+                    return E_FAIL;
+                }
                 if (Ellipse(
                         deviceContext,
-                        left,
-                        top,
-                        right,
-                        bottom) == FALSE)
+                        outerLeft,
+                        outerTop,
+                        outerRight,
+                        outerBottom) == FALSE)
+                {
+                    return E_FAIL;
+                }
+                const int outlineWidth = std::max(0, style.outlineWidth);
+                const int fillDiameter = outlineWidth <= style.diameter / 2
+                    ? style.diameter - 2 * outlineWidth
+                    : 0;
+                if (outlineWidth == 0 || fillDiameter <= 0)
+                {
+                    continue;
+                }
+                const double fillRadius =
+                    static_cast<double>(fillDiameter) / 2.0;
+                if (SelectObject(deviceContext, fillBrush) == nullptr ||
+                    Ellipse(
+                        deviceContext,
+                        toDeviceCoordinate(x - fillRadius - 0.5),
+                        toDeviceCoordinate(y - fillRadius - 0.5),
+                        toCeilingDeviceCoordinate(x + fillRadius + 0.5),
+                        toCeilingDeviceCoordinate(y + fillRadius + 0.5)) ==
+                        FALSE)
                 {
                     return E_FAIL;
                 }
@@ -621,6 +666,7 @@ namespace mwg::activex
             const RECT& bounds,
             const PointSymbolStyle& pointStyle,
             const HGDIOBJ pointBrush,
+            const HGDIOBJ pointOutlineBrush,
             const HGDIOBJ pointPen)
         {
             const DeviceClipBounds mapClipBounds =
@@ -721,6 +767,7 @@ namespace mwg::activex
                 bounds,
                 pointStyle,
                 pointBrush,
+                pointOutlineBrush,
                 pointPen);
         }
     }
@@ -782,16 +829,15 @@ namespace mwg::activex
             drawPoints ? std::max(0, pointStyle.outlineWidth) : 0;
         const ScopedGdiObject pointBrush(
             drawPoints ? CreateSolidBrush(pointStyle.fillColor) : nullptr);
-        const ScopedGdiObject pointPen(
-            drawPoints
-                ? CreatePen(
-                    pointOutlineWidth > 0 ? PS_SOLID : PS_NULL,
-                    pointOutlineWidth,
-                    pointStyle.outlineColor)
+        const ScopedGdiObject pointOutlineBrush(
+            drawPoints && pointOutlineWidth > 0
+                ? CreateSolidBrush(pointStyle.outlineColor)
                 : nullptr);
         if (brush == nullptr || pen.Get() == nullptr ||
             (drawPoints &&
-             (pointBrush.Get() == nullptr || pointPen.Get() == nullptr)))
+             (pointBrush.Get() == nullptr ||
+              (pointOutlineWidth > 0 &&
+               pointOutlineBrush.Get() == nullptr))))
         {
             return E_OUTOFMEMORY;
         }
@@ -842,7 +888,8 @@ namespace mwg::activex
                     bounds,
                     pointStyle,
                     pointBrush.Get(),
-                    pointPen.Get());
+                    pointOutlineBrush.Get(),
+                    GetStockObject(NULL_PEN));
                 if (layerResult == E_INVALIDARG)
                 {
                     _failedLayers.push_back(layer.layerId);
