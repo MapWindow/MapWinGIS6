@@ -32,9 +32,9 @@ namespace mwg::activex
 
     enum class VectorRenderMode : int
     {
-        /// Draw polygon fills and outlines.
+        /// Draw polygon fills and outlines plus polylines.
         Fill,
-        /// Draw only boundaries from the source polygon rings.
+        /// Draw source polygon boundaries and polylines without polygon fills.
         Outline
     };
 

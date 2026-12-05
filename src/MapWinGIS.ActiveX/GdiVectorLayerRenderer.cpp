@@ -2,10 +2,11 @@
 
 /**
  * @file GdiVectorLayerRenderer.cpp
- * @brief Draws polygon render scenes into a Windows GDI device context.
+ * @brief Draws polyline and polygon render scenes into a Windows GDI device context.
  *
  * Transforms every layer through the same Core viewport and paints polygon
- * fills and outlines without retaining scene or host resources.
+ * fills and outlines plus solid polyline strokes without retaining scene or
+ * host resources.
  */
 #include "GdiVectorLayerRenderer.h"
 
@@ -116,23 +117,20 @@ namespace mwg::activex
             return originY + transform.ToDeviceY(point);
         }
 
-        [[nodiscard]] bool IsFiniteCoordinate(const double value) noexcept
-        {
-            return std::isfinite(value);
-        }
-
-        /// Checks every transformed vertex before drawing so non-finite
-        /// geometry skips the whole layer instead of being partly rasterized.
+        /// Checks source vertices before clipping and device conversion.
         [[nodiscard]] bool HasFiniteCoordinates(
-            const rendering::VectorRenderScene& scene,
-            const ViewTransform& transform,
-            const double originX,
-            const double originY) noexcept
+            const rendering::VectorRenderScene& scene) noexcept
         {
+            for (const rendering::Point& point : scene.polylines.Coordinates())
+            {
+                if (!std::isfinite(point.x) || !std::isfinite(point.y))
+                {
+                    return false;
+                }
+            }
             for (const rendering::Point& point : scene.polygons.Coordinates())
             {
-                if (!IsFiniteCoordinate(ToDeviceX(point, transform, originX)) ||
-                    !IsFiniteCoordinate(ToDeviceY(point, transform, originY)))
+                if (!std::isfinite(point.x) || !std::isfinite(point.y))
                 {
                     return false;
                 }
@@ -169,6 +167,29 @@ namespace mwg::activex
                 std::min(kMaximumGdiCoordinate, bottom + margin)};
         }
 
+        [[nodiscard]] DeviceClipBounds MakeMapClipBounds(
+            const DeviceClipBounds& deviceBounds,
+            const ViewTransform& transform,
+            const double originX,
+            const double originY) noexcept
+        {
+            return {
+                transform.centerX +
+                    (deviceBounds.minimumX - originX - transform.halfWidth) *
+                        transform.resolution,
+                transform.centerX +
+                    (deviceBounds.maximumX - originX - transform.halfWidth) *
+                        transform.resolution,
+                transform.centerY +
+                    (originY + transform.halfHeight -
+                        deviceBounds.maximumY) *
+                        transform.resolution,
+                transform.centerY +
+                    (originY + transform.halfHeight -
+                        deviceBounds.minimumY) *
+                        transform.resolution};
+        }
+
         enum class ClipBoundary
         {
             MinimumX,
@@ -196,18 +217,87 @@ namespace mwg::activex
             return false;
         }
 
-        [[nodiscard]] double InterpolationParameter(
-            const double start,
-            const double end,
+        [[nodiscard]] double EvaluateLineAtBoundary(
+            const double startBoundaryCoordinate,
+            const double endBoundaryCoordinate,
+            const double startOtherCoordinate,
+            const double endOtherCoordinate,
             const double boundary) noexcept
         {
-            if (std::signbit(start) != std::signbit(end))
+            const double boundaryDelta =
+                endBoundaryCoordinate - startBoundaryCoordinate;
+            const double otherDelta =
+                endOtherCoordinate - startOtherCoordinate;
+            if (std::isfinite(boundaryDelta) &&
+                std::isfinite(otherDelta) &&
+                boundaryDelta != 0.0)
             {
-                const double halfStart = start * 0.5;
-                const double halfEnd = end * 0.5;
-                return (boundary * 0.5 - halfStart) / (halfEnd - halfStart);
+                const double slope = otherDelta / boundaryDelta;
+                if (std::isfinite(slope))
+                {
+                    const double slopeRemainder =
+                        std::fma(-slope, boundaryDelta, otherDelta) /
+                        boundaryDelta;
+                    const double intercept =
+                        std::fma(
+                            -slope,
+                            startBoundaryCoordinate,
+                            startOtherCoordinate) -
+                        slopeRemainder * startBoundaryCoordinate;
+                    return std::fma(
+                        slopeRemainder,
+                        boundary,
+                        std::fma(slope, boundary, intercept));
+                }
             }
-            return (boundary - start) / (end - start);
+
+            const double boundaryScale = std::max(
+                std::abs(startBoundaryCoordinate),
+                std::abs(endBoundaryCoordinate));
+            const double otherScale = std::max(
+                std::abs(startOtherCoordinate),
+                std::abs(endOtherCoordinate));
+            if (boundaryScale == 0.0)
+            {
+                return boundary == 0.0
+                    ? startOtherCoordinate
+                    : endOtherCoordinate;
+            }
+            if (otherScale == 0.0)
+            {
+                return 0.0;
+            }
+
+            const double normalizedStartBoundary =
+                startBoundaryCoordinate / boundaryScale;
+            const double normalizedEndBoundary =
+                endBoundaryCoordinate / boundaryScale;
+            const double normalizedStartOther =
+                startOtherCoordinate / otherScale;
+            const double normalizedEndOther =
+                endOtherCoordinate / otherScale;
+            const double normalizedBoundaryDelta =
+                normalizedEndBoundary - normalizedStartBoundary;
+            const double normalizedOtherDelta =
+                normalizedEndOther - normalizedStartOther;
+            const double slope = normalizedOtherDelta / normalizedBoundaryDelta;
+            const double slopeRemainder = std::fma(
+                -slope,
+                normalizedBoundaryDelta,
+                normalizedOtherDelta) /
+                normalizedBoundaryDelta;
+            const double intercept = std::fma(
+                -slope,
+                normalizedStartBoundary,
+                normalizedStartOther) -
+                slopeRemainder * normalizedStartBoundary;
+            const double normalizedBoundary = boundary / boundaryScale;
+
+            return std::fma(
+                slopeRemainder,
+                normalizedBoundary,
+                std::fma(slope, normalizedBoundary, intercept)) *
+                otherScale;
         }
 
         [[nodiscard]] DevicePoint IntersectBoundary(
@@ -222,15 +312,27 @@ namespace mwg::activex
                 const double x = boundary == ClipBoundary::MinimumX
                     ? bounds.minimumX
                     : bounds.maximumX;
-                const double parameter = InterpolationParameter(start.x, end.x, x);
-                return {x, std::lerp(start.y, end.y, parameter)};
+                return {
+                    x,
+                    EvaluateLineAtBoundary(
+                        start.x,
+                        end.x,
+                        start.y,
+                        end.y,
+                        x)};
             }
 
             const double y = boundary == ClipBoundary::MinimumY
                 ? bounds.minimumY
                 : bounds.maximumY;
-            const double parameter = InterpolationParameter(start.y, end.y, y);
-            return {std::lerp(start.x, end.x, parameter), y};
+            return {
+                EvaluateLineAtBoundary(
+                    start.y,
+                    end.y,
+                    start.x,
+                    end.x,
+                    y),
+                y};
         }
 
         void ClipRingAgainstBoundary(
@@ -289,6 +391,136 @@ namespace mwg::activex
             }
         }
 
+        [[nodiscard]] bool ClipSegmentToBounds(
+            DevicePoint& start,
+            DevicePoint& end,
+            const DeviceClipBounds& bounds) noexcept
+        {
+            for (const ClipBoundary boundary : {
+                     ClipBoundary::MinimumX,
+                     ClipBoundary::MaximumX,
+                     ClipBoundary::MinimumY,
+                     ClipBoundary::MaximumY})
+            {
+                const bool startInside = IsInside(start, boundary, bounds);
+                const bool endInside = IsInside(end, boundary, bounds);
+                if (!startInside && !endInside)
+                {
+                    return false;
+                }
+                if (startInside == endInside)
+                {
+                    continue;
+                }
+                const DevicePoint intersection =
+                    IntersectBoundary(start, end, boundary, bounds);
+                if (startInside)
+                {
+                    end = intersection;
+                }
+                else
+                {
+                    start = intersection;
+                }
+            }
+            return true;
+        }
+
+        [[nodiscard]] HRESULT DrawPointRun(
+            const HDC deviceContext,
+            std::vector<POINT>& points)
+        {
+            if (points.size() < 2)
+            {
+                points.clear();
+                return S_OK;
+            }
+            if (points.size() >
+                static_cast<std::size_t>(std::numeric_limits<int>::max()))
+            {
+                return E_INVALIDARG;
+            }
+            if (Polyline(
+                    deviceContext,
+                    points.data(),
+                    static_cast<int>(points.size())) == FALSE)
+            {
+                return E_FAIL;
+            }
+            points.clear();
+            return S_OK;
+        }
+
+        [[nodiscard]] HRESULT DrawPolylines(
+            const HDC deviceContext,
+            const rendering::VectorRenderScene& scene,
+            const ViewTransform& transform,
+            const double originX,
+            const double originY,
+            const DeviceClipBounds& mapClipBounds,
+            std::vector<POINT>& points)
+        {
+            for (std::size_t partIndex = 0;
+                 partIndex < scene.polylines.size();
+                 ++partIndex)
+            {
+                const std::span<const rendering::Point> part =
+                    scene.polylines[partIndex];
+                points.clear();
+                if (part.size() < 2)
+                {
+                    continue;
+                }
+
+                for (std::size_t index = 1; index < part.size(); ++index)
+                {
+                    DevicePoint start{part[index - 1].x, part[index - 1].y};
+                    DevicePoint end{part[index].x, part[index].y};
+                    if (!ClipSegmentToBounds(start, end, mapClipBounds))
+                    {
+                        const HRESULT result = DrawPointRun(deviceContext, points);
+                        if (FAILED(result))
+                        {
+                            return result;
+                        }
+                        continue;
+                    }
+
+                    const rendering::Point clippedStart{start.x, start.y};
+                    const rendering::Point clippedEnd{end.x, end.y};
+                    const POINT deviceStart{
+                        static_cast<LONG>(std::floor(
+                            ToDeviceX(clippedStart, transform, originX))),
+                        static_cast<LONG>(std::floor(
+                            ToDeviceY(clippedStart, transform, originY)))};
+                    const POINT deviceEnd{
+                        static_cast<LONG>(std::floor(
+                            ToDeviceX(clippedEnd, transform, originX))),
+                        static_cast<LONG>(std::floor(
+                            ToDeviceY(clippedEnd, transform, originY)))};
+                    if (points.empty() ||
+                        points.back().x != deviceStart.x ||
+                        points.back().y != deviceStart.y)
+                    {
+                        const HRESULT result = DrawPointRun(deviceContext, points);
+                        if (FAILED(result))
+                        {
+                            return result;
+                        }
+                        points.push_back(deviceStart);
+                    }
+                    points.push_back(deviceEnd);
+                }
+
+                const HRESULT result = DrawPointRun(deviceContext, points);
+                if (FAILED(result))
+                {
+                    return result;
+                }
+            }
+            return S_OK;
+        }
+
         [[nodiscard]] HRESULT DrawLayer(
             const HDC deviceContext,
             const rendering::VectorRenderScene& scene,
@@ -299,6 +531,8 @@ namespace mwg::activex
             std::vector<POINT>& points,
             std::vector<int>& ringCounts)
         {
+            const DeviceClipBounds mapClipBounds =
+                MakeMapClipBounds(clipBounds, transform, originX, originY);
             std::vector<DevicePoint> ringPoints;
             std::vector<DevicePoint> clippedPoints;
             for (std::size_t polygonIndex = 0; polygonIndex < scene.polygons.size(); ++polygonIndex)
@@ -332,11 +566,9 @@ namespace mwg::activex
                     ringPoints.reserve(ring.size());
                     for (const rendering::Point& point : ring)
                     {
-                        ringPoints.push_back({
-                            ToDeviceX(point, transform, originX),
-                            ToDeviceY(point, transform, originY)});
+                        ringPoints.push_back({point.x, point.y});
                     }
-                    ClipRingToBounds(ringPoints, clippedPoints, clipBounds);
+                    ClipRingToBounds(ringPoints, clippedPoints, mapClipBounds);
                     if (ringPoints.size() < 3)
                     {
                         if (ringIndex == 0)
@@ -357,9 +589,12 @@ namespace mwg::activex
                     ringCounts.push_back(static_cast<int>(ringPoints.size()));
                     for (const DevicePoint& point : ringPoints)
                     {
+                        const rendering::Point clipped{point.x, point.y};
                         points.push_back({
-                            static_cast<LONG>(std::floor(point.x)),
-                            static_cast<LONG>(std::floor(point.y))});
+                            static_cast<LONG>(std::floor(
+                                ToDeviceX(clipped, transform, originX))),
+                            static_cast<LONG>(std::floor(
+                                ToDeviceY(clipped, transform, originY)))});
                     }
                 }
 
@@ -373,7 +608,14 @@ namespace mwg::activex
                     return E_FAIL;
                 }
             }
-            return S_OK;
+            return DrawPolylines(
+                deviceContext,
+                scene,
+                transform,
+                originX,
+                originY,
+                mapClipBounds,
+                points);
         }
     }
 
@@ -461,7 +703,7 @@ namespace mwg::activex
             for (const rendering::LayerRenderScene& layer : scene.layers)
             {
                 if (layer.scene == nullptr ||
-                    !HasFiniteCoordinates(*layer.scene, *transform, originX, originY))
+                    !HasFiniteCoordinates(*layer.scene))
                 {
                     _failedLayers.push_back(layer.layerId);
                     continue;

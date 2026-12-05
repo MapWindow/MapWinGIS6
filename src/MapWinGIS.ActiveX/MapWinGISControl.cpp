@@ -177,9 +177,13 @@ namespace
         {
             throw mwg::CoreError("Vector dataset contains no layers");
         }
-        if (mwg::BaseShapeType(dataset->Layer(0).Type()) != mwg::ShapeType::Polygon)
+        const mwg::ShapeType shapeType =
+            mwg::BaseShapeType(dataset->Layer(0).Type());
+        if (shapeType != mwg::ShapeType::Polygon &&
+            shapeType != mwg::ShapeType::PolyLine)
         {
-            throw mwg::CoreError("Vector rendering supports polygon layers only");
+            throw mwg::CoreError(
+                "Vector rendering supports polygon and polyline layers only");
         }
 
         mwg::Map candidate;

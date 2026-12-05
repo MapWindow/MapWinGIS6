@@ -2,7 +2,7 @@
 
 /**
  * @file ViewTransform.h
- * @brief Declares the map-to-device transform shared by the polygon renderers.
+ * @brief Declares the map-to-device transform shared by the vector renderers.
  *
  * Captures the Core viewport once per frame so the GDI and OpenGL backends
  * transform every vertex of every layer with the same values and the same

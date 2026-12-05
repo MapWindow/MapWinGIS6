@@ -1375,6 +1375,19 @@ namespace
             return _control->LoadVectorDataset(ATL::CComBSTR(path.c_str()));
         }
 
+        HRESULT LoadPoint()
+        {
+            const auto path = _directory.Path() / "point.geojson";
+            std::ofstream output(path);
+            output << R"({"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1005,1005]}}]})";
+            output.close();
+            if (!output)
+            {
+                return E_FAIL;
+            }
+            return _control->LoadVectorDataset(ATL::CComBSTR(path.c_str()));
+        }
+
         HRESULT Resize(const int width, const int height)
         {
             LRESULT result = 0;
@@ -2320,10 +2333,10 @@ TEST_F(ActiveXMapTest, ExposesStableLayerIdsAndMapNavigation)
     EXPECT_EQ(failedLayerId, 0);
     ASSERT_EQ(control->get_LayerCount(&layerCount), S_OK);
     EXPECT_EQ(layerCount, 2);
-    ASSERT_EQ(LoadLine(), E_FAIL);
+    ASSERT_EQ(LoadPoint(), E_FAIL);
     failedLayerId = -1;
     EXPECT_EQ(control->LoadVectorDatasetEx(
-        ATL::CComBSTR((_directory.Path() / "line.geojson").c_str()), &failedLayerId), E_FAIL);
+        ATL::CComBSTR((_directory.Path() / "point.geojson").c_str()), &failedLayerId), E_FAIL);
     EXPECT_EQ(failedLayerId, 0);
     ASSERT_EQ(control->get_LayerCount(&layerCount), S_OK);
     EXPECT_EQ(layerCount, 2);
@@ -2432,7 +2445,7 @@ TEST_F(ActiveXMapTest, ReportsAutomationErrorInformation)
     ASSERT_EQ(error->GetDescription(&description), S_OK);
     EXPECT_STREQ(description.m_str, L"Layer ID was not found");
 
-    ASSERT_EQ(LoadLine(), E_FAIL);
+    ASSERT_EQ(LoadPoint(), E_FAIL);
     error.Reset();
     ASSERT_EQ(GetErrorInfo(0, &error), S_OK);
     ASSERT_EQ(error->GetGUID(&source), S_OK);
@@ -3030,7 +3043,7 @@ TEST_F(ActiveXMapTest, ExtendedLoadRefitsAnExistingNavigationView)
 
 TEST_F(ActiveXMapTest, RejectedLoadsLeaveTheMapAndRenderingUnchanged)
 {
-    EXPECT_EQ(LoadLine(), E_FAIL);
+    EXPECT_EQ(LoadPoint(), E_FAIL);
     VARIANT_BOOL loaded = VARIANT_TRUE;
     ASSERT_EQ(_control->get_LayerLoaded(&loaded), S_OK);
     EXPECT_EQ(loaded, VARIANT_FALSE);
@@ -3041,7 +3054,7 @@ TEST_F(ActiveXMapTest, RejectedLoadsLeaveTheMapAndRenderingUnchanged)
     ASSERT_TRUE(before.IsValid());
     ASSERT_TRUE(after.IsValid());
     ASSERT_EQ(Draw(before.Get(), 120, 100), S_OK);
-    EXPECT_EQ(LoadLine(), E_FAIL);
+    EXPECT_EQ(LoadPoint(), E_FAIL);
     LONGLONG count = -1;
     ASSERT_EQ(_control->get_FeatureCount(&count), S_OK);
     EXPECT_EQ(count, 1);
@@ -3053,6 +3066,33 @@ TEST_F(ActiveXMapTest, RejectedLoadsLeaveTheMapAndRenderingUnchanged)
             ASSERT_EQ(GetPixel(before.Get(), x, y), GetPixel(after.Get(), x, y)) << x << ", " << y;
         }
     }
+}
+
+TEST_F(ActiveXMapTest, LoadsAndDrawsPolylineLayers)
+{
+    ASSERT_EQ(Resize(120, 100), S_OK);
+    ASSERT_EQ(LoadLine(), S_OK);
+
+    VARIANT_BOOL loaded = VARIANT_FALSE;
+    ASSERT_EQ(_control->get_LayerLoaded(&loaded), S_OK);
+    EXPECT_EQ(loaded, VARIANT_TRUE);
+    LONGLONG count = -1;
+    ASSERT_EQ(_control->get_FeatureCount(&count), S_OK);
+    EXPECT_EQ(count, 1);
+
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    ASSERT_EQ(Draw(surface.Get(), 120, 100), S_OK);
+
+    std::size_t linePixels = 0;
+    for (int y = 0; y < 100; ++y)
+    {
+        for (int x = 0; x < 120; ++x)
+        {
+            linePixels += GetPixel(surface.Get(), x, y) == RGB(24, 58, 82);
+        }
+    }
+    EXPECT_GT(linePixels, 0U);
 }
 
 TEST_F(ActiveXMapTest, LoadsLayersWhenTheDriverCannotReportAFeatureCount)

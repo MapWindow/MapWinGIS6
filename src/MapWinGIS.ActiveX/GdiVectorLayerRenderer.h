@@ -2,7 +2,7 @@
 
 /**
  * @file GdiVectorLayerRenderer.h
- * @brief Declares the GDI backend for polygon render scenes.
+ * @brief Declares the GDI backend for polyline and polygon render scenes.
  *
  * The backend paints supported vector scene geometry into the supplied
  * device context and does not retain host or scene resources.
@@ -19,8 +19,8 @@ namespace mwg::activex
     {
     public:
         /// Draws the layers bottom first. Finite vertices outside the GDI
-        /// coordinate range are clipped before drawing; a layer with a
-        /// non-finite vertex is skipped as a whole and listed by
+        /// coordinate range are clipped before drawing; polyline parts remain
+        /// independent. A layer with a non-finite vertex is skipped as a whole and listed by
         /// GetFailedLayers. Returns E_INVALIDARG when every layer was skipped,
         /// and S_OK when the scene has no layers.
         [[nodiscard]] HRESULT Draw(

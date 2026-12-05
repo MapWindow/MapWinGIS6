@@ -239,8 +239,10 @@ polygons across outline/fill changes, viewport changes, cache invalidation, and
 scene removal. It covers pending, ready, failed, cancelled, and replaced-scene
 background states, and asserts that a mesh-pending Automatic frame reports
 GDI as the active backend and a later frame switches back to OpenGL once
-meshes are published. Point and line datasets are explicitly covered as
-unsupported by the polygon-only renderer rather than being silently accepted. OpenGL pixel
+meshes are published. Polyline datasets are covered through GDI, OpenGL,
+multipart separation, clipping, GPU-buffer reuse, and ActiveX loading. Point
+datasets remain explicitly unsupported by the ActiveX renderer rather than
+being silently accepted. OpenGL pixel
 and buffer-lifecycle tests that require a framebuffer-capable context are
 conditional on that capability. GitHub-hosted Windows CI can skip those tests,
 so run them locally on an FBO-capable OpenGL driver to verify that coverage.
