@@ -403,7 +403,8 @@ namespace mwg::activex
         /// without generating geometry, or nullopt when it is drawable.
         [[nodiscard]] std::optional<std::wstring_view> GetSceneRejection(
             const rendering::MapRenderScene& scene,
-            const VectorRenderMode renderMode) noexcept
+            const VectorRenderMode renderMode,
+            const bool validatePolylineLocalization = true) noexcept
         {
             for (const rendering::LayerRenderScene& layer : scene.layers)
             {
@@ -440,17 +441,20 @@ namespace mwg::activex
                         return kPolylineRejection;
                     }
                 }
-                for (std::size_t partIndex = 0;
-                     partIndex < vectorScene.polylines.size();
-                     ++partIndex)
+                if (validatePolylineLocalization)
                 {
-                    const std::span<const rendering::Point> part =
-                        vectorScene.polylines[partIndex];
-                    for (std::size_t index = 1; index < part.size(); ++index)
+                    for (std::size_t partIndex = 0;
+                         partIndex < vectorScene.polylines.size();
+                         ++partIndex)
                     {
-                        if (!CanRepresentSegment(part[index - 1], part[index]))
+                        const std::span<const rendering::Point> part =
+                            vectorScene.polylines[partIndex];
+                        for (std::size_t index = 1; index < part.size(); ++index)
                         {
-                            return kPolylineRejection;
+                            if (!CanRepresentSegment(part[index - 1], part[index]))
+                            {
+                                return kPolylineRejection;
+                            }
                         }
                     }
                 }
@@ -709,6 +713,8 @@ namespace mwg::activex
         struct Polyline final
         {
             rendering::Point origin;
+            rendering::Point localizedMinimum;
+            rendering::Point localizedMaximum;
             GLint first = 0;
             GLsizei count = 0;
         };
@@ -724,6 +730,8 @@ namespace mwg::activex
         };
 
         std::map<LayerId, Layer> layers;
+        std::map<LayerId, std::weak_ptr<const rendering::VectorRenderScene>>
+            rejectedScenes;
         std::vector<GLuint> deletedBuffers;
     };
 
@@ -1604,6 +1612,15 @@ namespace mwg::activex
             }
 
             auto cached = _gpuBufferCache->layers.find(layerId);
+            const auto rejected = _gpuBufferCache->rejectedScenes.find(layerId);
+            if (rejected != _gpuBufferCache->rejectedScenes.end())
+            {
+                if (rejected->second.lock() == scene)
+                {
+                    return S_FALSE;
+                }
+                (void)_gpuBufferCache->rejectedScenes.erase(rejected);
+            }
             const bool needFill =
                 renderMode == VectorRenderMode::Fill &&
                 !scene->polygons.empty();
@@ -1736,6 +1753,8 @@ namespace mwg::activex
                     }
 
                     rendering::Point origin = part.front();
+                    rendering::Point localizedMinimum{};
+                    rendering::Point localizedMaximum{};
                     GLint first = static_cast<GLint>(vertexCount);
                     GLsizei count = 0;
                     const auto finishPolyline = [&]
@@ -1744,7 +1763,12 @@ namespace mwg::activex
                         {
                             return;
                         }
-                        prepared.polylines.push_back({origin, first, count});
+                        prepared.polylines.push_back({
+                            origin,
+                            localizedMinimum,
+                            localizedMaximum,
+                            first,
+                            count});
                     };
                     const auto appendLocalized = [&](const rendering::Point& point)
                     {
@@ -1761,6 +1785,22 @@ namespace mwg::activex
                         }
                         vertices.push_back(localized.x);
                         vertices.push_back(localized.y);
+                        if (count == 0)
+                        {
+                            localizedMinimum = localized;
+                            localizedMaximum = localized;
+                        }
+                        else
+                        {
+                            localizedMinimum.x =
+                                std::min(localizedMinimum.x, localized.x);
+                            localizedMinimum.y =
+                                std::min(localizedMinimum.y, localized.y);
+                            localizedMaximum.x =
+                                std::max(localizedMaximum.x, localized.x);
+                            localizedMaximum.y =
+                                std::max(localizedMaximum.y, localized.y);
+                        }
                         ++vertexCount;
                         ++count;
                         return true;
@@ -1796,6 +1836,9 @@ namespace mwg::activex
                         if (!appendLocalized(part[pointIndex - 1]) ||
                             !appendLocalized(part[pointIndex]))
                         {
+                            _gpuBufferCache->rejectedScenes.insert_or_assign(
+                                layerId,
+                                scene);
                             return S_FALSE;
                         }
                     }
@@ -1863,6 +1906,52 @@ namespace mwg::activex
                 diagnostics::PerformanceOperation::OpenGlGeometrySubmission);
             const GpuBufferCache::Layer& layer = cached->second;
             const double inverseResolution = 1.0 / transform.resolution;
+            const auto hasPreciseTranslation = [&](
+                const double minimum,
+                const double maximum,
+                const double translation) noexcept
+            {
+                const double exactMinimum =
+                    translation + minimum * inverseResolution;
+                const double exactMaximum =
+                    translation + maximum * inverseResolution;
+                const double gpuMinimum =
+                    static_cast<GLfloat>(translation) +
+                    static_cast<GLfloat>(minimum * inverseResolution);
+                const double gpuMaximum =
+                    static_cast<GLfloat>(translation) +
+                    static_cast<GLfloat>(maximum * inverseResolution);
+                constexpr double kMaximumPixelError = 0.25;
+                return std::abs(exactMinimum - gpuMinimum) <=
+                        kMaximumPixelError &&
+                    std::abs(exactMaximum - gpuMaximum) <=
+                        kMaximumPixelError &&
+                    (exactMaximum - exactMinimum <= kMaximumPixelError ||
+                     gpuMaximum - gpuMinimum > 0.0);
+            };
+            for (const GpuBufferCache::Polyline& polyline : layer.polylines)
+            {
+                const double translateX =
+                    transform.halfWidth +
+                    (polyline.origin.x - transform.centerX) * inverseResolution;
+                const double translateY =
+                    transform.halfHeight -
+                    (polyline.origin.y - transform.centerY) * inverseResolution;
+                if (!hasPreciseTranslation(
+                        polyline.localizedMinimum.x,
+                        polyline.localizedMaximum.x,
+                        translateX) ||
+                    !hasPreciseTranslation(
+                        -polyline.localizedMaximum.y,
+                        -polyline.localizedMinimum.y,
+                        translateY))
+                {
+                    _lastFailureReason =
+                        L"OpenGL could not retain viewport-sized polyline "
+                        L"precision; this frame was rendered with GDI.";
+                    return E_ABORT;
+                }
+            }
 
             glEnableClientState(GL_VERTEX_ARRAY);
             _bufferFunctions->bindBuffer(kArrayBuffer, layer.vertexBuffer);
@@ -2016,6 +2105,7 @@ namespace mwg::activex
             QueueDeletedGpuBuffer(layer.indexBuffer);
         }
         _gpuBufferCache->layers.clear();
+        _gpuBufferCache->rejectedScenes.clear();
         const ScopedCurrentContext currentContext(
             _deviceContext, _renderingContext);
         if (currentContext.IsValid())
@@ -2083,7 +2173,8 @@ namespace mwg::activex
             return {E_INVALIDARG, std::nullopt};
         }
 
-        if (const auto rejection = GetSceneRejection(scene, renderMode);
+        if (const auto rejection =
+                GetSceneRejection(scene, renderMode, false);
             rejection.has_value())
         {
             _lastFailureReason = *rejection;

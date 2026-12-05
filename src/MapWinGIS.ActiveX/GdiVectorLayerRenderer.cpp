@@ -224,6 +224,30 @@ namespace mwg::activex
             const double endOtherCoordinate,
             const double boundary) noexcept
         {
+            const double boundaryDelta =
+                endBoundaryCoordinate - startBoundaryCoordinate;
+            const double otherDelta =
+                endOtherCoordinate - startOtherCoordinate;
+            if (std::isfinite(boundaryDelta) &&
+                std::isfinite(otherDelta) &&
+                boundaryDelta != 0.0)
+            {
+                const double slope = otherDelta / boundaryDelta;
+                const double slopeRemainder =
+                    std::fma(-slope, boundaryDelta, otherDelta) /
+                    boundaryDelta;
+                const double intercept =
+                    std::fma(
+                        -slope,
+                        startBoundaryCoordinate,
+                        startOtherCoordinate) -
+                    slopeRemainder * startBoundaryCoordinate;
+                return std::fma(
+                    slopeRemainder,
+                    boundary,
+                    std::fma(slope, boundary, intercept));
+            }
+
             const double boundaryScale = std::max(
                 std::abs(startBoundaryCoordinate),
                 std::abs(endBoundaryCoordinate));
@@ -249,18 +273,27 @@ namespace mwg::activex
                 startOtherCoordinate / otherScale;
             const double normalizedEndOther =
                 endOtherCoordinate / otherScale;
-            const double slope =
-                (normalizedEndOther - normalizedStartOther) /
-                (normalizedEndBoundary - normalizedStartBoundary);
+            const double normalizedBoundaryDelta =
+                normalizedEndBoundary - normalizedStartBoundary;
+            const double normalizedOtherDelta =
+                normalizedEndOther - normalizedStartOther;
+            const double slope = normalizedOtherDelta / normalizedBoundaryDelta;
+            const double slopeRemainder = std::fma(
+                -slope,
+                normalizedBoundaryDelta,
+                normalizedOtherDelta) /
+                normalizedBoundaryDelta;
             const double intercept = std::fma(
                 -slope,
                 normalizedStartBoundary,
-                normalizedStartOther);
+                normalizedStartOther) -
+                slopeRemainder * normalizedStartBoundary;
+            const double normalizedBoundary = boundary / boundaryScale;
 
             return std::fma(
-                slope,
-                boundary / boundaryScale,
-                intercept) *
+                slopeRemainder,
+                normalizedBoundary,
+                std::fma(slope, normalizedBoundary, intercept)) *
                 otherScale;
         }
 
