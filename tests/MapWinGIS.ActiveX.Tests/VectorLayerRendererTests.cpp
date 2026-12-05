@@ -726,6 +726,72 @@ TEST(VectorLayerRenderer, OpenGlKeepsPointDevicePositionAfterPolylineLayer)
     EXPECT_EQ(MapPixel(surface.Get(), viewport, 0.0, 0.0), kFill);
 }
 
+TEST(VectorLayerRenderer, OpenGlDrawsVisiblePointsFromImpreciseCachedRun)
+{
+    using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    BitmapSurface surface(40, 30);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 40, 30};
+    ASSERT_NE(
+        FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)),
+        0);
+    mwg::rendering::VectorRenderScene layer;
+    layer.extent = {0.0, 0.0, 100000000.0, 0.0};
+    layer.sourceFeatureCount = 1;
+    layer.points = {{0.0, 0.0}, {100000000.0, 0.0}};
+    const mwg::rendering::MapRenderScene scene =
+        MakeMapScene({std::move(layer)});
+    mwg::Viewport viewport(40, 30);
+    viewport.SetView({0.0, 0.0}, 1.0);
+
+    mwg::activex::OpenGlVectorLayerRenderer renderer;
+    const HRESULT warmUp = renderer.WarmUp(40, 30);
+    if (warmUp == S_FALSE)
+    {
+        GTEST_SKIP() << "No OpenGL context with framebuffer objects is available.";
+    }
+    ASSERT_EQ(warmUp, S_OK);
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    if (!Access::HasGpuBufferCache(renderer))
+    {
+        GTEST_SKIP() << "The OpenGL context does not expose vertex buffer objects.";
+    }
+    EXPECT_GT(Access::GpuBufferUploadCount(renderer), 0U);
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 0.0, 0.0), kFill);
+}
+
+TEST(VectorLayerRenderer, OpenGlFallsBackWithinBackendForUnlocalizablePoint)
+{
+    using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    BitmapSurface surface(40, 30);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 40, 30};
+    ASSERT_NE(
+        FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)),
+        0);
+    constexpr double coordinate = 1.0e40;
+    mwg::rendering::VectorRenderScene layer;
+    layer.extent = {coordinate, coordinate, coordinate, coordinate};
+    layer.sourceFeatureCount = 1;
+    layer.points = {{coordinate, coordinate}};
+    const mwg::rendering::MapRenderScene scene =
+        MakeMapScene({std::move(layer)});
+    mwg::Viewport viewport(40, 30);
+    viewport.SetView({0.0, 0.0}, 1.0);
+
+    mwg::activex::OpenGlVectorLayerRenderer renderer;
+    const HRESULT warmUp = renderer.WarmUp(40, 30);
+    if (warmUp == S_FALSE)
+    {
+        GTEST_SKIP() << "No OpenGL context with framebuffer objects is available.";
+    }
+    ASSERT_EQ(warmUp, S_OK);
+    ASSERT_TRUE(Access::HasGpuBufferFunctions(renderer));
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    EXPECT_EQ(CountPixels(surface.Get(), bounds, kFill), 0U);
+    EXPECT_EQ(CountPixels(surface.Get(), bounds, kOutline), 0U);
+}
+
 TEST(VectorLayerRenderer, BackendsDrawLargePointDatasets)
 {
     std::vector<mwg::rendering::Point> points;

@@ -2037,11 +2037,16 @@ namespace mwg::activex
                             first,
                             count});
                     };
+                    bool localizationFailed = false;
                     const auto appendPoint = [&](const rendering::Point& point)
                     {
                         rendering::Point localized;
-                        if (!TryLocalizePoint(point, origin, localized) ||
-                            vertexCount ==
+                        if (!TryLocalizePoint(point, origin, localized))
+                        {
+                            localizationFailed = true;
+                            return false;
+                        }
+                        if (vertexCount ==
                                 static_cast<std::size_t>(
                                     std::numeric_limits<GLint>::max()) ||
                             count ==
@@ -2088,9 +2093,10 @@ namespace mwg::activex
                         sceneOffset = pointIndex;
                         first = static_cast<GLint>(vertexCount);
                         count = 0;
+                        localizationFailed = false;
                         if (!appendPoint(point))
                         {
-                            return E_OUTOFMEMORY;
+                            return localizationFailed ? S_FALSE : E_OUTOFMEMORY;
                         }
                     }
                     finishPointRun();
@@ -2319,24 +2325,32 @@ namespace mwg::activex
                         transform.halfHeight -
                         (pointRun.origin.y - transform.centerY) *
                             inverseResolution;
-                    if (!hasPreciseTranslation(
+                    const bool useBufferedCoordinates =
+                        hasPreciseTranslation(
                             pointRun.localizedMinimum.x,
                             pointRun.localizedMaximum.x,
-                            translateX) ||
-                        !hasPreciseTranslation(
+                            translateX) &&
+                        hasPreciseTranslation(
                             -pointRun.localizedMaximum.y,
                             -pointRun.localizedMinimum.y,
-                            translateY))
+                            translateY);
+                    const auto setRunTransform = [&]() noexcept
                     {
-                        glDisable(GL_BLEND);
-                        glDisable(GL_POINT_SMOOTH);
+                        glMatrixMode(GL_MODELVIEW);
+                        glLoadIdentity();
+                        if (useBufferedCoordinates)
+                        {
+                            glTranslated(translateX, translateY, 0.0);
+                            glScaled(
+                                inverseResolution,
+                                -inverseResolution,
+                                1.0);
+                        }
+                    };
+                    setRunTransform();
+                    if (!useBufferedCoordinates)
+                    {
                         glDisableClientState(GL_VERTEX_ARRAY);
-                        _bufferFunctions->bindBuffer(kArrayBuffer, 0);
-                        _bufferFunctions->bindBuffer(kElementArrayBuffer, 0);
-                        _lastFailureReason =
-                            L"OpenGL could not retain point precision; "
-                            L"this frame was rendered with GDI.";
-                        return E_ABORT;
                     }
 
                     for (GLsizei index = 0;
@@ -2371,21 +2385,29 @@ namespace mwg::activex
                         if (x < 0.0 ||
                             x > transform.halfWidth * 2.0 ||
                             y < 0.0 ||
-                            y > transform.halfHeight * 2.0)
+                            y > transform.halfHeight * 2.0 ||
+                            !useBufferedCoordinates)
                         {
-                            glDisableClientState(GL_VERTEX_ARRAY);
-                            glMatrixMode(GL_MODELVIEW);
-                            glLoadIdentity();
+                            if (useBufferedCoordinates)
+                            {
+                                glDisableClientState(GL_VERTEX_ARRAY);
+                                glMatrixMode(GL_MODELVIEW);
+                                glLoadIdentity();
+                            }
                             DrawPointGeometry(x, y, pointStyle);
-                            glEnableClientState(GL_VERTEX_ARRAY);
-                            glVertexPointer(2, GL_DOUBLE, 0, nullptr);
+                            if (useBufferedCoordinates)
+                            {
+                                glEnableClientState(GL_VERTEX_ARRAY);
+                                glVertexPointer(
+                                    2,
+                                    GL_DOUBLE,
+                                    0,
+                                    nullptr);
+                                setRunTransform();
+                            }
                             continue;
                         }
 
-                        glMatrixMode(GL_MODELVIEW);
-                        glLoadIdentity();
-                        glTranslated(translateX, translateY, 0.0);
-                        glScaled(inverseResolution, -inverseResolution, 1.0);
                         if (outlineWidth > 0)
                         {
                             glColor3ub(
@@ -2413,6 +2435,11 @@ namespace mwg::activex
                                 pointRun.first + index,
                                 1);
                         }
+                    }
+                    if (!useBufferedCoordinates)
+                    {
+                        glEnableClientState(GL_VERTEX_ARRAY);
+                        glVertexPointer(2, GL_DOUBLE, 0, nullptr);
                     }
                 }
                 glDisable(GL_BLEND);
