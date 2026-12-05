@@ -2,7 +2,7 @@
 
 /**
  * @file OpenGlVectorLayerRenderer.cpp
- * @brief Renders vector fills, outlines, and polylines with WGL and copies pixels to GDI.
+ * @brief Renders points, vector fills, outlines, and polylines with WGL.
  *
  * Owns one reusable OpenGL context and draws into a framebuffer object so
  * pixel readback is not subject to window pixel-ownership rules. Polygon
@@ -10,9 +10,10 @@
  * parallel preparation and cached for repeated draws of the same scene.
  * Worker results are published by the caller after owner-thread dispatch.
  * Outlines follow the original rings and do not require meshes. Polylines
- * are drawn part by part so multipart features remain disconnected. Each
- * polygon is drawn completely before the next one, matching the GDI
- * backend's painter order. Fill scenes whose
+ * are drawn part by part so multipart features remain disconnected. Points
+ * are rendered as device-sized circular symbols. Each polygon is drawn
+ * completely before the next one, matching the GDI backend's painter order.
+ * Fill scenes whose
  * mesh preparation fails, or systems without framebuffer objects, return
  * S_FALSE so the coordinator can use GDI. On systems that expose buffer
  * objects, immutable source geometry is uploaded once and reused across
@@ -362,6 +363,9 @@ namespace mwg::activex
         constexpr std::wstring_view kPolylineRejection =
             L"The OpenGL backend requires finite, representable polyline "
             L"coordinate differences; this frame was rendered with GDI.";
+        constexpr std::wstring_view kPointRejection =
+            L"The OpenGL backend requires finite point coordinates; this "
+            L"frame was rendered with GDI.";
 
         [[nodiscard]] bool TryLocalizePoint(
             const rendering::Point& point,
@@ -432,6 +436,13 @@ namespace mwg::activex
                         {
                             return kFillMeshRejection;
                         }
+                    }
+                }
+                for (const rendering::Point& point : vectorScene.points)
+                {
+                    if (!std::isfinite(point.x) || !std::isfinite(point.y))
+                    {
+                        return kPointRejection;
                     }
                 }
                 for (const rendering::Point& point : vectorScene.polylines.Coordinates())
@@ -612,6 +623,100 @@ namespace mwg::activex
             return S_OK;
         }
 
+        [[nodiscard]] bool DrawPoints(
+            const rendering::VectorRenderScene& scene,
+            const ViewTransform& transform,
+            const PointSymbolStyle& style) noexcept
+        {
+            if (!style.visible || scene.points.empty())
+            {
+                return true;
+            }
+            if (style.diameter < 1)
+            {
+                return false;
+            }
+
+            GLfloat supportedPointSizes[2]{};
+            glGetFloatv(GL_POINT_SIZE_RANGE, supportedPointSizes);
+            const GLfloat diameter = static_cast<GLfloat>(style.diameter);
+            if (diameter < supportedPointSizes[0] ||
+                diameter > supportedPointSizes[1])
+            {
+                return false;
+            }
+
+            glEnable(GL_POINT_SMOOTH);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+            const int outlineWidth = std::max(0, style.outlineWidth);
+            const int fillDiameter = outlineWidth <= style.diameter / 2
+                ? style.diameter - 2 * outlineWidth
+                : 0;
+            if (outlineWidth > 0)
+            {
+                glColor3ub(
+                    GetRValue(style.outlineColor),
+                    GetGValue(style.outlineColor),
+                    GetBValue(style.outlineColor));
+                glPointSize(diameter);
+                glBegin(GL_POINTS);
+                for (const rendering::Point& point : scene.points)
+                {
+                    const double x = transform.ToDeviceX(point);
+                    const double y = transform.ToDeviceY(point);
+                    if (!std::isfinite(x) || !std::isfinite(y))
+                    {
+                        glEnd();
+                        glDisable(GL_BLEND);
+                        glDisable(GL_POINT_SMOOTH);
+                        return false;
+                    }
+                    glVertex2d(x, y);
+                }
+                glEnd();
+            }
+            if (outlineWidth == 0 || fillDiameter > 0)
+            {
+                const int visibleFillDiameter =
+                    outlineWidth == 0 ? style.diameter : fillDiameter;
+                const GLfloat fillSize =
+                    static_cast<GLfloat>(visibleFillDiameter);
+                if (fillSize < supportedPointSizes[0] ||
+                    fillSize > supportedPointSizes[1])
+                {
+                    glDisable(GL_BLEND);
+                    glDisable(GL_POINT_SMOOTH);
+                    return false;
+                }
+                glColor3ub(
+                    GetRValue(style.fillColor),
+                    GetGValue(style.fillColor),
+                    GetBValue(style.fillColor));
+                glPointSize(fillSize);
+                glBegin(GL_POINTS);
+                for (const rendering::Point& point : scene.points)
+                {
+                    const double x = transform.ToDeviceX(point);
+                    const double y = transform.ToDeviceY(point);
+                    if (!std::isfinite(x) || !std::isfinite(y))
+                    {
+                        glEnd();
+                        glDisable(GL_BLEND);
+                        glDisable(GL_POINT_SMOOTH);
+                        return false;
+                    }
+                    glVertex2d(x, y);
+                }
+                glEnd();
+            }
+
+            glDisable(GL_BLEND);
+            glDisable(GL_POINT_SMOOTH);
+            return true;
+        }
+
         /// Draws one layer polygon by polygon. Fill mode uses prepared meshes;
         /// both modes outline the original rings. Overlapping polygons retain
         /// the same painter order as the GDI backend.
@@ -619,7 +724,8 @@ namespace mwg::activex
             const rendering::VectorRenderScene& scene,
             const std::span<const std::optional<rendering::TriangleMesh>> fillMeshes,
             const ViewTransform& transform,
-            const VectorRenderMode renderMode) noexcept
+            const VectorRenderMode renderMode,
+            const PointSymbolStyle& pointStyle) noexcept
         {
             const diagnostics::PerformanceScope submissionScope(
                 diagnostics::PerformanceOperation::OpenGlGeometrySubmission);
@@ -658,7 +764,12 @@ namespace mwg::activex
             {
                 glDisableClientState(GL_VERTEX_ARRAY);
             }
-            return DrawPolylines(scene, transform);
+            const HRESULT polylineResult = DrawPolylines(scene, transform);
+            if (FAILED(polylineResult))
+            {
+                return polylineResult;
+            }
+            return DrawPoints(scene, transform, pointStyle) ? S_OK : E_ABORT;
         }
 
         [[nodiscard]] std::int64_t GetWidth(const RECT& bounds) noexcept
@@ -754,6 +865,15 @@ namespace mwg::activex
             GLsizei count = 0;
         };
 
+        struct PointRun final
+        {
+            rendering::Point origin;
+            rendering::Point localizedMinimum;
+            rendering::Point localizedMaximum;
+            GLint first = 0;
+            GLsizei count = 0;
+        };
+
         struct Layer final
         {
             std::weak_ptr<const rendering::VectorRenderScene> scene;
@@ -762,6 +882,7 @@ namespace mwg::activex
             bool hasFill = false;
             std::vector<Polygon> polygons;
             std::vector<Polyline> polylines;
+            std::vector<PointRun> pointRuns;
         };
 
         std::map<LayerId, Layer> layers;
@@ -1632,7 +1753,8 @@ namespace mwg::activex
         const std::shared_ptr<const rendering::VectorRenderScene>& scene,
         const std::span<const std::optional<rendering::TriangleMesh>> fillMeshes,
         const ViewTransform& transform,
-        const VectorRenderMode renderMode) noexcept
+        const VectorRenderMode renderMode,
+        const PointSymbolStyle& pointStyle) noexcept
     {
         if (_bufferFunctions == nullptr)
         {
@@ -1886,6 +2008,82 @@ namespace mwg::activex
                     finishPolyline();
                 }
 
+                prepared.pointRuns.reserve(
+                    std::min<std::size_t>(scene->points.size(), 16U));
+                if (!scene->points.empty())
+                {
+                    rendering::Point origin = scene->points.front();
+                    rendering::Point localizedMinimum{};
+                    rendering::Point localizedMaximum{};
+                    GLint first = static_cast<GLint>(vertexCount);
+                    GLsizei count = 0;
+                    const auto finishPointRun = [&]
+                    {
+                        if (count == 0)
+                        {
+                            return;
+                        }
+                        prepared.pointRuns.push_back({
+                            origin,
+                            localizedMinimum,
+                            localizedMaximum,
+                            first,
+                            count});
+                    };
+                    const auto appendPoint = [&](const rendering::Point& point)
+                    {
+                        rendering::Point localized;
+                        if (!TryLocalizePoint(point, origin, localized) ||
+                            vertexCount ==
+                                static_cast<std::size_t>(
+                                    std::numeric_limits<GLint>::max()) ||
+                            count ==
+                                static_cast<GLsizei>(
+                                    std::numeric_limits<GLsizei>::max()))
+                        {
+                            return false;
+                        }
+                        vertices.push_back(localized.x);
+                        vertices.push_back(localized.y);
+                        if (count == 0)
+                        {
+                            localizedMinimum = localized;
+                            localizedMaximum = localized;
+                        }
+                        else
+                        {
+                            localizedMinimum.x =
+                                std::min(localizedMinimum.x, localized.x);
+                            localizedMinimum.y =
+                                std::min(localizedMinimum.y, localized.y);
+                            localizedMaximum.x =
+                                std::max(localizedMaximum.x, localized.x);
+                            localizedMaximum.y =
+                                std::max(localizedMaximum.y, localized.y);
+                        }
+                        ++vertexCount;
+                        ++count;
+                        return true;
+                    };
+
+                    for (const rendering::Point& point : scene->points)
+                    {
+                        if (appendPoint(point))
+                        {
+                            continue;
+                        }
+                        finishPointRun();
+                        origin = point;
+                        first = static_cast<GLint>(vertexCount);
+                        count = 0;
+                        if (!appendPoint(point))
+                        {
+                            return E_OUTOFMEMORY;
+                        }
+                    }
+                    finishPointRun();
+                }
+
                 const std::size_t vertexBytes =
                     vertices.size() * sizeof(GLdouble);
                 const std::size_t indexBytes =
@@ -2064,6 +2262,118 @@ namespace mwg::activex
                 glTranslated(translateX, translateY, 0.0);
                 glScaled(inverseResolution, -inverseResolution, 1.0);
                 glDrawArrays(GL_LINE_STRIP, polyline.first, polyline.count);
+            }
+
+            if (pointStyle.visible && !layer.pointRuns.empty())
+            {
+                GLfloat supportedPointSizes[2]{};
+                glGetFloatv(GL_POINT_SIZE_RANGE, supportedPointSizes);
+                const GLfloat diameter =
+                    static_cast<GLfloat>(pointStyle.diameter);
+                if (pointStyle.diameter < 1 ||
+                    diameter < supportedPointSizes[0] ||
+                    diameter > supportedPointSizes[1])
+                {
+                    glDisableClientState(GL_VERTEX_ARRAY);
+                    _bufferFunctions->bindBuffer(kArrayBuffer, 0);
+                    _bufferFunctions->bindBuffer(kElementArrayBuffer, 0);
+                    return E_ABORT;
+                }
+                for (const GpuBufferCache::PointRun& pointRun : layer.pointRuns)
+                {
+                    const double translateX =
+                        transform.halfWidth +
+                        (pointRun.origin.x - transform.centerX) *
+                            inverseResolution;
+                    const double translateY =
+                        transform.halfHeight -
+                        (pointRun.origin.y - transform.centerY) *
+                            inverseResolution;
+                    if (!hasPreciseTranslation(
+                            pointRun.localizedMinimum.x,
+                            pointRun.localizedMaximum.x,
+                            translateX) ||
+                        !hasPreciseTranslation(
+                            -pointRun.localizedMaximum.y,
+                            -pointRun.localizedMinimum.y,
+                            translateY))
+                    {
+                        glDisableClientState(GL_VERTEX_ARRAY);
+                        _bufferFunctions->bindBuffer(kArrayBuffer, 0);
+                        _bufferFunctions->bindBuffer(kElementArrayBuffer, 0);
+                        _lastFailureReason =
+                            L"OpenGL could not retain point precision; "
+                            L"this frame was rendered with GDI.";
+                        return E_ABORT;
+                    }
+                }
+
+                glEnable(GL_POINT_SMOOTH);
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                const int outlineWidth = std::max(0, pointStyle.outlineWidth);
+                const int fillDiameter =
+                    outlineWidth <= pointStyle.diameter / 2
+                        ? pointStyle.diameter - 2 * outlineWidth
+                        : 0;
+                const auto drawRuns = [&](const GLfloat pointSize)
+                {
+                    glPointSize(pointSize);
+                    for (const GpuBufferCache::PointRun& pointRun :
+                         layer.pointRuns)
+                    {
+                        const double translateX =
+                            transform.halfWidth +
+                            (pointRun.origin.x - transform.centerX) *
+                                inverseResolution;
+                        const double translateY =
+                            transform.halfHeight -
+                            (pointRun.origin.y - transform.centerY) *
+                                inverseResolution;
+                        glMatrixMode(GL_MODELVIEW);
+                        glLoadIdentity();
+                        glTranslated(translateX, translateY, 0.0);
+                        glScaled(inverseResolution, -inverseResolution, 1.0);
+                        glDrawArrays(
+                            GL_POINTS,
+                            pointRun.first,
+                            pointRun.count);
+                    }
+                };
+                if (outlineWidth > 0)
+                {
+                    glColor3ub(
+                        GetRValue(pointStyle.outlineColor),
+                        GetGValue(pointStyle.outlineColor),
+                        GetBValue(pointStyle.outlineColor));
+                    drawRuns(diameter);
+                }
+                if (outlineWidth == 0 || fillDiameter > 0)
+                {
+                    const int visibleFillDiameter =
+                        outlineWidth == 0
+                            ? pointStyle.diameter
+                            : fillDiameter;
+                    const GLfloat fillSize =
+                        static_cast<GLfloat>(visibleFillDiameter);
+                    if (fillSize < supportedPointSizes[0] ||
+                        fillSize > supportedPointSizes[1])
+                    {
+                        glDisable(GL_BLEND);
+                        glDisable(GL_POINT_SMOOTH);
+                        glDisableClientState(GL_VERTEX_ARRAY);
+                        _bufferFunctions->bindBuffer(kArrayBuffer, 0);
+                        _bufferFunctions->bindBuffer(kElementArrayBuffer, 0);
+                        return E_ABORT;
+                    }
+                    glColor3ub(
+                        GetRValue(pointStyle.fillColor),
+                        GetGValue(pointStyle.fillColor),
+                        GetBValue(pointStyle.fillColor));
+                    drawRuns(fillSize);
+                }
+                glDisable(GL_BLEND);
+                glDisable(GL_POINT_SMOOTH);
             }
             glDisableClientState(GL_VERTEX_ARRAY);
             _bufferFunctions->bindBuffer(kArrayBuffer, 0);
@@ -2731,7 +3041,8 @@ namespace mwg::activex
         const rendering::MapRenderScene& scene,
         const Viewport& viewport,
         const Target& target,
-        const VectorRenderMode renderMode) noexcept
+        const VectorRenderMode renderMode,
+        const PointSymbolStyle& pointStyle) noexcept
     {
         const auto transform = ViewTransform::Create(viewport);
         if (!transform.has_value())
@@ -2809,7 +3120,8 @@ namespace mwg::activex
                     layer.scene,
                     fillMeshes,
                     *transform,
-                    renderMode);
+                    renderMode,
+                    pointStyle);
             }
             if (layerResult == S_FALSE)
             {
@@ -2820,7 +3132,8 @@ namespace mwg::activex
                         *layer.scene,
                         fillMeshes,
                         *transform,
-                        renderMode);
+                        renderMode,
+                        pointStyle);
             }
             if (FAILED(layerResult))
             {
@@ -2916,7 +3229,8 @@ namespace mwg::activex
         const rendering::MapRenderScene& scene,
         const Viewport& viewport,
         const bool retainStagingBuffer,
-        const VectorRenderMode renderMode) noexcept
+        const VectorRenderMode renderMode,
+        const PointSymbolStyle& pointStyle) noexcept
     {
         if (!retainStagingBuffer)
         {
@@ -2950,7 +3264,8 @@ namespace mwg::activex
                 scene,
                 viewport,
                 true,
-                renderMode);
+                renderMode,
+                pointStyle);
             _lastFailureReason = temporaryRenderer.GetLastFailureReason();
             _initializationFailed = temporaryRenderer._initializationFailed;
             _initializationFailureReason = temporaryRenderer._initializationFailureReason;
@@ -3016,7 +3331,12 @@ namespace mwg::activex
         const diagnostics::PerformanceScope frameScope(
             diagnostics::PerformanceOperation::FrameRender);
         const HRESULT renderResult =
-            RenderScene(stableScene, viewport, target, renderMode);
+            RenderScene(
+                stableScene,
+                viewport,
+                target,
+                renderMode,
+                pointStyle);
         if (FAILED(renderResult) || renderResult == S_FALSE)
         {
             return renderResult;
