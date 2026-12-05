@@ -673,6 +673,99 @@ TEST(VectorLayerRenderer, OpenGlFallsBackWhenViewportTransformLosesPrecision)
     EXPECT_GT(CountPixels(surface.Get(), center, kOutline), 0U);
 }
 
+TEST(VectorLayerRenderer, OpenGlFallsBackWhenInteriorVertexLosesPrecision)
+{
+    using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    BitmapSurface surface(128, 128);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 128, 128};
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+
+    mwg::rendering::VectorRenderScene layer;
+    layer.extent = {0.0, 0.0, 16777216.0, 0.25};
+    layer.sourceFeatureCount = 1;
+    const std::vector<mwg::rendering::Point> coordinates{
+        {0.0, 0.0},
+        {16777215.75, 0.0},
+        {16777215.75, 0.25},
+        {16777216.0, 0.25}};
+    const std::vector<std::size_t> partEnds{4};
+    layer.polylines.AppendParts(coordinates, partEnds);
+    const mwg::rendering::MapRenderScene scene =
+        MakeMapScene({std::move(layer)});
+    mwg::Viewport viewport(128, 128);
+    viewport.SetView({16777216.0, 0.0}, 1.0 / 64.0);
+
+    mwg::activex::OpenGlVectorLayerRenderer openGlRenderer;
+    const HRESULT warmUp = openGlRenderer.WarmUp(128, 128);
+    if (warmUp == S_FALSE)
+    {
+        GTEST_SKIP() << "No OpenGL context with framebuffer objects is available.";
+    }
+    ASSERT_EQ(warmUp, S_OK);
+    if (!Access::HasGpuBufferFunctions(openGlRenderer))
+    {
+        GTEST_SKIP() << "The OpenGL context does not expose vertex buffer objects.";
+    }
+    EXPECT_EQ(
+        openGlRenderer.Draw(surface.Get(), bounds, scene, viewport),
+        E_ABORT);
+
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+    mwg::activex::VectorLayerRenderer renderer;
+    renderer.SetPreference(
+        mwg::activex::VectorRenderBackendPreference::OpenGL);
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    EXPECT_EQ(
+        renderer.GetActiveBackend(),
+        mwg::activex::VectorRenderBackendKind::Gdi);
+    const RECT stroke{43, 43, 54, 70};
+    EXPECT_GT(CountPixels(surface.Get(), stroke, kOutline), 0U);
+}
+
+TEST(VectorLayerRenderer, OpenGlClientPathRejectsInfiniteTransformedPolylines)
+{
+    using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+
+    mwg::rendering::VectorRenderScene layer;
+    layer.extent = {-1.0e308, 0.0, 1.0e308, 0.0};
+    layer.sourceFeatureCount = 1;
+    const std::vector<mwg::rendering::Point> coordinates{
+        {-1.0e308, 0.0}, {1.0e308, 0.0}};
+    const std::vector<std::size_t> partEnds{2};
+    layer.polylines.AppendParts(coordinates, partEnds);
+    const mwg::rendering::MapRenderScene scene =
+        MakeMapScene({std::move(layer)});
+    mwg::Viewport viewport(120, 100);
+    viewport.SetView({0.0, 0.0}, 1.0e-6);
+
+    mwg::activex::OpenGlVectorLayerRenderer openGlRenderer;
+    const HRESULT warmUp = openGlRenderer.WarmUp(120, 100);
+    if (warmUp == S_FALSE)
+    {
+        GTEST_SKIP() << "No OpenGL context with framebuffer objects is available.";
+    }
+    ASSERT_EQ(warmUp, S_OK);
+    Access::DisableGpuBuffers(openGlRenderer);
+    EXPECT_EQ(
+        openGlRenderer.Draw(surface.Get(), bounds, scene, viewport),
+        E_ABORT);
+
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+    mwg::activex::VectorLayerRenderer renderer;
+    renderer.SetPreference(
+        mwg::activex::VectorRenderBackendPreference::OpenGL);
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    EXPECT_EQ(
+        renderer.GetActiveBackend(),
+        mwg::activex::VectorRenderBackendKind::Gdi);
+    EXPECT_EQ(GetPixel(surface.Get(), 60, 50), kOutline);
+}
+
 TEST(VectorLayerRenderer, OpenGlRejectsNonFinitePolylineCoordinates)
 {
     using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;

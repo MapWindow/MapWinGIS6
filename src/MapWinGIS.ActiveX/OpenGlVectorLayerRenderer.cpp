@@ -501,8 +501,14 @@ namespace mwg::activex
                 deviceVertices.reserve(mesh.vertices.size() * 2U);
                 for (const rendering::Point& point : mesh.vertices)
                 {
-                    deviceVertices.push_back(transform.ToDeviceX(point));
-                    deviceVertices.push_back(transform.ToDeviceY(point));
+                    const double x = transform.ToDeviceX(point);
+                    const double y = transform.ToDeviceY(point);
+                    if (!std::isfinite(x) || !std::isfinite(y))
+                    {
+                        return E_ABORT;
+                    }
+                    deviceVertices.push_back(x);
+                    deviceVertices.push_back(y);
                 }
             }
             catch (const std::bad_alloc&)
@@ -525,7 +531,7 @@ namespace mwg::activex
 
         /// Draws one polygon's original ring boundaries as outlines.
         /// Triangle edges are not polygon boundaries and are never drawn.
-        void DrawPolygonOutlines(
+        [[nodiscard]] HRESULT DrawPolygonOutlines(
             const rendering::PolygonView polygon,
             const ViewTransform& transform) noexcept
         {
@@ -545,6 +551,16 @@ namespace mwg::activex
                     continue;
                 }
 
+                for (std::size_t vertex = 0; vertex < count; ++vertex)
+                {
+                    const rendering::Point& point = ring[vertex];
+                    if (!std::isfinite(transform.ToDeviceX(point)) ||
+                        !std::isfinite(transform.ToDeviceY(point)))
+                    {
+                        return E_ABORT;
+                    }
+                }
+
                 glBegin(GL_LINE_LOOP);
                 for (std::size_t vertex = 0; vertex < count; ++vertex)
                 {
@@ -553,11 +569,12 @@ namespace mwg::activex
                 }
                 glEnd();
             }
+            return S_OK;
         }
 
         /// Draws each polyline part independently so multipart features never
         /// introduce a connecting segment.
-        void DrawPolylines(
+        [[nodiscard]] HRESULT DrawPolylines(
             const rendering::VectorRenderScene& scene,
             const ViewTransform& transform) noexcept
         {
@@ -574,6 +591,15 @@ namespace mwg::activex
                     continue;
                 }
 
+                for (const rendering::Point& point : part)
+                {
+                    if (!std::isfinite(transform.ToDeviceX(point)) ||
+                        !std::isfinite(transform.ToDeviceY(point)))
+                    {
+                        return E_ABORT;
+                    }
+                }
+
                 glBegin(GL_LINE_STRIP);
                 for (const rendering::Point& point : part)
                 {
@@ -583,6 +609,7 @@ namespace mwg::activex
                 }
                 glEnd();
             }
+            return S_OK;
         }
 
         /// Draws one layer polygon by polygon. Fill mode uses prepared meshes;
@@ -616,14 +643,22 @@ namespace mwg::activex
                 }
 
                 glColor3ub(24, 58, 82);
-                DrawPolygonOutlines(scene.polygons[index], transform);
+                const HRESULT outlineResult =
+                    DrawPolygonOutlines(scene.polygons[index], transform);
+                if (FAILED(outlineResult))
+                {
+                    if (renderMode == VectorRenderMode::Fill)
+                    {
+                        glDisableClientState(GL_VERTEX_ARRAY);
+                    }
+                    return outlineResult;
+                }
             }
             if (renderMode == VectorRenderMode::Fill)
             {
                 glDisableClientState(GL_VERTEX_ARRAY);
             }
-            DrawPolylines(scene, transform);
-            return S_OK;
+            return DrawPolylines(scene, transform);
         }
 
         [[nodiscard]] std::int64_t GetWidth(const RECT& bounds) noexcept
@@ -1617,7 +1652,10 @@ namespace mwg::activex
             {
                 if (rejected->second.lock() == scene)
                 {
-                    return S_FALSE;
+                    _lastFailureReason =
+                        L"OpenGL could not represent the cached polyline "
+                        L"geometry; this frame was rendered with GDI.";
+                    return E_ABORT;
                 }
                 (void)_gpuBufferCache->rejectedScenes.erase(rejected);
             }
@@ -1839,7 +1877,10 @@ namespace mwg::activex
                             _gpuBufferCache->rejectedScenes.insert_or_assign(
                                 layerId,
                                 scene);
-                            return S_FALSE;
+                            _lastFailureReason =
+                                L"OpenGL could not represent the polyline "
+                                L"geometry; this frame was rendered with GDI.";
+                            return E_ABORT;
                         }
                     }
                     finishPolyline();
@@ -1911,18 +1952,34 @@ namespace mwg::activex
                 const double maximum,
                 const double translation) noexcept
             {
-                const double exactMinimum =
-                    translation + minimum * inverseResolution;
-                const double exactMaximum =
-                    translation + maximum * inverseResolution;
+                const double scaledMinimum = minimum * inverseResolution;
+                const double scaledMaximum = maximum * inverseResolution;
+                const double exactMinimum = translation + scaledMinimum;
+                const double exactMaximum = translation + scaledMaximum;
                 const double gpuMinimum =
                     static_cast<GLfloat>(translation) +
-                    static_cast<GLfloat>(minimum * inverseResolution);
+                    static_cast<GLfloat>(scaledMinimum);
                 const double gpuMaximum =
                     static_cast<GLfloat>(translation) +
-                    static_cast<GLfloat>(maximum * inverseResolution);
+                    static_cast<GLfloat>(scaledMaximum);
                 constexpr double kMaximumPixelError = 0.25;
-                return std::abs(exactMinimum - gpuMinimum) <=
+                const double largestMagnitude = std::max(
+                    {std::abs(translation),
+                     std::abs(scaledMinimum),
+                     std::abs(scaledMaximum)});
+                const GLfloat gpuMagnitude =
+                    static_cast<GLfloat>(largestMagnitude);
+                if (!std::isfinite(gpuMagnitude))
+                {
+                    return false;
+                }
+                const double floatStep = static_cast<double>(
+                    std::nextafter(
+                        gpuMagnitude,
+                        std::numeric_limits<GLfloat>::infinity())) -
+                    gpuMagnitude;
+                return floatStep <= kMaximumPixelError / 2.0 &&
+                    std::abs(exactMinimum - gpuMinimum) <=
                         kMaximumPixelError &&
                     std::abs(exactMaximum - gpuMaximum) <=
                         kMaximumPixelError &&
@@ -2767,7 +2824,11 @@ namespace mwg::activex
             }
             if (FAILED(layerResult))
             {
-                _lastFailureReason = L"OpenGL could not allocate its vertex buffers.";
+                if (layerResult != E_ABORT)
+                {
+                    _lastFailureReason =
+                        L"OpenGL could not allocate its vertex buffers.";
+                }
                 return layerResult;
             }
         }

@@ -63,6 +63,18 @@ namespace mwg::activex::testing
             renderer.SimulateContextLoss();
         }
 
+        static void DisableGpuBuffers(
+            OpenGlVectorLayerRenderer& renderer) noexcept
+        {
+            (void)renderer._bufferFunctions.release();
+        }
+
+        [[nodiscard]] static bool HasGpuBufferFunctions(
+            const OpenGlVectorLayerRenderer& renderer) noexcept
+        {
+            return renderer._bufferFunctions != nullptr;
+        }
+
         [[nodiscard]] static bool HasGpuBufferCache(
             const OpenGlVectorLayerRenderer& renderer) noexcept
         {
