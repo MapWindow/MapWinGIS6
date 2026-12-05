@@ -2,10 +2,11 @@
 
 /**
  * @file GdiVectorLayerRenderer.cpp
- * @brief Draws polygon render scenes into a Windows GDI device context.
+ * @brief Draws polyline and polygon render scenes into a Windows GDI device context.
  *
  * Transforms every layer through the same Core viewport and paints polygon
- * fills and outlines without retaining scene or host resources.
+ * fills and outlines plus solid polyline strokes without retaining scene or
+ * host resources.
  */
 #include "GdiVectorLayerRenderer.h"
 
@@ -129,6 +130,14 @@ namespace mwg::activex
             const double originX,
             const double originY) noexcept
         {
+            for (const rendering::Point& point : scene.polylines.Coordinates())
+            {
+                if (!IsFiniteCoordinate(ToDeviceX(point, transform, originX)) ||
+                    !IsFiniteCoordinate(ToDeviceY(point, transform, originY)))
+                {
+                    return false;
+                }
+            }
             for (const rendering::Point& point : scene.polygons.Coordinates())
             {
                 if (!IsFiniteCoordinate(ToDeviceX(point, transform, originX)) ||
@@ -289,6 +298,134 @@ namespace mwg::activex
             }
         }
 
+        [[nodiscard]] bool ClipSegmentToBounds(
+            DevicePoint& start,
+            DevicePoint& end,
+            const DeviceClipBounds& bounds) noexcept
+        {
+            for (const ClipBoundary boundary : {
+                     ClipBoundary::MinimumX,
+                     ClipBoundary::MaximumX,
+                     ClipBoundary::MinimumY,
+                     ClipBoundary::MaximumY})
+            {
+                const bool startInside = IsInside(start, boundary, bounds);
+                const bool endInside = IsInside(end, boundary, bounds);
+                if (!startInside && !endInside)
+                {
+                    return false;
+                }
+                if (startInside == endInside)
+                {
+                    continue;
+                }
+                const DevicePoint intersection =
+                    IntersectBoundary(start, end, boundary, bounds);
+                if (startInside)
+                {
+                    end = intersection;
+                }
+                else
+                {
+                    start = intersection;
+                }
+            }
+            return true;
+        }
+
+        [[nodiscard]] HRESULT DrawPointRun(
+            const HDC deviceContext,
+            std::vector<POINT>& points)
+        {
+            if (points.size() < 2)
+            {
+                points.clear();
+                return S_OK;
+            }
+            if (points.size() >
+                static_cast<std::size_t>(std::numeric_limits<int>::max()))
+            {
+                return E_INVALIDARG;
+            }
+            if (Polyline(
+                    deviceContext,
+                    points.data(),
+                    static_cast<int>(points.size())) == FALSE)
+            {
+                return E_FAIL;
+            }
+            points.clear();
+            return S_OK;
+        }
+
+        [[nodiscard]] HRESULT DrawPolylines(
+            const HDC deviceContext,
+            const rendering::VectorRenderScene& scene,
+            const ViewTransform& transform,
+            const double originX,
+            const double originY,
+            const DeviceClipBounds& clipBounds,
+            std::vector<POINT>& points)
+        {
+            for (std::size_t partIndex = 0;
+                 partIndex < scene.polylines.size();
+                 ++partIndex)
+            {
+                const std::span<const rendering::Point> part =
+                    scene.polylines[partIndex];
+                points.clear();
+                if (part.size() < 2)
+                {
+                    continue;
+                }
+
+                for (std::size_t index = 1; index < part.size(); ++index)
+                {
+                    DevicePoint start{
+                        ToDeviceX(part[index - 1], transform, originX),
+                        ToDeviceY(part[index - 1], transform, originY)};
+                    DevicePoint end{
+                        ToDeviceX(part[index], transform, originX),
+                        ToDeviceY(part[index], transform, originY)};
+                    if (!ClipSegmentToBounds(start, end, clipBounds))
+                    {
+                        const HRESULT result = DrawPointRun(deviceContext, points);
+                        if (FAILED(result))
+                        {
+                            return result;
+                        }
+                        continue;
+                    }
+
+                    const POINT deviceStart{
+                        static_cast<LONG>(std::floor(start.x)),
+                        static_cast<LONG>(std::floor(start.y))};
+                    const POINT deviceEnd{
+                        static_cast<LONG>(std::floor(end.x)),
+                        static_cast<LONG>(std::floor(end.y))};
+                    if (points.empty() ||
+                        points.back().x != deviceStart.x ||
+                        points.back().y != deviceStart.y)
+                    {
+                        const HRESULT result = DrawPointRun(deviceContext, points);
+                        if (FAILED(result))
+                        {
+                            return result;
+                        }
+                        points.push_back(deviceStart);
+                    }
+                    points.push_back(deviceEnd);
+                }
+
+                const HRESULT result = DrawPointRun(deviceContext, points);
+                if (FAILED(result))
+                {
+                    return result;
+                }
+            }
+            return S_OK;
+        }
+
         [[nodiscard]] HRESULT DrawLayer(
             const HDC deviceContext,
             const rendering::VectorRenderScene& scene,
@@ -373,7 +510,14 @@ namespace mwg::activex
                     return E_FAIL;
                 }
             }
-            return S_OK;
+            return DrawPolylines(
+                deviceContext,
+                scene,
+                transform,
+                originX,
+                originY,
+                clipBounds,
+                points);
         }
     }
 

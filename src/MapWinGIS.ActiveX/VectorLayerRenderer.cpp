@@ -5,9 +5,9 @@
  * @brief Coordinates OpenGL and GDI rendering for vector scenes.
  *
  * Keeps backend selection internal to the ActiveX rendering layer, queues
- * background fill-mesh preparation, publishes ready meshes on draw unless an
- * owner wake callback publishes them for Automatic Fill frames, and
- * retries with GDI when OpenGL cannot represent the scene.
+ * background polygon fill-mesh preparation, publishes ready meshes on draw
+ * unless an owner wake callback publishes them for Automatic Fill frames, and
+ * retries with GDI when OpenGL cannot represent vector geometry.
  */
 #include "VectorLayerRenderer.h"
 

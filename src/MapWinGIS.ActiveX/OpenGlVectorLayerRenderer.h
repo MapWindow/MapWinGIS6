@@ -2,7 +2,7 @@
 
 /**
  * @file OpenGlVectorLayerRenderer.h
- * @brief Declares the WGL-backed polygon fill and outline renderer.
+ * @brief Declares the WGL-backed vector fill, outline, and polyline renderer.
  *
  * The backend owns a reusable OpenGL context, created on a hidden window that
  * is never presented. Immutable scene geometry is cached in GPU buffers, then
@@ -64,14 +64,15 @@ namespace mwg::activex
         [[nodiscard]] HRESULT WarmUp(int width, int height) noexcept;
 
         /**
-         * @brief Draws polygon fills or outlines through OpenGL.
+         * @brief Draws polygon fills or outlines and solid polylines through OpenGL.
          *
          * Fill mode uses a Core-prepared triangle mesh when one is present,
          * otherwise triangulating the polygon on demand and reusing the
          * generated mesh for later draws of the same scene. It draws
          * boundaries from the original rings. Outline mode draws the original
-         * rings without requiring fill meshes. Polygons retain the GDI
-         * backend's painter order within a layer.
+         * rings without requiring fill meshes. Polyline parts are always
+         * drawn independently. Polygons retain the GDI backend's painter
+         * order within a layer.
          * Draws all layers into one frame, bottom first. Returns S_FALSE
          * without drawing when fill-mesh preparation fails or when no OpenGL
          * context with framebuffer-object support is available, so callers
@@ -148,8 +149,9 @@ namespace mwg::activex
         friend class VectorLayerRenderer;
 
         /// True when the scene can be drawn in the requested mode. Outline
-        /// mode needs finite ring coordinates; fill mode may lazily prepare
-        /// missing meshes but rejects unusable explicitly prepared meshes.
+        /// mode needs finite ring and polyline coordinates; fill mode may
+        /// lazily prepare missing meshes but rejects unusable explicitly
+        /// prepared meshes.
         /// Exposed for tests.
         [[nodiscard]] static bool IsSceneSupported(
             const rendering::MapRenderScene& scene,

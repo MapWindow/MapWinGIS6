@@ -262,7 +262,8 @@ has no extent or transform of its own.
   extent; it then transforms point, polyline, and polygon coordinates,
   prepared polygon meshes, and the result extent into display coordinates.
   Native layers skip the transform path. The ActiveX GDI and OpenGL backends
-  currently consume the polygon portion of a scene.
+  consume the polyline and polygon portions of a scene; points remain
+  backend-neutral scene data until point rendering is implemented.
 - **Shared viewport.** Renderers draw the scene through the `Viewport` passed
   with it, so every layer uses the same transformation. `MapView` builds
   automatically prepared layer scenes from the visible extent plus a
@@ -320,8 +321,8 @@ responsibilities, not a requirement to split them into more DLLs.
 | `MapWinGIS.Core` | Own GIS data, reusable map/layer state, and backend-neutral render data. Keep its public API independent of windowing, COM, and graphics APIs. | COM, ATL, MFC, windowing APIs, OpenGL, OpenCL |
 | `MapWinGIS.ocx` | Own COM activation, host-facing control lifecycle, and translation between the external API and core operations. Integrate core rendering with the host surface and selected backend. | GIS rules, core data ownership, rendering-specific types in its public COM contract |
 | Rendering coordinator (in the OCX) | Try OpenGL for supported scenes and use GDI when OpenGL is unavailable or the scene is unsupported. Keep backend selection independent of COM activation. | GIS rules, COM interface layout, backend-specific resource types outside the backend |
-| GDI backend (in the OCX) | Paint supported polygon scenes, including interior rings, into a device context; provide the Windows CPU fallback. | Core dataset ownership, COM interface layout, GPU availability |
-| OpenGL backend (in the OCX) | Fill polygons from their Core triangulated meshes, outline the original rings, and copy pixels to the host device context through a reusable WGL context. | Core GIS data ownership and public COM interfaces |
+| GDI backend (in the OCX) | Paint polylines and supported polygon scenes, including interior rings, into a device context; provide the Windows CPU fallback. | Core dataset ownership, COM interface layout, GPU availability |
+| OpenGL backend (in the OCX) | Fill polygons from their Core triangulated meshes, outline the original rings, draw independent polyline parts, and copy pixels to the host device context through a reusable WGL context. | Core GIS data ownership and public COM interfaces |
 | Future compute work | Host optional compute acceleration only for workloads justified by profiling. | OpenGL being installed or selected |
 
 The OCX is the composition root for control, render-coordinator, and
@@ -407,8 +408,8 @@ skipped and reported (`GetFailedLayers`, `RenderingStatus`) while the other
 layers are still drawn.
 OpenGL uses a context created on a hidden, never-presented window. When OpenGL
 buffer objects are available (OpenGL 1.5 or `GL_ARB_vertex_buffer_object`), it
-uploads each layer's immutable, scene-localized fill and outline coordinates
-once to a reusable vertex buffer and indices to an element buffer. Pan and zoom
+uploads each layer's immutable, scene-localized fill, outline, and polyline
+coordinates once to a reusable vertex buffer and indices to an element buffer. Pan and zoom
 change the fixed-function model-view transform without rebuilding the source
 coordinates. The client-side transformed-array path remains as a compatibility
 fallback. When background fill meshes become ready, the control initializes
@@ -435,11 +436,13 @@ explicitly prepared mesh, missing framebuffer-object support, initialization
 failures, and drawing failures use the GDI backend. GDI fills and outlines
 the original rings, so a self-intersecting ring that GEOS cannot triangulate
 can still be displayed.
-The GDI backend draws the original rings of the whole supported polygon scene,
-including its interior rings and concave boundaries. Both backends draw the
-coordinates Core placed in the immutable scene; those may be source or
-display coordinates. Scene preparation currently supports Polygon,
-MultiPolygon, CurvePolygon, and MultiSurface features.
+The GDI backend draws independent polyline parts and the original rings of the
+whole supported polygon scene, including interior rings and concave
+boundaries. Both backends draw the coordinates Core placed in the immutable
+scene; those may be source or display coordinates. Scene preparation supports
+Point, LineString, Polygon, their multi-part forms, curved line and polygon
+families, and supported geometry collection members, while ActiveX currently
+loads and draws polyline and polygon layers.
 
 The `RenderingBackendPreference` automation property is configurable as
 `Automatic`, `OpenGL`, or `GDI`. `Automatic` paints with GDI while fill

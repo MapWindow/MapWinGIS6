@@ -5,7 +5,7 @@
  * @brief Declares the COM-creatable MapWinGIS ActiveX control.
  *
  * Provides automation for vector loading, map navigation, GDAL operations,
- * rendering preferences, and painting polygon layers. The control owns one
+ * rendering preferences, and painting polygon and polyline layers. The control owns one
  * Core MapView, the only map and view state; it forwards host events to it
  * and draws its render scene through its viewport. Fill meshes for loaded
  * scenes are prepared in the background and completed on the control thread.

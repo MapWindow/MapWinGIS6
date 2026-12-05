@@ -21,8 +21,8 @@ Early. The core currently includes GDAL setup and OGR-backed vector dataset
 and layer access, including feature and field reading and updates. Available
 formats depend on the GDAL drivers enabled in the build; tests cover shapefiles
 and GeoPackage. The ActiveX layer supports COM activation, vector loading,
-polygon rendering, and asynchronous generic GDAL algorithms with progress and
-cancellation events.
+polygon and polyline rendering, and asynchronous generic GDAL algorithms with
+progress and cancellation events.
 
 Core exposes an immutable projection value for EPSG, WKT, and PROJ4 coordinate
 reference systems. Vector layers report that value, and a map adopts and keeps
@@ -50,8 +50,8 @@ Core stores point coordinates, polyline parts, and polygon rings in flat
 backend-neutral buffers and caches prepared geometry per map layer. Source
 feature boundaries are retained across all supported geometry families, and
 curved OGR geometry is linearized during scene construction. The current
-ActiveX renderers still draw polygons only. Visibility changes reuse geometry
-without rereading datasets or triangulating polygons again. The control paints a pending
+ActiveX renderers draw polygons and polylines; point rendering remains future
+work. Visibility changes reuse geometry without rereading datasets or triangulating polygons again. The control paints a pending
 `Automatic` frame with GDI while bounded background workers prepare missing
 fill meshes with earcut; a later frame switches to OpenGL. The meshes are
 cached per stable map layer. Viewport changes, backend selection, layer

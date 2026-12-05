@@ -139,6 +139,21 @@ namespace
                {rectangle.xMin, rectangle.yMin}}}}};
     }
 
+    [[nodiscard]] mwg::rendering::VectorRenderScene MakeMultipartPolylineLayer()
+    {
+        mwg::rendering::VectorRenderScene layer;
+        layer.extent = {0.0, 0.0, 10.0, 10.0};
+        layer.sourceFeatureCount = 1;
+        const std::vector<mwg::rendering::Point> coordinates{
+            {1.0, 2.0}, {9.0, 2.0},
+            {2.0, 3.0}, {2.0, 9.0},
+            {4.0, 4.0}, {6.0, 6.0}, {9.0, 3.0},
+            {6.0, 8.0}, {9.0, 8.0}};
+        const std::vector<std::size_t> partEnds{2, 4, 7, 9};
+        layer.polylines.AppendParts(coordinates, partEnds);
+        return layer;
+    }
+
     /// Triangulates every polygon of a layer scene, mirroring how Core
     /// prepares meshes when the scene is created. Polygons that cannot be
     /// triangulated keep a null mesh so fallback behavior stays testable.
@@ -190,6 +205,11 @@ namespace
             scene.layers.push_back({mwg::LayerId{++id}, Share(std::move(layer))});
         }
         return scene;
+    }
+
+    [[nodiscard]] mwg::rendering::MapRenderScene MakePolylineScene()
+    {
+        return MakeMapScene({MakeMultipartPolylineLayer()});
     }
 
     [[nodiscard]] mwg::rendering::MapRenderScene MakeConvexPolygonScene()
@@ -317,6 +337,96 @@ namespace
         }
         return count;
     }
+}
+
+TEST(VectorLayerRenderer, GdiDrawsPolylinePartsWithoutConnectingThem)
+{
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+    const mwg::rendering::MapRenderScene scene = MakePolylineScene();
+    const mwg::Viewport viewport = FitViewport(bounds);
+
+    mwg::activex::GdiVectorLayerRenderer renderer;
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 5.0, 2.0), kOutline);
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 6.0), kOutline);
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 6.0, 6.0), kOutline);
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 7.5, 8.0), kOutline);
+    EXPECT_EQ(
+        MapPixel(surface.Get(), viewport, 5.0, 5.0),
+        GetSysColor(COLOR_WINDOW));
+}
+
+TEST(VectorLayerRenderer, GdiClipsLongPolylinesToTheViewport)
+{
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+
+    mwg::rendering::VectorRenderScene layer;
+    layer.extent = {0.0, 0.0, 10.0, 10.0};
+    layer.sourceFeatureCount = 1;
+    const std::vector<mwg::rendering::Point> coordinates{
+        {-1.0e100, 5.0}, {1.0e100, 5.0},
+        {20.0, 20.0}, {30.0, 30.0}};
+    const std::vector<std::size_t> partEnds{2, 4};
+    layer.polylines.AppendParts(coordinates, partEnds);
+    const mwg::rendering::MapRenderScene scene = MakeMapScene({std::move(layer)});
+    const mwg::Viewport viewport = FitViewport(bounds);
+
+    mwg::activex::GdiVectorLayerRenderer renderer;
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 5.0, 5.0), kOutline);
+    EXPECT_EQ(
+        MapPixel(surface.Get(), viewport, 5.0, 9.0),
+        GetSysColor(COLOR_WINDOW));
+}
+
+TEST(VectorLayerRenderer, OpenGlDrawsAndReusesMultipartPolylines)
+{
+    using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+    const mwg::rendering::MapRenderScene scene = MakePolylineScene();
+    mwg::Viewport viewport = FitViewport(bounds);
+
+    mwg::activex::OpenGlVectorLayerRenderer renderer;
+    const HRESULT first = renderer.Draw(surface.Get(), bounds, scene, viewport);
+    if (first == S_FALSE)
+    {
+        GTEST_SKIP() << "No OpenGL context with framebuffer objects is available.";
+    }
+    ASSERT_EQ(first, S_OK);
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 5.0, 2.0), kOutline);
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 6.0), kOutline);
+    EXPECT_EQ(
+        MapPixel(surface.Get(), viewport, 5.0, 5.0),
+        GetSysColor(COLOR_WINDOW));
+    const std::size_t uploads = Access::GpuBufferUploadCount(renderer);
+
+    ASSERT_TRUE(viewport.Pan(0.5, 0.0));
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    EXPECT_EQ(Access::GpuBufferUploadCount(renderer), uploads);
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 5.0, 2.0), kOutline);
+}
+
+TEST(VectorLayerRenderer, OpenGlRejectsNonFinitePolylineCoordinates)
+{
+    using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    mwg::rendering::MapRenderScene scene = MakePolylineScene();
+    Edit(scene.layers.front()).polylines.Coordinates().front().x =
+        std::numeric_limits<double>::infinity();
+
+    EXPECT_FALSE(Access::IsSceneSupported(scene));
+    EXPECT_FALSE(Access::IsSceneSupported(
+        scene,
+        mwg::activex::VectorRenderMode::Outline));
 }
 
 TEST(VectorLayerRenderer, RecordsGdiFrameDurationWhenDiagnosticsAreEnabled)
