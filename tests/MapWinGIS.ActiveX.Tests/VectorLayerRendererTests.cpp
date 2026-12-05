@@ -540,6 +540,18 @@ TEST(VectorLayerRenderer, OpenGlPreservesLocalDetailAfterDistantPolylineVertex)
     mwg::Viewport viewport(120, 100);
     viewport.SetView({0.0, 0.0}, 1.0e-6);
 
+    mwg::activex::OpenGlVectorLayerRenderer openGlRenderer;
+    const HRESULT warmUp = openGlRenderer.WarmUp(120, 100);
+    if (warmUp == S_FALSE)
+    {
+        GTEST_SKIP() << "No OpenGL context with framebuffer objects is available.";
+    }
+    ASSERT_EQ(warmUp, S_OK);
+    EXPECT_EQ(
+        openGlRenderer.Draw(surface.Get(), bounds, scene, viewport),
+        E_ABORT);
+
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
     mwg::activex::VectorLayerRenderer renderer;
     renderer.SetPreference(
         mwg::activex::VectorRenderBackendPreference::OpenGL);
@@ -570,6 +582,18 @@ TEST(VectorLayerRenderer, OpenGlPreservesLocalDetailAtSinglePrecision)
     mwg::Viewport viewport(120, 100);
     viewport.SetView({0.0, 0.0}, 0.02);
 
+    mwg::activex::OpenGlVectorLayerRenderer openGlRenderer;
+    const HRESULT warmUp = openGlRenderer.WarmUp(120, 100);
+    if (warmUp == S_FALSE)
+    {
+        GTEST_SKIP() << "No OpenGL context with framebuffer objects is available.";
+    }
+    ASSERT_EQ(warmUp, S_OK);
+    EXPECT_EQ(
+        openGlRenderer.Draw(surface.Get(), bounds, scene, viewport),
+        E_ABORT);
+
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
     mwg::activex::VectorLayerRenderer renderer;
     renderer.SetPreference(
         mwg::activex::VectorRenderBackendPreference::OpenGL);
@@ -601,6 +625,18 @@ TEST(VectorLayerRenderer, OpenGlFallsBackWhenViewportTransformLosesPrecision)
     mwg::Viewport viewport(120, 100);
     viewport.SetView({farX, 0.0}, 128.0);
 
+    mwg::activex::OpenGlVectorLayerRenderer openGlRenderer;
+    const HRESULT warmUp = openGlRenderer.WarmUp(120, 100);
+    if (warmUp == S_FALSE)
+    {
+        GTEST_SKIP() << "No OpenGL context with framebuffer objects is available.";
+    }
+    ASSERT_EQ(warmUp, S_OK);
+    EXPECT_EQ(
+        openGlRenderer.Draw(surface.Get(), bounds, scene, viewport),
+        E_ABORT);
+
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
     mwg::activex::VectorLayerRenderer renderer;
     renderer.SetPreference(
         mwg::activex::VectorRenderBackendPreference::OpenGL);

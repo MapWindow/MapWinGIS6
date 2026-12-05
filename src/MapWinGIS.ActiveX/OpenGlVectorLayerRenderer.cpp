@@ -2076,6 +2076,29 @@ namespace mwg::activex
                 QueueDeletedGpuBuffer(cached->second.indexBuffer);
                 cached = _gpuBufferCache->layers.erase(cached);
             }
+
+            for (auto rejected = _gpuBufferCache->rejectedScenes.begin();
+                 rejected != _gpuBufferCache->rejectedScenes.end();)
+            {
+                const auto drawable = drawableLayers.find(rejected->first);
+                if (drawable != drawableLayers.end())
+                {
+                    if (!rejected->second.expired() &&
+                        rejected->second.lock() == drawable->second)
+                    {
+                        ++rejected;
+                        continue;
+                    }
+                }
+                else if (hiddenLayers.contains(rejected->first) &&
+                         !rejected->second.expired())
+                {
+                    ++rejected;
+                    continue;
+                }
+
+                rejected = _gpuBufferCache->rejectedScenes.erase(rejected);
+            }
         }
         catch (const std::bad_alloc&)
         {
@@ -2121,6 +2144,7 @@ namespace mwg::activex
         {
             return;
         }
+        (void)_gpuBufferCache->rejectedScenes.erase(layerId);
         const auto cached = _gpuBufferCache->layers.find(layerId);
         if (cached == _gpuBufferCache->layers.end())
         {
