@@ -32,10 +32,22 @@ namespace mwg::activex
 
     enum class VectorRenderMode : int
     {
-        /// Draw polygon fills and outlines plus polylines.
+        /// Draw polygon fills and outlines plus polylines and points.
         Fill,
-        /// Draw source polygon boundaries and polylines without polygon fills.
+        /// Draw source polygon boundaries, polylines, and points without
+        /// polygon fills.
         Outline
+    };
+
+    /// Backend-internal point symbol styling. The diameter and outline width
+    /// are measured in device pixels and do not change with map scale.
+    struct PointSymbolStyle
+    {
+        bool visible = true;
+        int diameter = 6;
+        COLORREF fillColor = RGB(61, 122, 169);
+        COLORREF outlineColor = RGB(24, 58, 82);
+        int outlineWidth = 1;
     };
 
     class IVectorRenderBackend
@@ -55,7 +67,8 @@ namespace mwg::activex
             const rendering::MapRenderScene& scene,
             const Viewport& viewport,
             bool retainStagingBuffer = true,
-            VectorRenderMode renderMode = VectorRenderMode::Fill) noexcept = 0;
+            VectorRenderMode renderMode = VectorRenderMode::Fill,
+            const PointSymbolStyle& pointStyle = {}) noexcept = 0;
     };
 
     /// True when bounds has the viewport's size and the viewport is valid.

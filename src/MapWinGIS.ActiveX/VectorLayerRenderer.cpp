@@ -22,7 +22,8 @@ namespace mwg::activex
         const rendering::MapRenderScene& scene,
         const Viewport& viewport,
         const bool retainStagingBuffer,
-        const VectorRenderMode renderMode) noexcept
+        const VectorRenderMode renderMode,
+        const PointSymbolStyle& pointStyle) noexcept
     {
         _activeBackend.reset();
         _renderAttempted = true;
@@ -108,7 +109,8 @@ namespace mwg::activex
                         stableScene,
                         viewport,
                         retainStagingBuffer,
-                        renderMode);
+                        renderMode,
+                        pointStyle);
                 if (openGlResult == S_OK)
                 {
                     _activeBackend = VectorRenderBackendKind::OpenGL;
@@ -144,7 +146,8 @@ namespace mwg::activex
                 stableScene,
                 viewport,
                 true,
-                renderMode);
+                renderMode,
+                pointStyle);
         if (SUCCEEDED(gdiResult))
         {
             _activeBackend = VectorRenderBackendKind::Gdi;

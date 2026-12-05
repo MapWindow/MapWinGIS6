@@ -179,11 +179,13 @@ namespace
         }
         const mwg::ShapeType shapeType =
             mwg::BaseShapeType(dataset->Layer(0).Type());
-        if (shapeType != mwg::ShapeType::Polygon &&
+        if (shapeType != mwg::ShapeType::Point &&
+            shapeType != mwg::ShapeType::MultiPoint &&
+            shapeType != mwg::ShapeType::Polygon &&
             shapeType != mwg::ShapeType::PolyLine)
         {
             throw mwg::CoreError(
-                "Vector rendering supports polygon and polyline layers only");
+                "Vector rendering supports point, polygon, and polyline layers");
         }
 
         mwg::Map candidate;
