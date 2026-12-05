@@ -360,8 +360,31 @@ namespace mwg::activex
             L"The OpenGL backend requires finite polygon coordinates for "
             L"outline rendering; this frame was rendered with GDI.";
         constexpr std::wstring_view kPolylineRejection =
-            L"The OpenGL backend requires finite polyline coordinates; "
-            L"this frame was rendered with GDI.";
+            L"The OpenGL backend requires finite, representable polyline "
+            L"coordinate differences; this frame was rendered with GDI.";
+
+        [[nodiscard]] bool TryLocalizePoint(
+            const rendering::Point& point,
+            const rendering::Point& origin,
+            rendering::Point& localized) noexcept
+        {
+            localized = {point.x - origin.x, point.y - origin.y};
+            // A finite delta is still unsafe when adding it back to the origin
+            // loses a coordinate-sized part of the source point.
+            return std::isfinite(localized.x) &&
+                std::isfinite(localized.y) &&
+                origin.x + localized.x == point.x &&
+                origin.y + localized.y == point.y;
+        }
+
+        [[nodiscard]] bool CanRepresentSegment(
+            const rendering::Point& start,
+            const rendering::Point& end) noexcept
+        {
+            rendering::Point localized;
+            return TryLocalizePoint(end, start, localized) ||
+                TryLocalizePoint(start, end, localized);
+        }
 
         /// Returns why the scene cannot be drawn in the requested mode
         /// without generating geometry, or nullopt when it is drawable.
@@ -402,6 +425,20 @@ namespace mwg::activex
                     if (!std::isfinite(point.x) || !std::isfinite(point.y))
                     {
                         return kPolylineRejection;
+                    }
+                }
+                for (std::size_t partIndex = 0;
+                     partIndex < vectorScene.polylines.size();
+                     ++partIndex)
+                {
+                    const std::span<const rendering::Point> part =
+                        vectorScene.polylines[partIndex];
+                    for (std::size_t index = 1; index < part.size(); ++index)
+                    {
+                        if (!CanRepresentSegment(part[index - 1], part[index]))
+                        {
+                            return kPolylineRejection;
+                        }
                     }
                 }
                 for (const rendering::Point& point : vectorScene.polygons.Coordinates())
@@ -1684,29 +1721,72 @@ namespace mwg::activex
                     {
                         continue;
                     }
-                    if (part.size() >
-                            static_cast<std::size_t>(
-                                std::numeric_limits<GLint>::max()) -
-                            vertexCount ||
-                        part.size() >
-                            static_cast<std::size_t>(
-                                std::numeric_limits<GLsizei>::max()))
+
+                    rendering::Point origin = part.front();
+                    GLint first = static_cast<GLint>(vertexCount);
+                    GLsizei count = 0;
+                    const auto finishPolyline = [&]
+                    {
+                        if (count < 2)
+                        {
+                            return;
+                        }
+                        prepared.polylines.push_back({origin, first, count});
+                    };
+                    const auto appendLocalized = [&](const rendering::Point& point)
+                    {
+                        rendering::Point localized;
+                        if (!TryLocalizePoint(point, origin, localized) ||
+                            vertexCount ==
+                                static_cast<std::size_t>(
+                                    std::numeric_limits<GLint>::max()) ||
+                            count ==
+                                static_cast<GLsizei>(
+                                    std::numeric_limits<GLsizei>::max()))
+                        {
+                            return false;
+                        }
+                        vertices.push_back(localized.x);
+                        vertices.push_back(localized.y);
+                        ++vertexCount;
+                        ++count;
+                        return true;
+                    };
+
+                    if (!appendLocalized(part.front()))
                     {
                         return E_OUTOFMEMORY;
                     }
-
-                    const rendering::Point origin = part.front();
-                    const GLint first = static_cast<GLint>(vertexCount);
-                    for (const rendering::Point& point : part)
+                    for (std::size_t pointIndex = 1;
+                         pointIndex < part.size();
+                         ++pointIndex)
                     {
-                        vertices.push_back(point.x - origin.x);
-                        vertices.push_back(point.y - origin.y);
+                        if (appendLocalized(part[pointIndex]))
+                        {
+                            continue;
+                        }
+
+                        finishPolyline();
+                        origin = part[pointIndex - 1];
+                        first = static_cast<GLint>(vertexCount);
+                        count = 0;
+                        if (appendLocalized(part[pointIndex - 1]) &&
+                            appendLocalized(part[pointIndex]))
+                        {
+                            continue;
+                        }
+
+                        finishPolyline();
+                        origin = part[pointIndex];
+                        first = static_cast<GLint>(vertexCount);
+                        count = 0;
+                        if (!appendLocalized(part[pointIndex - 1]) ||
+                            !appendLocalized(part[pointIndex]))
+                        {
+                            return S_FALSE;
+                        }
                     }
-                    prepared.polylines.push_back({
-                        origin,
-                        first,
-                        static_cast<GLsizei>(part.size())});
-                    vertexCount += part.size();
+                    finishPolyline();
                 }
 
                 const std::size_t vertexBytes =

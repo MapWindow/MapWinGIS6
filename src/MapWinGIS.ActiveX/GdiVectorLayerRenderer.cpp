@@ -178,6 +178,29 @@ namespace mwg::activex
                 std::min(kMaximumGdiCoordinate, bottom + margin)};
         }
 
+        [[nodiscard]] DeviceClipBounds MakeMapClipBounds(
+            const DeviceClipBounds& deviceBounds,
+            const ViewTransform& transform,
+            const double originX,
+            const double originY) noexcept
+        {
+            return {
+                transform.centerX +
+                    (deviceBounds.minimumX - originX - transform.halfWidth) *
+                        transform.resolution,
+                transform.centerX +
+                    (deviceBounds.maximumX - originX - transform.halfWidth) *
+                        transform.resolution,
+                transform.centerY +
+                    (originY + transform.halfHeight -
+                        deviceBounds.maximumY) *
+                        transform.resolution,
+                transform.centerY +
+                    (originY + transform.halfHeight -
+                        deviceBounds.minimumY) *
+                        transform.resolution};
+        }
+
         enum class ClipBoundary
         {
             MinimumX,
@@ -219,6 +242,86 @@ namespace mwg::activex
             return (boundary - start) / (end - start);
         }
 
+        [[nodiscard]] double DifferenceRatio(
+            const double startNumerator,
+            const double endNumerator,
+            const double startDenominator,
+            const double endDenominator) noexcept
+        {
+            const double numerator = endNumerator - startNumerator;
+            const double denominator = endDenominator - startDenominator;
+            if (std::isfinite(numerator) &&
+                std::isfinite(denominator) &&
+                denominator != 0.0)
+            {
+                return numerator / denominator;
+            }
+
+            const double numeratorScale =
+                std::max(std::abs(startNumerator), std::abs(endNumerator));
+            const double denominatorScale =
+                std::max(std::abs(startDenominator), std::abs(endDenominator));
+            if (numeratorScale == 0.0 || denominatorScale == 0.0)
+            {
+                return 0.0;
+            }
+
+            const double scaledNumerator =
+                endNumerator / numeratorScale -
+                startNumerator / numeratorScale;
+            const double scaledDenominator =
+                endDenominator / denominatorScale -
+                startDenominator / denominatorScale;
+            if (scaledDenominator == 0.0)
+            {
+                return 0.0;
+            }
+
+            const double normalizedRatio =
+                scaledNumerator / scaledDenominator;
+            int ratioExponent = 0;
+            int numeratorExponent = 0;
+            int denominatorExponent = 0;
+            const double ratioMantissa =
+                std::frexp(normalizedRatio, &ratioExponent);
+            const double numeratorMantissa =
+                std::frexp(numeratorScale, &numeratorExponent);
+            const double denominatorMantissa =
+                std::frexp(denominatorScale, &denominatorExponent);
+            return std::ldexp(
+                ratioMantissa * numeratorMantissa / denominatorMantissa,
+                ratioExponent + numeratorExponent - denominatorExponent);
+        }
+
+        [[nodiscard]] double CorrectedInterpolation(
+            const double startBoundaryCoordinate,
+            const double endBoundaryCoordinate,
+            const double startOtherCoordinate,
+            const double endOtherCoordinate,
+            const double boundary,
+            const double parameter) noexcept
+        {
+            // The rounded parameter can erase a small boundary offset. Correct
+            // the other coordinate from the residual in the boundary axis.
+            const double value =
+                std::lerp(startOtherCoordinate, endOtherCoordinate, parameter);
+            const double coordinateAtParameter = std::lerp(
+                startBoundaryCoordinate,
+                endBoundaryCoordinate,
+                parameter);
+            const double residual = boundary - coordinateAtParameter;
+            if (residual == 0.0)
+            {
+                return value;
+            }
+
+            return value + residual * DifferenceRatio(
+                startOtherCoordinate,
+                endOtherCoordinate,
+                startBoundaryCoordinate,
+                endBoundaryCoordinate);
+        }
+
         [[nodiscard]] DevicePoint IntersectBoundary(
             const DevicePoint& start,
             const DevicePoint& end,
@@ -232,14 +335,30 @@ namespace mwg::activex
                     ? bounds.minimumX
                     : bounds.maximumX;
                 const double parameter = InterpolationParameter(start.x, end.x, x);
-                return {x, std::lerp(start.y, end.y, parameter)};
+                return {
+                    x,
+                    CorrectedInterpolation(
+                        start.x,
+                        end.x,
+                        start.y,
+                        end.y,
+                        x,
+                        parameter)};
             }
 
             const double y = boundary == ClipBoundary::MinimumY
                 ? bounds.minimumY
                 : bounds.maximumY;
             const double parameter = InterpolationParameter(start.y, end.y, y);
-            return {std::lerp(start.x, end.x, parameter), y};
+            return {
+                CorrectedInterpolation(
+                    start.y,
+                    end.y,
+                    start.x,
+                    end.x,
+                    y,
+                    parameter),
+                y};
         }
 
         void ClipRingAgainstBoundary(
@@ -364,7 +483,7 @@ namespace mwg::activex
             const ViewTransform& transform,
             const double originX,
             const double originY,
-            const DeviceClipBounds& clipBounds,
+            const DeviceClipBounds& mapClipBounds,
             std::vector<POINT>& points)
         {
             for (std::size_t partIndex = 0;
@@ -381,13 +500,9 @@ namespace mwg::activex
 
                 for (std::size_t index = 1; index < part.size(); ++index)
                 {
-                    DevicePoint start{
-                        ToDeviceX(part[index - 1], transform, originX),
-                        ToDeviceY(part[index - 1], transform, originY)};
-                    DevicePoint end{
-                        ToDeviceX(part[index], transform, originX),
-                        ToDeviceY(part[index], transform, originY)};
-                    if (!ClipSegmentToBounds(start, end, clipBounds))
+                    DevicePoint start{part[index - 1].x, part[index - 1].y};
+                    DevicePoint end{part[index].x, part[index].y};
+                    if (!ClipSegmentToBounds(start, end, mapClipBounds))
                     {
                         const HRESULT result = DrawPointRun(deviceContext, points);
                         if (FAILED(result))
@@ -397,12 +512,18 @@ namespace mwg::activex
                         continue;
                     }
 
+                    const rendering::Point clippedStart{start.x, start.y};
+                    const rendering::Point clippedEnd{end.x, end.y};
                     const POINT deviceStart{
-                        static_cast<LONG>(std::floor(start.x)),
-                        static_cast<LONG>(std::floor(start.y))};
+                        static_cast<LONG>(std::floor(
+                            ToDeviceX(clippedStart, transform, originX))),
+                        static_cast<LONG>(std::floor(
+                            ToDeviceY(clippedStart, transform, originY)))};
                     const POINT deviceEnd{
-                        static_cast<LONG>(std::floor(end.x)),
-                        static_cast<LONG>(std::floor(end.y))};
+                        static_cast<LONG>(std::floor(
+                            ToDeviceX(clippedEnd, transform, originX))),
+                        static_cast<LONG>(std::floor(
+                            ToDeviceY(clippedEnd, transform, originY)))};
                     if (points.empty() ||
                         points.back().x != deviceStart.x ||
                         points.back().y != deviceStart.y)
@@ -436,6 +557,8 @@ namespace mwg::activex
             std::vector<POINT>& points,
             std::vector<int>& ringCounts)
         {
+            const DeviceClipBounds mapClipBounds =
+                MakeMapClipBounds(clipBounds, transform, originX, originY);
             std::vector<DevicePoint> ringPoints;
             std::vector<DevicePoint> clippedPoints;
             for (std::size_t polygonIndex = 0; polygonIndex < scene.polygons.size(); ++polygonIndex)
@@ -469,11 +592,9 @@ namespace mwg::activex
                     ringPoints.reserve(ring.size());
                     for (const rendering::Point& point : ring)
                     {
-                        ringPoints.push_back({
-                            ToDeviceX(point, transform, originX),
-                            ToDeviceY(point, transform, originY)});
+                        ringPoints.push_back({point.x, point.y});
                     }
-                    ClipRingToBounds(ringPoints, clippedPoints, clipBounds);
+                    ClipRingToBounds(ringPoints, clippedPoints, mapClipBounds);
                     if (ringPoints.size() < 3)
                     {
                         if (ringIndex == 0)
@@ -494,9 +615,12 @@ namespace mwg::activex
                     ringCounts.push_back(static_cast<int>(ringPoints.size()));
                     for (const DevicePoint& point : ringPoints)
                     {
+                        const rendering::Point clipped{point.x, point.y};
                         points.push_back({
-                            static_cast<LONG>(std::floor(point.x)),
-                            static_cast<LONG>(std::floor(point.y))});
+                            static_cast<LONG>(std::floor(
+                                ToDeviceX(clipped, transform, originX))),
+                            static_cast<LONG>(std::floor(
+                                ToDeviceY(clipped, transform, originY)))});
                     }
                 }
 
@@ -516,7 +640,7 @@ namespace mwg::activex
                 transform,
                 originX,
                 originY,
-                clipBounds,
+                mapClipBounds,
                 points);
         }
     }
