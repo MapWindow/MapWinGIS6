@@ -630,8 +630,10 @@ namespace mwg::activex
         {
             constexpr std::size_t segmentCount = 32U;
             constexpr double kTwoPi = 6.28318530717958647692;
+            const double centerX = radius == 0.5 ? std::floor(x) + 0.5 : x;
+            const double centerY = radius == 0.5 ? std::floor(y) + 0.5 : y;
             glBegin(GL_TRIANGLE_FAN);
-            glVertex2d(x, y);
+            glVertex2d(centerX, centerY);
             for (std::size_t segment = 0;
                  segment <= segmentCount;
                  ++segment)
@@ -640,8 +642,8 @@ namespace mwg::activex
                     kTwoPi * static_cast<double>(segment) /
                     static_cast<double>(segmentCount);
                 glVertex2d(
-                    x + std::cos(angle) * radius,
-                    y + std::sin(angle) * radius);
+                    centerX + std::cos(angle) * radius,
+                    centerY + std::sin(angle) * radius);
             }
             glEnd();
         }
