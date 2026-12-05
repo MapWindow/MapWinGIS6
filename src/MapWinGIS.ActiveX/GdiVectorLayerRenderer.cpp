@@ -233,19 +233,22 @@ namespace mwg::activex
                 boundaryDelta != 0.0)
             {
                 const double slope = otherDelta / boundaryDelta;
-                const double slopeRemainder =
-                    std::fma(-slope, boundaryDelta, otherDelta) /
-                    boundaryDelta;
-                const double intercept =
-                    std::fma(
-                        -slope,
-                        startBoundaryCoordinate,
-                        startOtherCoordinate) -
-                    slopeRemainder * startBoundaryCoordinate;
-                return std::fma(
-                    slopeRemainder,
-                    boundary,
-                    std::fma(slope, boundary, intercept));
+                if (std::isfinite(slope))
+                {
+                    const double slopeRemainder =
+                        std::fma(-slope, boundaryDelta, otherDelta) /
+                        boundaryDelta;
+                    const double intercept =
+                        std::fma(
+                            -slope,
+                            startBoundaryCoordinate,
+                            startOtherCoordinate) -
+                        slopeRemainder * startBoundaryCoordinate;
+                    return std::fma(
+                        slopeRemainder,
+                        boundary,
+                        std::fma(slope, boundary, intercept));
+                }
             }
 
             const double boundaryScale = std::max(

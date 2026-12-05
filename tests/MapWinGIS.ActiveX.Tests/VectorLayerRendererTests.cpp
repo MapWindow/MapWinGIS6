@@ -485,6 +485,31 @@ TEST(VectorLayerRenderer, GdiPreservesNonzeroInterceptAtExtremeCoordinates)
     EXPECT_GT(CountPixels(surface.Get(), center, kOutline), 0U);
 }
 
+TEST(VectorLayerRenderer, GdiClipsSteepFinitePolylineWithOverflowingSlope)
+{
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+
+    mwg::rendering::VectorRenderScene layer;
+    layer.extent = {-1.0e-7, -1.0e307, 1.0e-7, 1.0e307};
+    layer.sourceFeatureCount = 1;
+    const std::vector<mwg::rendering::Point> coordinates{
+        {-1.0e-7, -1.0e307}, {1.0e-7, 1.0e307}};
+    const std::vector<std::size_t> partEnds{2};
+    layer.polylines.AppendParts(coordinates, partEnds);
+    const mwg::rendering::MapRenderScene scene =
+        MakeMapScene({std::move(layer)});
+    mwg::Viewport viewport(120, 100);
+    viewport.SetView({0.0, 0.0}, 1.0e-10);
+
+    mwg::activex::GdiVectorLayerRenderer renderer;
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    const RECT center{55, 45, 66, 56};
+    EXPECT_GT(CountPixels(surface.Get(), center, kOutline), 0U);
+}
+
 TEST(VectorLayerRenderer, OpenGlDrawsAndReusesMultipartPolylines)
 {
     using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
