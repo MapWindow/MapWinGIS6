@@ -117,31 +117,20 @@ namespace mwg::activex
             return originY + transform.ToDeviceY(point);
         }
 
-        [[nodiscard]] bool IsFiniteCoordinate(const double value) noexcept
-        {
-            return std::isfinite(value);
-        }
-
-        /// Checks every transformed vertex before drawing so non-finite
-        /// geometry skips the whole layer instead of being partly rasterized.
+        /// Checks source vertices before clipping and device conversion.
         [[nodiscard]] bool HasFiniteCoordinates(
-            const rendering::VectorRenderScene& scene,
-            const ViewTransform& transform,
-            const double originX,
-            const double originY) noexcept
+            const rendering::VectorRenderScene& scene) noexcept
         {
             for (const rendering::Point& point : scene.polylines.Coordinates())
             {
-                if (!IsFiniteCoordinate(ToDeviceX(point, transform, originX)) ||
-                    !IsFiniteCoordinate(ToDeviceY(point, transform, originY)))
+                if (!std::isfinite(point.x) || !std::isfinite(point.y))
                 {
                     return false;
                 }
             }
             for (const rendering::Point& point : scene.polygons.Coordinates())
             {
-                if (!IsFiniteCoordinate(ToDeviceX(point, transform, originX)) ||
-                    !IsFiniteCoordinate(ToDeviceY(point, transform, originY)))
+                if (!std::isfinite(point.x) || !std::isfinite(point.y))
                 {
                     return false;
                 }
@@ -228,98 +217,51 @@ namespace mwg::activex
             return false;
         }
 
-        [[nodiscard]] double InterpolationParameter(
-            const double start,
-            const double end,
-            const double boundary) noexcept
-        {
-            if (std::signbit(start) != std::signbit(end))
-            {
-                const double halfStart = start * 0.5;
-                const double halfEnd = end * 0.5;
-                return (boundary * 0.5 - halfStart) / (halfEnd - halfStart);
-            }
-            return (boundary - start) / (end - start);
-        }
-
-        [[nodiscard]] double DifferenceRatio(
-            const double startNumerator,
-            const double endNumerator,
-            const double startDenominator,
-            const double endDenominator) noexcept
-        {
-            const double numerator = endNumerator - startNumerator;
-            const double denominator = endDenominator - startDenominator;
-            if (std::isfinite(numerator) &&
-                std::isfinite(denominator) &&
-                denominator != 0.0)
-            {
-                return numerator / denominator;
-            }
-
-            const double numeratorScale =
-                std::max(std::abs(startNumerator), std::abs(endNumerator));
-            const double denominatorScale =
-                std::max(std::abs(startDenominator), std::abs(endDenominator));
-            if (numeratorScale == 0.0 || denominatorScale == 0.0)
-            {
-                return 0.0;
-            }
-
-            const double scaledNumerator =
-                endNumerator / numeratorScale -
-                startNumerator / numeratorScale;
-            const double scaledDenominator =
-                endDenominator / denominatorScale -
-                startDenominator / denominatorScale;
-            if (scaledDenominator == 0.0)
-            {
-                return 0.0;
-            }
-
-            const double normalizedRatio =
-                scaledNumerator / scaledDenominator;
-            int ratioExponent = 0;
-            int numeratorExponent = 0;
-            int denominatorExponent = 0;
-            const double ratioMantissa =
-                std::frexp(normalizedRatio, &ratioExponent);
-            const double numeratorMantissa =
-                std::frexp(numeratorScale, &numeratorExponent);
-            const double denominatorMantissa =
-                std::frexp(denominatorScale, &denominatorExponent);
-            return std::ldexp(
-                ratioMantissa * numeratorMantissa / denominatorMantissa,
-                ratioExponent + numeratorExponent - denominatorExponent);
-        }
-
-        [[nodiscard]] double CorrectedInterpolation(
+        [[nodiscard]] double EvaluateLineAtBoundary(
             const double startBoundaryCoordinate,
             const double endBoundaryCoordinate,
             const double startOtherCoordinate,
             const double endOtherCoordinate,
-            const double boundary,
-            const double parameter) noexcept
+            const double boundary) noexcept
         {
-            // The rounded parameter can erase a small boundary offset. Correct
-            // the other coordinate from the residual in the boundary axis.
-            const double value =
-                std::lerp(startOtherCoordinate, endOtherCoordinate, parameter);
-            const double coordinateAtParameter = std::lerp(
-                startBoundaryCoordinate,
-                endBoundaryCoordinate,
-                parameter);
-            const double residual = boundary - coordinateAtParameter;
-            if (residual == 0.0)
+            const double boundaryScale = std::max(
+                std::abs(startBoundaryCoordinate),
+                std::abs(endBoundaryCoordinate));
+            const double otherScale = std::max(
+                std::abs(startOtherCoordinate),
+                std::abs(endOtherCoordinate));
+            if (boundaryScale == 0.0)
             {
-                return value;
+                return boundary == 0.0
+                    ? startOtherCoordinate
+                    : endOtherCoordinate;
+            }
+            if (otherScale == 0.0)
+            {
+                return 0.0;
             }
 
-            return value + residual * DifferenceRatio(
-                startOtherCoordinate,
-                endOtherCoordinate,
-                startBoundaryCoordinate,
-                endBoundaryCoordinate);
+            const double normalizedStartBoundary =
+                startBoundaryCoordinate / boundaryScale;
+            const double normalizedEndBoundary =
+                endBoundaryCoordinate / boundaryScale;
+            const double normalizedStartOther =
+                startOtherCoordinate / otherScale;
+            const double normalizedEndOther =
+                endOtherCoordinate / otherScale;
+            const double slope =
+                (normalizedEndOther - normalizedStartOther) /
+                (normalizedEndBoundary - normalizedStartBoundary);
+            const double intercept = std::fma(
+                -slope,
+                normalizedStartBoundary,
+                normalizedStartOther);
+
+            return std::fma(
+                slope,
+                boundary / boundaryScale,
+                intercept) *
+                otherScale;
         }
 
         [[nodiscard]] DevicePoint IntersectBoundary(
@@ -334,30 +276,26 @@ namespace mwg::activex
                 const double x = boundary == ClipBoundary::MinimumX
                     ? bounds.minimumX
                     : bounds.maximumX;
-                const double parameter = InterpolationParameter(start.x, end.x, x);
                 return {
                     x,
-                    CorrectedInterpolation(
+                    EvaluateLineAtBoundary(
                         start.x,
                         end.x,
                         start.y,
                         end.y,
-                        x,
-                        parameter)};
+                        x)};
             }
 
             const double y = boundary == ClipBoundary::MinimumY
                 ? bounds.minimumY
                 : bounds.maximumY;
-            const double parameter = InterpolationParameter(start.y, end.y, y);
             return {
-                CorrectedInterpolation(
+                EvaluateLineAtBoundary(
                     start.y,
                     end.y,
                     start.x,
                     end.x,
-                    y,
-                    parameter),
+                    y),
                 y};
         }
 
@@ -729,7 +667,7 @@ namespace mwg::activex
             for (const rendering::LayerRenderScene& layer : scene.layers)
             {
                 if (layer.scene == nullptr ||
-                    !HasFiniteCoordinates(*layer.scene, *transform, originX, originY))
+                    !HasFiniteCoordinates(*layer.scene))
                 {
                     _failedLayers.push_back(layer.layerId);
                     continue;

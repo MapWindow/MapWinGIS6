@@ -369,12 +369,25 @@ namespace mwg::activex
             rendering::Point& localized) noexcept
         {
             localized = {point.x - origin.x, point.y - origin.y};
-            // A finite delta is still unsafe when adding it back to the origin
-            // loses a coordinate-sized part of the source point.
+            const GLfloat gpuOriginX = static_cast<GLfloat>(origin.x);
+            const GLfloat gpuOriginY = static_cast<GLfloat>(origin.y);
+            const GLfloat gpuLocalizedX = static_cast<GLfloat>(localized.x);
+            const GLfloat gpuLocalizedY = static_cast<GLfloat>(localized.y);
+            const GLfloat gpuPointX = static_cast<GLfloat>(point.x);
+            const GLfloat gpuPointY = static_cast<GLfloat>(point.y);
+
+            // Fixed-function implementations may process double inputs at
+            // single precision, so every point must survive a float round trip.
             return std::isfinite(localized.x) &&
                 std::isfinite(localized.y) &&
                 origin.x + localized.x == point.x &&
-                origin.y + localized.y == point.y;
+                origin.y + localized.y == point.y &&
+                std::isfinite(gpuOriginX) &&
+                std::isfinite(gpuOriginY) &&
+                std::isfinite(gpuLocalizedX) &&
+                std::isfinite(gpuLocalizedY) &&
+                gpuOriginX + gpuLocalizedX == gpuPointX &&
+                gpuOriginY + gpuLocalizedY == gpuPointY;
         }
 
         [[nodiscard]] bool CanRepresentSegment(

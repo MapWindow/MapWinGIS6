@@ -410,6 +410,55 @@ TEST(VectorLayerRenderer, GdiPreservesViewportOffsetForDistantDiagonal)
     EXPECT_EQ(GetPixel(surface.Get(), 60, 50), kOutline);
 }
 
+TEST(VectorLayerRenderer, GdiClipsFiniteEndpointsBeforeDeviceConversion)
+{
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+
+    mwg::rendering::VectorRenderScene layer;
+    layer.extent = {-1.0, 0.0, 1.0, 10.0};
+    layer.sourceFeatureCount = 1;
+    const std::vector<mwg::rendering::Point> coordinates{
+        {-1.0e308, 5.0}, {1.0e308, 5.0}};
+    const std::vector<std::size_t> partEnds{2};
+    layer.polylines.AppendParts(coordinates, partEnds);
+    const mwg::rendering::MapRenderScene scene =
+        MakeMapScene({std::move(layer)});
+    mwg::Viewport viewport(120, 100);
+    viewport.SetView({0.0, 0.0}, 1.0);
+
+    mwg::activex::GdiVectorLayerRenderer renderer;
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    EXPECT_EQ(GetPixel(surface.Get(), 60, 45), kOutline);
+}
+
+TEST(VectorLayerRenderer, GdiPreservesAsymmetricDistantDiagonalOffset)
+{
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+
+    mwg::rendering::VectorRenderScene layer;
+    layer.extent = {-1.0, -1.0, 1.0, 1.0};
+    layer.sourceFeatureCount = 1;
+    const std::vector<mwg::rendering::Point> coordinates{
+        {-1.0e100, -2.0e100}, {2.0e100, 4.0e100}};
+    const std::vector<std::size_t> partEnds{2};
+    layer.polylines.AppendParts(coordinates, partEnds);
+    const mwg::rendering::MapRenderScene scene =
+        MakeMapScene({std::move(layer)});
+    mwg::Viewport viewport(120, 100);
+    viewport.SetView({0.0, 0.0}, 1.0);
+
+    mwg::activex::GdiVectorLayerRenderer renderer;
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    const RECT center{55, 45, 66, 56};
+    EXPECT_GT(CountPixels(surface.Get(), center, kOutline), 0U);
+}
+
 TEST(VectorLayerRenderer, OpenGlDrawsAndReusesMultipartPolylines)
 {
     using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
@@ -458,6 +507,36 @@ TEST(VectorLayerRenderer, OpenGlPreservesLocalDetailAfterDistantPolylineVertex)
         MakeMapScene({std::move(layer)});
     mwg::Viewport viewport(120, 100);
     viewport.SetView({0.0, 0.0}, 1.0e-6);
+
+    mwg::activex::OpenGlVectorLayerRenderer renderer;
+    const HRESULT result =
+        renderer.Draw(surface.Get(), bounds, scene, viewport);
+    if (result == S_FALSE)
+    {
+        GTEST_SKIP() << "No OpenGL context with framebuffer objects is available.";
+    }
+    ASSERT_EQ(result, S_OK);
+    EXPECT_EQ(GetPixel(surface.Get(), 60, 50), kOutline);
+}
+
+TEST(VectorLayerRenderer, OpenGlPreservesLocalDetailAtSinglePrecision)
+{
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+
+    mwg::rendering::VectorRenderScene layer;
+    layer.extent = {-1.0, -1.0, 1.0, 1.0};
+    layer.sourceFeatureCount = 1;
+    const std::vector<mwg::rendering::Point> coordinates{
+        {1.0e12, 1.0e12}, {-1.0, 0.0}, {1.0, 0.0}};
+    const std::vector<std::size_t> partEnds{3};
+    layer.polylines.AppendParts(coordinates, partEnds);
+    const mwg::rendering::MapRenderScene scene =
+        MakeMapScene({std::move(layer)});
+    mwg::Viewport viewport(120, 100);
+    viewport.SetView({0.0, 0.0}, 0.02);
 
     mwg::activex::OpenGlVectorLayerRenderer renderer;
     const HRESULT result =
