@@ -404,6 +404,24 @@ TEST(VectorLayerRenderer, GdiDrawsPointsAndMultiPointMembers)
     EXPECT_EQ(MapPixel(surface.Get(), viewport, 8.0, 8.0), kFill);
 }
 
+TEST(VectorLayerRenderer, GdiKeepsDefaultPointOutlineVisible)
+{
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    ASSERT_NE(
+        FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)),
+        0);
+    const mwg::rendering::MapRenderScene scene =
+        MakeMapScene({MakePointLayer({{5.0, 5.0}})});
+    const mwg::Viewport viewport = FitViewport(bounds);
+
+    mwg::activex::GdiVectorLayerRenderer renderer;
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    EXPECT_GT(CountPixels(surface.Get(), bounds, kOutline), 0U);
+    EXPECT_GT(CountPixels(surface.Get(), bounds, kFill), 0U);
+}
+
 TEST(VectorLayerRenderer, GdiAppliesPointStyleAndVisibility)
 {
     BitmapSurface small(120, 100);
@@ -666,6 +684,46 @@ TEST(VectorLayerRenderer, OpenGlKeepsLaterPointOutlineAboveEarlierFill)
         EXPECT_EQ(GetPixel(surface.Get(), 17, 15), style.outlineColor)
             << "GPU buffers disabled: " << disableGpuBuffers;
     }
+}
+
+TEST(VectorLayerRenderer, OpenGlKeepsPointDevicePositionAfterPolylineLayer)
+{
+    using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    BitmapSurface surface(40, 30);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 40, 30};
+    ASSERT_NE(
+        FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)),
+        0);
+    mwg::rendering::VectorRenderScene lineLayer;
+    lineLayer.extent = {-10.0, -5.0, 10.0, 5.0};
+    lineLayer.sourceFeatureCount = 1;
+    const std::vector<mwg::rendering::Point> lineCoordinates{
+        {-10.0, -5.0},
+        {10.0, 5.0}};
+    const std::vector<std::size_t> lineEnds{2};
+    lineLayer.polylines.AppendParts(lineCoordinates, lineEnds);
+    mwg::rendering::VectorRenderScene pointLayer =
+        MakePointLayer({{0.0, 0.0}});
+    pointLayer.extent = {0.0, 0.0, 0.0, 0.0};
+    const mwg::rendering::MapRenderScene scene =
+        MakeMapScene({std::move(lineLayer), std::move(pointLayer)});
+    mwg::Viewport viewport(40, 30);
+    viewport.SetView({0.0, 0.0}, 1.0);
+
+    mwg::activex::OpenGlVectorLayerRenderer renderer;
+    const HRESULT warmUp = renderer.WarmUp(40, 30);
+    if (warmUp == S_FALSE)
+    {
+        GTEST_SKIP() << "No OpenGL context with framebuffer objects is available.";
+    }
+    ASSERT_EQ(warmUp, S_OK);
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    if (!Access::HasGpuBufferCache(renderer))
+    {
+        GTEST_SKIP() << "The OpenGL context does not expose vertex buffer objects.";
+    }
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 0.0, 0.0), kFill);
 }
 
 TEST(VectorLayerRenderer, BackendsDrawLargePointDatasets)

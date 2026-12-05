@@ -623,6 +623,68 @@ namespace mwg::activex
             return S_OK;
         }
 
+        void DrawPointDisk(
+            const double x,
+            const double y,
+            const double radius) noexcept
+        {
+            constexpr std::size_t segmentCount = 32U;
+            constexpr double kTwoPi = 6.28318530717958647692;
+            glBegin(GL_TRIANGLE_FAN);
+            glVertex2d(x, y);
+            for (std::size_t segment = 0;
+                 segment <= segmentCount;
+                 ++segment)
+            {
+                const double angle =
+                    kTwoPi * static_cast<double>(segment) /
+                    static_cast<double>(segmentCount);
+                glVertex2d(
+                    x + std::cos(angle) * radius,
+                    y + std::sin(angle) * radius);
+            }
+            glEnd();
+        }
+
+        void DrawPointGeometry(
+            const double x,
+            const double y,
+            const PointSymbolStyle& style) noexcept
+        {
+            const int outlineWidth = std::max(0, style.outlineWidth);
+            const int fillDiameter = outlineWidth <= style.diameter / 2
+                ? style.diameter - 2 * outlineWidth
+                : 0;
+            const double radius = static_cast<double>(style.diameter) / 2.0;
+            if (outlineWidth > 0)
+            {
+                glColor3ub(
+                    GetRValue(style.outlineColor),
+                    GetGValue(style.outlineColor),
+                    GetBValue(style.outlineColor));
+                DrawPointDisk(x, y, radius);
+            }
+            else
+            {
+                glColor3ub(
+                    GetRValue(style.fillColor),
+                    GetGValue(style.fillColor),
+                    GetBValue(style.fillColor));
+                DrawPointDisk(x, y, radius);
+            }
+            if (outlineWidth > 0 && fillDiameter > 0)
+            {
+                glColor3ub(
+                    GetRValue(style.fillColor),
+                    GetGValue(style.fillColor),
+                    GetBValue(style.fillColor));
+                DrawPointDisk(
+                    x,
+                    y,
+                    static_cast<double>(fillDiameter) / 2.0);
+            }
+        }
+
         [[nodiscard]] bool DrawPoints(
             const rendering::VectorRenderScene& scene,
             const ViewTransform& transform,
@@ -637,36 +699,9 @@ namespace mwg::activex
                 return false;
             }
 
-            const int outlineWidth = std::max(0, style.outlineWidth);
-            const int fillDiameter = outlineWidth <= style.diameter / 2
-                ? style.diameter - 2 * outlineWidth
-                : 0;
             const double radius = static_cast<double>(style.diameter) / 2.0;
             const double width = transform.halfWidth * 2.0;
             const double height = transform.halfHeight * 2.0;
-            constexpr std::size_t segmentCount = 32U;
-            constexpr double kTwoPi = 6.28318530717958647692;
-            const auto drawDisk = [segmentCount, kTwoPi](
-                const double x,
-                const double y,
-                const double diskRadius) noexcept
-            {
-                glBegin(GL_TRIANGLE_FAN);
-                glVertex2d(x, y);
-                for (std::size_t segment = 0;
-                     segment <= segmentCount;
-                     ++segment)
-                {
-                    const double angle =
-                        kTwoPi * static_cast<double>(segment) /
-                        static_cast<double>(segmentCount);
-                    glVertex2d(
-                        x + std::cos(angle) * diskRadius,
-                        y + std::sin(angle) * diskRadius);
-                }
-                glEnd();
-            };
-
             for (const rendering::Point& point : scene.points)
             {
                 const double x = transform.ToDeviceX(point);
@@ -681,34 +716,7 @@ namespace mwg::activex
                 {
                     continue;
                 }
-
-                if (outlineWidth > 0)
-                {
-                    glColor3ub(
-                        GetRValue(style.outlineColor),
-                        GetGValue(style.outlineColor),
-                        GetBValue(style.outlineColor));
-                    drawDisk(x, y, radius);
-                }
-                else
-                {
-                    glColor3ub(
-                        GetRValue(style.fillColor),
-                        GetGValue(style.fillColor),
-                        GetBValue(style.fillColor));
-                    drawDisk(x, y, radius);
-                }
-                if (outlineWidth > 0 && fillDiameter > 0)
-                {
-                    glColor3ub(
-                        GetRValue(style.fillColor),
-                        GetGValue(style.fillColor),
-                        GetBValue(style.fillColor));
-                    drawDisk(
-                        x,
-                        y,
-                        static_cast<double>(fillDiameter) / 2.0);
-                }
+                DrawPointGeometry(x, y, style);
             }
             return true;
         }
@@ -866,6 +874,7 @@ namespace mwg::activex
             rendering::Point origin;
             rendering::Point localizedMinimum;
             rendering::Point localizedMaximum;
+            std::size_t sceneOffset = 0;
             GLint first = 0;
             GLsizei count = 0;
         };
@@ -2009,6 +2018,7 @@ namespace mwg::activex
                 if (!scene->points.empty())
                 {
                     rendering::Point origin = scene->points.front();
+                    std::size_t sceneOffset = 0;
                     rendering::Point localizedMinimum{};
                     rendering::Point localizedMaximum{};
                     GLint first = static_cast<GLint>(vertexCount);
@@ -2023,6 +2033,7 @@ namespace mwg::activex
                             origin,
                             localizedMinimum,
                             localizedMaximum,
+                            sceneOffset,
                             first,
                             count});
                     };
@@ -2062,14 +2073,19 @@ namespace mwg::activex
                         return true;
                     };
 
-                    for (const rendering::Point& point : scene->points)
+                    for (std::size_t pointIndex = 0;
+                         pointIndex < scene->points.size();
+                         ++pointIndex)
                     {
+                        const rendering::Point& point =
+                            scene->points[pointIndex];
                         if (appendPoint(point))
                         {
                             continue;
                         }
                         finishPointRun();
                         origin = point;
+                        sceneOffset = pointIndex;
                         first = static_cast<GLint>(vertexCount);
                         count = 0;
                         if (!appendPoint(point))
@@ -2260,13 +2276,152 @@ namespace mwg::activex
                 glDrawArrays(GL_LINE_STRIP, polyline.first, polyline.count);
             }
 
+            if (pointStyle.visible && !layer.pointRuns.empty())
+            {
+                GLfloat supportedPointSizes[2]{};
+                glGetFloatv(GL_POINT_SIZE_RANGE, supportedPointSizes);
+                const GLfloat diameter =
+                    static_cast<GLfloat>(pointStyle.diameter);
+                const int outlineWidth =
+                    std::max(0, pointStyle.outlineWidth);
+                const int fillDiameter =
+                    outlineWidth <= pointStyle.diameter / 2
+                        ? pointStyle.diameter - 2 * outlineWidth
+                        : 0;
+                const GLfloat fillSize =
+                    static_cast<GLfloat>(fillDiameter);
+                if (pointStyle.diameter < 1 ||
+                    diameter < supportedPointSizes[0] ||
+                    diameter > supportedPointSizes[1] ||
+                    (fillDiameter > 0 &&
+                     (fillSize < supportedPointSizes[0] ||
+                      fillSize > supportedPointSizes[1])))
+                {
+                    glDisableClientState(GL_VERTEX_ARRAY);
+                    _bufferFunctions->bindBuffer(kArrayBuffer, 0);
+                    _bufferFunctions->bindBuffer(kElementArrayBuffer, 0);
+                    return E_ABORT;
+                }
+
+                glEnable(GL_POINT_SMOOTH);
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                const double radius =
+                    static_cast<double>(pointStyle.diameter) / 2.0;
+                for (const GpuBufferCache::PointRun& pointRun :
+                     layer.pointRuns)
+                {
+                    const double translateX =
+                        transform.halfWidth +
+                        (pointRun.origin.x - transform.centerX) *
+                            inverseResolution;
+                    const double translateY =
+                        transform.halfHeight -
+                        (pointRun.origin.y - transform.centerY) *
+                            inverseResolution;
+                    if (!hasPreciseTranslation(
+                            pointRun.localizedMinimum.x,
+                            pointRun.localizedMaximum.x,
+                            translateX) ||
+                        !hasPreciseTranslation(
+                            -pointRun.localizedMaximum.y,
+                            -pointRun.localizedMinimum.y,
+                            translateY))
+                    {
+                        glDisable(GL_BLEND);
+                        glDisable(GL_POINT_SMOOTH);
+                        glDisableClientState(GL_VERTEX_ARRAY);
+                        _bufferFunctions->bindBuffer(kArrayBuffer, 0);
+                        _bufferFunctions->bindBuffer(kElementArrayBuffer, 0);
+                        _lastFailureReason =
+                            L"OpenGL could not retain point precision; "
+                            L"this frame was rendered with GDI.";
+                        return E_ABORT;
+                    }
+
+                    for (GLsizei index = 0;
+                         index < pointRun.count;
+                         ++index)
+                    {
+                        const std::size_t sceneIndex =
+                            pointRun.sceneOffset +
+                            static_cast<std::size_t>(index);
+                        const rendering::Point& point =
+                            scene->points[sceneIndex];
+                        const double x = transform.ToDeviceX(point);
+                        const double y = transform.ToDeviceY(point);
+                        if (std::isnan(x) || std::isnan(y))
+                        {
+                            glDisable(GL_BLEND);
+                            glDisable(GL_POINT_SMOOTH);
+                            glDisableClientState(GL_VERTEX_ARRAY);
+                            _bufferFunctions->bindBuffer(kArrayBuffer, 0);
+                            _bufferFunctions->bindBuffer(kElementArrayBuffer, 0);
+                            return E_ABORT;
+                        }
+                        if (!std::isfinite(x) || !std::isfinite(y) ||
+                            x + radius < 0.0 ||
+                            x - radius > transform.halfWidth * 2.0 ||
+                            y + radius < 0.0 ||
+                            y - radius > transform.halfHeight * 2.0)
+                        {
+                            continue;
+                        }
+
+                        if (x < 0.0 ||
+                            x > transform.halfWidth * 2.0 ||
+                            y < 0.0 ||
+                            y > transform.halfHeight * 2.0)
+                        {
+                            glDisableClientState(GL_VERTEX_ARRAY);
+                            glMatrixMode(GL_MODELVIEW);
+                            glLoadIdentity();
+                            DrawPointGeometry(x, y, pointStyle);
+                            glEnableClientState(GL_VERTEX_ARRAY);
+                            glVertexPointer(2, GL_DOUBLE, 0, nullptr);
+                            continue;
+                        }
+
+                        glMatrixMode(GL_MODELVIEW);
+                        glLoadIdentity();
+                        glTranslated(translateX, translateY, 0.0);
+                        glScaled(inverseResolution, -inverseResolution, 1.0);
+                        if (outlineWidth > 0)
+                        {
+                            glColor3ub(
+                                GetRValue(pointStyle.outlineColor),
+                                GetGValue(pointStyle.outlineColor),
+                                GetBValue(pointStyle.outlineColor));
+                            glPointSize(diameter);
+                            glDrawArrays(
+                                GL_POINTS,
+                                pointRun.first + index,
+                                1);
+                        }
+                        if (outlineWidth == 0 || fillDiameter > 0)
+                        {
+                            glColor3ub(
+                                GetRValue(pointStyle.fillColor),
+                                GetGValue(pointStyle.fillColor),
+                                GetBValue(pointStyle.fillColor));
+                            glPointSize(
+                                outlineWidth == 0
+                                    ? diameter
+                                    : fillSize);
+                            glDrawArrays(
+                                GL_POINTS,
+                                pointRun.first + index,
+                                1);
+                        }
+                    }
+                }
+                glDisable(GL_BLEND);
+                glDisable(GL_POINT_SMOOTH);
+            }
+
             glDisableClientState(GL_VERTEX_ARRAY);
             _bufferFunctions->bindBuffer(kArrayBuffer, 0);
             _bufferFunctions->bindBuffer(kElementArrayBuffer, 0);
-            if (!DrawPoints(*scene, transform, pointStyle))
-            {
-                return E_ABORT;
-            }
         }
         catch (const std::bad_alloc&)
         {

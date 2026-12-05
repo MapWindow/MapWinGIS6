@@ -607,12 +607,19 @@ namespace mwg::activex
                     continue;
                 }
 
-                const LONG outerLeft = toDeviceCoordinate(x - radius);
-                const LONG outerTop = toDeviceCoordinate(y - radius);
+                const bool snapToPixelCenter = style.outlineWidth > 0;
+                const double symbolX =
+                    snapToPixelCenter ? std::floor(x) + 0.5 : x;
+                const double symbolY =
+                    snapToPixelCenter ? std::floor(y) + 0.5 : y;
+                const LONG outerLeft =
+                    toDeviceCoordinate(symbolX - radius);
+                const LONG outerTop =
+                    toDeviceCoordinate(symbolY - radius);
                 const LONG outerRight =
-                    toCeilingDeviceCoordinate(x + radius);
+                    toCeilingDeviceCoordinate(symbolX + radius);
                 const LONG outerBottom =
-                    toCeilingDeviceCoordinate(y + radius);
+                    toCeilingDeviceCoordinate(symbolY + radius);
                 const HGDIOBJ outerBrush = style.outlineWidth > 0
                     ? outlineBrush
                     : fillBrush;
@@ -642,10 +649,10 @@ namespace mwg::activex
                 if (SelectObject(deviceContext, fillBrush) == nullptr ||
                     Ellipse(
                         deviceContext,
-                        toDeviceCoordinate(x - fillRadius - 0.5),
-                        toDeviceCoordinate(y - fillRadius - 0.5),
-                        toCeilingDeviceCoordinate(x + fillRadius + 0.5),
-                        toCeilingDeviceCoordinate(y + fillRadius + 0.5)) ==
+                        toDeviceCoordinate(symbolX - fillRadius),
+                        toDeviceCoordinate(symbolY - fillRadius),
+                        toCeilingDeviceCoordinate(symbolX + fillRadius),
+                        toCeilingDeviceCoordinate(symbolY + fillRadius)) ==
                         FALSE)
                 {
                     return E_FAIL;
