@@ -52,7 +52,8 @@ namespace mwg::activex
             const rendering::MapRenderScene& scene,
             const Viewport& viewport,
             bool retainStagingBuffer = true,
-            VectorRenderMode renderMode = VectorRenderMode::Fill) noexcept;
+            VectorRenderMode renderMode = VectorRenderMode::Fill,
+            const PointSymbolStyle& pointStyle = {}) noexcept;
 
         /// Layers skipped by the last Draw call; empty when every layer was
         /// drawn, when OpenGL drew the frame, or when no backend attempted

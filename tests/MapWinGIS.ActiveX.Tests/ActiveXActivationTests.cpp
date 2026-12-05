@@ -1388,6 +1388,19 @@ namespace
             return _control->LoadVectorDataset(ATL::CComBSTR(path.c_str()));
         }
 
+        HRESULT LoadMultiPoint()
+        {
+            const auto path = _directory.Path() / "multipoint.geojson";
+            std::ofstream output(path);
+            output << R"({"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"MultiPoint","coordinates":[[1002,1002],[1005,1005],[1008,1008]]}}]})";
+            output.close();
+            if (!output)
+            {
+                return E_FAIL;
+            }
+            return _control->LoadVectorDataset(ATL::CComBSTR(path.c_str()));
+        }
+
         HRESULT Resize(const int width, const int height)
         {
             LRESULT result = 0;
@@ -2333,14 +2346,6 @@ TEST_F(ActiveXMapTest, ExposesStableLayerIdsAndMapNavigation)
     EXPECT_EQ(failedLayerId, 0);
     ASSERT_EQ(control->get_LayerCount(&layerCount), S_OK);
     EXPECT_EQ(layerCount, 2);
-    ASSERT_EQ(LoadPoint(), E_FAIL);
-    failedLayerId = -1;
-    EXPECT_EQ(control->LoadVectorDatasetEx(
-        ATL::CComBSTR((_directory.Path() / "point.geojson").c_str()), &failedLayerId), E_FAIL);
-    EXPECT_EQ(failedLayerId, 0);
-    ASSERT_EQ(control->get_LayerCount(&layerCount), S_OK);
-    EXPECT_EQ(layerCount, 2);
-
     EXPECT_EQ(control->GetLayerId(-1, &indexedLayerId), E_INVALIDARG);
     EXPECT_EQ(control->GetLayerId(2, &indexedLayerId), E_INVALIDARG);
     EXPECT_EQ(control->ZoomToLayer(0), E_INVALIDARG);
@@ -2445,7 +2450,10 @@ TEST_F(ActiveXMapTest, ReportsAutomationErrorInformation)
     ASSERT_EQ(error->GetDescription(&description), S_OK);
     EXPECT_STREQ(description.m_str, L"Layer ID was not found");
 
-    ASSERT_EQ(LoadPoint(), E_FAIL);
+    ASSERT_EQ(
+        _control->LoadVectorDataset(
+            ATL::CComBSTR((_directory.Path() / "missing.geojson").c_str())),
+        E_FAIL);
     error.Reset();
     ASSERT_EQ(GetErrorInfo(0, &error), S_OK);
     ASSERT_EQ(error->GetGUID(&source), S_OK);
@@ -3043,7 +3051,9 @@ TEST_F(ActiveXMapTest, ExtendedLoadRefitsAnExistingNavigationView)
 
 TEST_F(ActiveXMapTest, RejectedLoadsLeaveTheMapAndRenderingUnchanged)
 {
-    EXPECT_EQ(LoadPoint(), E_FAIL);
+    const ATL::CComBSTR missingPath(
+        (_directory.Path() / "missing.geojson").c_str());
+    EXPECT_EQ(_control->LoadVectorDataset(missingPath), E_FAIL);
     VARIANT_BOOL loaded = VARIANT_TRUE;
     ASSERT_EQ(_control->get_LayerLoaded(&loaded), S_OK);
     EXPECT_EQ(loaded, VARIANT_FALSE);
@@ -3054,7 +3064,7 @@ TEST_F(ActiveXMapTest, RejectedLoadsLeaveTheMapAndRenderingUnchanged)
     ASSERT_TRUE(before.IsValid());
     ASSERT_TRUE(after.IsValid());
     ASSERT_EQ(Draw(before.Get(), 120, 100), S_OK);
-    EXPECT_EQ(LoadPoint(), E_FAIL);
+    EXPECT_EQ(_control->LoadVectorDataset(missingPath), E_FAIL);
     LONGLONG count = -1;
     ASSERT_EQ(_control->get_FeatureCount(&count), S_OK);
     EXPECT_EQ(count, 1);
@@ -3093,6 +3103,34 @@ TEST_F(ActiveXMapTest, LoadsAndDrawsPolylineLayers)
         }
     }
     EXPECT_GT(linePixels, 0U);
+}
+
+TEST_F(ActiveXMapTest, LoadsAndDrawsPointLayers)
+{
+    ASSERT_EQ(Resize(120, 100), S_OK);
+    ASSERT_EQ(LoadPoint(), S_OK);
+    ASSERT_EQ(LoadMultiPoint(), S_OK);
+
+    VARIANT_BOOL loaded = VARIANT_FALSE;
+    ASSERT_EQ(_control->get_LayerLoaded(&loaded), S_OK);
+    EXPECT_EQ(loaded, VARIANT_TRUE);
+    LONGLONG count = -1;
+    ASSERT_EQ(_control->get_FeatureCount(&count), S_OK);
+    EXPECT_EQ(count, 2);
+
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    ASSERT_EQ(Draw(surface.Get(), 120, 100), S_OK);
+
+    std::size_t pointPixels = 0;
+    for (int y = 0; y < 100; ++y)
+    {
+        for (int x = 0; x < 120; ++x)
+        {
+            pointPixels += GetPixel(surface.Get(), x, y) == RGB(61, 122, 169);
+        }
+    }
+    EXPECT_GT(pointPixels, 0U);
 }
 
 TEST_F(ActiveXMapTest, LoadsLayersWhenTheDriverCannotReportAFeatureCount)
