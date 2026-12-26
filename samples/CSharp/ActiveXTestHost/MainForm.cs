@@ -1173,11 +1173,8 @@ internal sealed class MainForm : Form
                 RepaintHost();
                 double loadMilliseconds = _lastLoadMilliseconds ??
                     throw new InvalidOperationException("No load timing was recorded.");
-                double firstPostLoadFrameMilliseconds = _firstPaintMilliseconds ??
+                double firstFrameMilliseconds = _firstPaintMilliseconds ??
                     throw new InvalidOperationException("No first-frame timing was recorded.");
-                double firstFrameMilliseconds = Math.Max(
-                    firstPostLoadFrameMilliseconds,
-                    MeasureFrame(() => RepaintHost()));
                 double steadyFrameMilliseconds = MeasureFrame(
                     () => RepaintHost(),
                     count: 3);
