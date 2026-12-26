@@ -106,6 +106,7 @@ Use `Clear` to remove all layers. `Zoom +` and `Zoom -` change the zoom,
 buttons pan by the `Pan units` value in dataset coordinates.
 The status strip shows core initialization, total layer and feature counts,
 the rendering backend, and rendering status or operation errors.
+`Backend` cycles the rendering preference through Automatic, GDI, and OpenGL.
 `Recreate` restores the startup layer, and `Repaint` requests a redraw.
 
 ```powershell
