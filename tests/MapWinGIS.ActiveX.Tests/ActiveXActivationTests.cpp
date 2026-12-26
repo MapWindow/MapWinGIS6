@@ -2513,6 +2513,14 @@ TEST_F(ActiveXMapTest, ExposesProjectionAutomationAndReprojectsDisplay)
         S_OK);
     ASSERT_EQ(projection->get_MapEpsg(&epsg), S_OK);
     EXPECT_EQ(epsg, 4326);
+    ASSERT_EQ(Resize(120, 100), S_OK);
+    BitmapSurface projectedSurface(120, 100);
+    ASSERT_TRUE(projectedSurface.IsValid());
+    ASSERT_EQ(Draw(projectedSurface.Get(), 120, 100), S_OK);
+    EXPECT_TRUE(
+        mwg::activex::testing::MapWinGISControlTestAccess::TileLayerEnabled(
+            mwg::activex::testing::MapWinGISControlTestAccess::Control(
+                _control.Get())));
     ASSERT_EQ(projection->ReprojectLayer(layerId), S_OK);
     ASSERT_EQ(projection->LayerEpsg(layerId, &epsg), S_OK);
     EXPECT_EQ(epsg, 28992);

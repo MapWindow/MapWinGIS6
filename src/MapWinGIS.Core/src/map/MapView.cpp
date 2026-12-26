@@ -179,6 +179,11 @@ namespace mwg
         _impl->_tileLayerEnabled = true;
     }
 
+    bool MapView::IsTileLayerEnabled() const noexcept
+    {
+        return _impl->_tileLayerEnabled;
+    }
+
     bool MapView::IsTileLayerVisible() const noexcept
     {
         return _impl->_tileLayerVisible;

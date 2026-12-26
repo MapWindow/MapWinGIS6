@@ -5,8 +5,8 @@
  * @brief Declares backend-neutral raster tile render data.
  *
  * Tile scenes contain immutable decoded images and display-coordinate texture
- * meshes. Renderers may cache backend resources by tile key while retaining the
- * shared source image represented by each snapshot.
+ * meshes. Renderers may cache backend resources by tile key while consumers
+ * share the immutable image and mesh represented by each snapshot.
  */
 #pragma once
 
@@ -37,7 +37,7 @@ namespace mwg::rendering
     {
         TileKey key;
         std::shared_ptr<const TileImage> image;
-        TileRenderMesh mesh;
+        std::shared_ptr<const TileRenderMesh> mesh;
     };
 
     /// Snapshot of background raster tiles in drawing order.

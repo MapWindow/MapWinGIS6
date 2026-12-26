@@ -7,6 +7,7 @@
  */
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -505,6 +506,43 @@ TEST(TileManager, CancellationDiscardsInFlightCompletion)
     EXPECT_TRUE(manager.IsIdle());
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     EXPECT_EQ(waiter.Count(), 0u);
+}
+
+TEST(TileManager, CancellationPreservesOtherInFlightRequests)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->block = true;
+    client->bytes = PngBytes();
+    TileManagerOptions options = Options();
+    options.workerCount = 2;
+    TileManager manager(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"),
+        options,
+        client);
+    ResultWaiter waiter;
+    const std::array<TileRequest, 2> requests{
+        TileRequest{{0, 0, 0}, 0.0},
+        TileRequest{{1, 1, 0}, 0.0}};
+    manager.RequestTiles(
+        requests,
+        [&waiter](const TileRequestResult& result)
+        {
+            waiter.Receive(result);
+        });
+    while (client->calls < 2)
+    {
+        std::this_thread::yield();
+    }
+
+    const std::array<TileKey, 1> cancelled{
+        TileKey{"openstreetmap", {0, 0, 0}}};
+    manager.CancelTiles(cancelled);
+    client->release = true;
+
+    ASSERT_TRUE(waiter.Wait(1));
+    EXPECT_EQ(waiter.At(0).key.coordinate.column, 1);
+    EXPECT_TRUE(manager.IsIdle());
+    EXPECT_EQ(waiter.Count(), 1u);
 }
 
 TEST(TileManager, SuppressesRepeatedRequestsForRecentFailures)

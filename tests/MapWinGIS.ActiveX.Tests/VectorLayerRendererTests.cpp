@@ -228,13 +228,14 @@ namespace
             {
                 {"test", {0, 0, 0}},
                 image,
-                {
+                std::make_shared<const mwg::rendering::TileRenderMesh>(
+                    mwg::rendering::TileRenderMesh{
                     {
                         {-32.0, 32.0, 0.0F, 0.0F},
                         {32.0, 32.0, 1.0F, 0.0F},
                         {-32.0, -32.0, 0.0F, 1.0F},
                         {32.0, -32.0, 1.0F, 1.0F}},
-                    {0, 2, 1, 1, 2, 3}}});
+                    {0, 2, 1, 1, 2, 3}})});
         mwg::rendering::MapRenderScene scene;
         scene.backgroundTiles = std::move(tiles);
         return scene;
@@ -517,6 +518,26 @@ TEST(VectorLayerRenderer, OpenGlReusesUploadedTileTexture)
         mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
     EXPECT_EQ(Access::TileTextureCacheSize(renderer), 1U);
     EXPECT_EQ(Access::TileTextureUploadCount(renderer), 1U);
+}
+
+TEST(VectorLayerRenderer, OpenGlTextureCacheDoesNotRetainCpuTileImage)
+{
+    auto scene = MakeTileScene();
+    mwg::Viewport viewport(64, 64);
+    viewport.SetView({0.0, 0.0}, 1.0);
+    BitmapSurface surface(64, 64);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 64, 64};
+    std::weak_ptr<const mwg::TileImage> image =
+        scene.backgroundTiles->tiles.front().image;
+    mwg::activex::OpenGlVectorLayerRenderer renderer;
+    if (renderer.Draw(surface.Get(), bounds, scene, viewport) != S_OK)
+    {
+        GTEST_SKIP() << "OpenGL tile rendering is unavailable on this host.";
+    }
+
+    scene.backgroundTiles.reset();
+    EXPECT_TRUE(image.expired());
 }
 
 TEST(VectorLayerRenderer, OpenGlUploadsReplacementForNonLastTile)

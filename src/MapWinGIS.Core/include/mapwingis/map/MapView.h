@@ -75,6 +75,9 @@ namespace mwg
         /// projection and view. Subsequent calls are harmless.
         void EnableTileLayer() noexcept;
 
+        /// Reports whether the default background tile provider is enabled.
+        [[nodiscard]] bool IsTileLayerEnabled() const noexcept;
+
         /// Shows or hides the independent background tile layer.
         bool SetTileLayerVisible(bool visible) noexcept;
         [[nodiscard]] bool IsTileLayerVisible() const noexcept;

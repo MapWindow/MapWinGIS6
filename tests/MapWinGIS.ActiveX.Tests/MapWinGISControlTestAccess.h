@@ -73,6 +73,12 @@ namespace mwg::activex::testing
             return control._fillMeshPreparationDispatch != nullptr;
         }
 
+        [[nodiscard]] static bool TileLayerEnabled(
+            const CMapWinGISControl& control) noexcept
+        {
+            return control._view.IsTileLayerEnabled();
+        }
+
         [[nodiscard]] static HWND DispatchWindowHandle(
             const CMapWinGISControl& control) noexcept
         {

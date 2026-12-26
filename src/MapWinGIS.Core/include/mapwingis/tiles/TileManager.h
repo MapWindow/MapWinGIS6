@@ -79,6 +79,8 @@ namespace mwg
         void RequestTiles(std::span<const TileRequest> requests, Callback callback);
         void RequestVisibleTiles(
             int matrixLevel, const Extent& extent, Callback callback);
+        /// Cancels only matching queued or active requests.
+        void CancelTiles(std::span<const TileKey> keys);
         void CancelAll() noexcept;
         void ClearCache();
         [[nodiscard]] std::size_t PendingCount() const noexcept;

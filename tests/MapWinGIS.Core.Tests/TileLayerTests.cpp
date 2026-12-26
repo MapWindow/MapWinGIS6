@@ -173,9 +173,11 @@ TEST(TileLayerTest, RequestsAndPublishesDirectProjectionTiles)
 
     const auto ready = layer.Scene(viewport, mercator);
     ASSERT_EQ(ready->tiles.size(), 1U);
-    EXPECT_EQ(ready->tiles.front().mesh.vertices.size(), 4U);
-    EXPECT_EQ(ready->tiles.front().mesh.indices.size(), 6U);
+    EXPECT_EQ(ready->tiles.front().mesh->vertices.size(), 4U);
+    EXPECT_EQ(ready->tiles.front().mesh->indices.size(), 6U);
     EXPECT_EQ(ready->tiles.front().image->width, 2U);
+    const auto repeated = layer.Scene(viewport, mercator);
+    EXPECT_EQ(repeated->tiles.front().mesh, ready->tiles.front().mesh);
 }
 
 TEST(TileLayerTest, BuildsAdaptiveMeshForReprojectedTiles)
@@ -200,8 +202,8 @@ TEST(TileLayerTest, BuildsAdaptiveMeshForReprojectedTiles)
 
     const auto ready = layer.Scene(viewport, geographic);
     ASSERT_FALSE(ready->tiles.empty());
-    EXPECT_GT(ready->tiles.front().mesh.vertices.size(), 4U);
-    EXPECT_EQ(ready->tiles.front().mesh.indices.size() % 3U, 0U);
+    EXPECT_GT(ready->tiles.front().mesh->vertices.size(), 4U);
+    EXPECT_EQ(ready->tiles.front().mesh->indices.size() % 3U, 0U);
 }
 
 TEST(TileLayerTest, HiddenLayerDoesNotRequestOrPublishTiles)
@@ -254,7 +256,7 @@ TEST(TileLayerTest, RefinesWorldTileAtNonMidpointInteriorPositions)
 
     const auto ready = layer.Scene(viewport, geographic);
     ASSERT_FALSE(ready->tiles.empty());
-    const auto& vertices = ready->tiles.front().mesh.vertices;
+    const auto& vertices = ready->tiles.front().mesh->vertices;
     const auto quarter = std::find_if(
         vertices.begin(),
         vertices.end(),
@@ -283,18 +285,22 @@ TEST(TileLayerTest, DoesNotRetainNoStoreImageAfterViewportChange)
     Viewport viewport(64, 64);
     viewport.SetView({0.0, 0.0}, 1.0);
     (void)layer.Scene(viewport, Projection::FromEpsg(3857));
-    ASSERT_TRUE(WaitFor(updates));
+    ASSERT_TRUE(WaitForCalls(*client, 4));
     ASSERT_FALSE(layer.Scene(
         viewport, Projection::FromEpsg(3857))->tiles.empty());
-    ASSERT_TRUE(WaitForCalls(*client, 2));
+    const int initialCalls = client->calls.load();
+    (void)layer.Scene(viewport, Projection::FromEpsg(3857));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    EXPECT_EQ(client->calls.load(), initialCalls);
 
     viewport.SetView({1000000.0, 1000000.0}, 1.0);
     EXPECT_TRUE(layer.Scene(
         viewport, Projection::FromEpsg(3857))->Empty());
-    ASSERT_TRUE(WaitForCalls(*client, 3));
+    ASSERT_TRUE(WaitForCalls(*client, initialCalls + 1));
+    const int movedCalls = client->calls.load();
 
     viewport.SetView({0.0, 0.0}, 1.0);
     EXPECT_TRUE(layer.Scene(
         viewport, Projection::FromEpsg(3857))->Empty());
-    ASSERT_TRUE(WaitForCalls(*client, 4));
+    ASSERT_TRUE(WaitForCalls(*client, movedCalls + 1));
 }

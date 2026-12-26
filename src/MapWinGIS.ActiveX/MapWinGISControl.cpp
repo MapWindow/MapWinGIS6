@@ -3332,6 +3332,7 @@ bool CMapWinGISControl::EnsureTileUpdateDispatch() noexcept
         _view.SetTileUpdateCallback(
             &CMapWinGISControl::WakeTileUpdate,
             static_cast<void*>(window));
+        _view.EnableTileLayer();
         return true;
     }
     catch (const std::exception& exception)
@@ -3703,7 +3704,6 @@ HRESULT CMapWinGISControl::OnDraw(ATL_DRAWINFO& drawInfo)
             if (alternateSize)
             {
                 printScene = liveScene;
-                printScene.backgroundTiles.reset();
                 scene = &printScene;
             }
             // Printing and scaled draws use a snapshot, never the live viewport.

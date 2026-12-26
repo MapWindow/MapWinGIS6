@@ -17,6 +17,7 @@
 #include <system_error>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -253,12 +254,46 @@ namespace mwg
                 condition.notify_all();
             }
 
+            void CancelTiles(const std::span<const TileKey> keys)
+            {
+                if (keys.empty())
+                {
+                    return;
+                }
+                std::unordered_set<TileKey, TileKeyHash> cancelled(
+                    keys.begin(), keys.end());
+                const std::lock_guard dispatchLock(dispatchMutex);
+                {
+                    const std::lock_guard lock(mutex);
+                    for (const TileKey& key : cancelled)
+                    {
+                        pending.erase(key);
+                        const auto active = activeCancellations.find(key);
+                        if (active != activeCancellations.end())
+                        {
+                            active->second->Cancel();
+                        }
+                    }
+                    std::priority_queue<QueueItem> retained;
+                    while (!queue.empty())
+                    {
+                        QueueItem item = queue.top();
+                        queue.pop();
+                        if (cancelled.find(item.key) == cancelled.end())
+                        {
+                            retained.push(std::move(item));
+                        }
+                    }
+                    queue = std::move(retained);
+                }
+                condition.notify_all();
+            }
+
             void ClearCache()
             {
                 CancelAll();
                 const std::lock_guard cacheLock(cacheMutex);
                 memoryCache.Clear();
-                memoryMetadata.clear();
                 if (diskCache)
                     diskCache->Clear();
             }
@@ -364,21 +399,11 @@ namespace mwg
                 }
             }
 
-            [[nodiscard]] std::shared_ptr<const TileImage> GetMemory(
+            [[nodiscard]] std::optional<TileMemoryCacheEntry> GetMemory(
                 const TileKey& key, const std::int64_t now)
             {
                 const std::lock_guard cacheLock(cacheMutex);
-                return memoryCache.GetFresh(key, now);
-            }
-
-            [[nodiscard]] std::int64_t GetMemoryExpiration(
-                const TileKey& key) noexcept
-            {
-                const std::lock_guard cacheLock(cacheMutex);
-                const auto metadata = memoryMetadata.find(key);
-                return metadata == memoryMetadata.end()
-                    ? 0
-                    : metadata->second;
+                return memoryCache.GetFreshEntry(key, now);
             }
 
             void Commit(
@@ -413,11 +438,6 @@ namespace mwg
                 {
                     memoryCache.Put(
                         key, image, download.metadata.expiresAt);
-                    memoryMetadata[key] = download.metadata.expiresAt;
-                }
-                else
-                {
-                    memoryMetadata.erase(key);
                 }
             }
 
@@ -479,14 +499,14 @@ namespace mwg
                         return result;
 
                     const std::int64_t now = UnixNow();
-                    if (auto image = GetMemory(key, now))
+                    if (auto entry = GetMemory(key, now))
                     {
                         if (cancellation.IsCancellationRequested())
                             return result;
                         result.state = TileRequestState::MemoryCacheHit;
                         result.cacheable = true;
-                        result.expiresAt = GetMemoryExpiration(key);
-                        result.image = std::move(image);
+                        result.expiresAt = entry->expiresAt;
+                        result.image = std::move(entry->image);
                         ClearFailure(key);
                         return result;
                     }
@@ -603,8 +623,6 @@ namespace mwg
             TileSource source;
             TileMemoryCache memoryCache;
             std::unique_ptr<TileDiskCache> diskCache;
-            std::unordered_map<TileKey, std::int64_t, TileKeyHash>
-                memoryMetadata;
 
             mutable std::mutex mutex;
             mutable std::recursive_mutex dispatchMutex;
@@ -660,6 +678,11 @@ namespace mwg
         void CancelAll() noexcept
         {
             state->CancelAll();
+        }
+
+        void CancelTiles(const std::span<const TileKey> keys)
+        {
+            state->CancelTiles(keys);
         }
 
         void ClearCache()
@@ -732,6 +755,12 @@ namespace mwg
     void TileManager::CancelAll() noexcept
     {
         _impl->CancelAll();
+    }
+
+    void TileManager::CancelTiles(
+        const std::span<const TileKey> keys)
+    {
+        _impl->CancelTiles(keys);
     }
 
     void TileManager::ClearCache()

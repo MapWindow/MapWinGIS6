@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "mapwingis/core/Error.h"
+#include "mapwingis/gdal/GdalEnvironment.h"
 
 namespace mwg
 {
@@ -177,10 +178,8 @@ namespace mwg
                             refine |= exceeds(
                                 center,
                                 std::pair{
-                                    (topLeft->first + topRight->first +
-                                     bottomLeft->first + bottomRight->first) * 0.25,
-                                    (topLeft->second + topRight->second +
-                                     bottomLeft->second + bottomRight->second) * 0.25});
+                                    (topRight->first + bottomLeft->first) * 0.5,
+                                    (topRight->second + bottomLeft->second) * 0.5});
                             if (!refine)
                             {
                                 const std::pair<double, double>
@@ -199,25 +198,31 @@ namespace mwg
                                     {
                                         return std::nullopt;
                                     }
-                                    const double topWeight = 1.0 - v;
-                                    const double bottomWeight = v;
+                                    std::pair<double, double> expected;
+                                    if (u + v <= 1.0)
+                                    {
+                                        expected = {
+                                            (1.0 - u - v) * topLeft->first +
+                                                u * topRight->first +
+                                                v * bottomLeft->first,
+                                            (1.0 - u - v) * topLeft->second +
+                                                u * topRight->second +
+                                                v * bottomLeft->second};
+                                    }
+                                    else
+                                    {
+                                        expected = {
+                                            (1.0 - v) * topRight->first +
+                                                (1.0 - u) * bottomLeft->first +
+                                                (u + v - 1.0) *
+                                                    bottomRight->first,
+                                            (1.0 - v) * topRight->second +
+                                                (1.0 - u) * bottomLeft->second +
+                                                (u + v - 1.0) *
+                                                    bottomRight->second};
+                                    }
                                     refine |= exceeds(
-                                        actual,
-                                        std::pair{
-                                            ((1.0 - u) * topLeft->first +
-                                             u * topRight->first) *
-                                                    topWeight +
-                                                ((1.0 - u) *
-                                                     bottomLeft->first +
-                                                 u * bottomRight->first) *
-                                                    bottomWeight,
-                                            ((1.0 - u) * topLeft->second +
-                                             u * topRight->second) *
-                                                    topWeight +
-                                                ((1.0 - u) *
-                                                     bottomLeft->second +
-                                                 u * bottomRight->second) *
-                                                    bottomWeight});
+                                        actual, expected);
                                     if (refine)
                                     {
                                         break;
@@ -296,7 +301,9 @@ namespace mwg
         {
             std::mutex mutex;
             std::map<TileKey, CachedImage, TileKeyLess> images;
-            std::map<TileKey, rendering::TileRenderMesh, TileKeyLess> meshes;
+            std::map<TileKey,
+                     std::shared_ptr<const rendering::TileRenderMesh>,
+                     TileKeyLess> meshes;
             std::set<TileKey, TileKeyLess> requested;
             std::map<TileKey, std::int64_t, TileKeyLess> retryAfter;
             std::set<TileKey, TileKeyLess> visibleKeys;
@@ -406,10 +413,25 @@ namespace mwg
             {
                 providerExtent = displayExtent;
             }
-            else if (!displayProjection.TransformTo(providerProjection)
-                         .TransformBounds(displayExtent, providerExtent))
+            else
             {
-                return scene;
+                try
+                {
+                    if (!displayProjection.TransformTo(providerProjection)
+                             .TransformBounds(displayExtent, providerExtent))
+                    {
+                        return scene;
+                    }
+                }
+                catch (const CoreError& error)
+                {
+                    GdalEnvironment::ReportDiagnostic(
+                        LogLevel::Warning,
+                        std::string(
+                            "Cannot transform the display extent for background tiles: ") +
+                            error.what());
+                    return scene;
+                }
             }
 
             const std::optional<double> resolution = viewport.Resolution();
@@ -472,12 +494,20 @@ namespace mwg
                 std::chrono::duration_cast<std::chrono::seconds>(
                     std::chrono::system_clock::now().time_since_epoch()).count();
             bool visibleSetChanged = false;
+            std::vector<TileKey> obsoleteKeys;
             {
                 std::lock_guard lock(state->mutex);
                 state->updateWakePending = false;
                 visibleSetChanged = state->visibleKeys != visibleKeys;
                 if (visibleSetChanged)
                 {
+                    for (const TileKey& key : state->visibleKeys)
+                    {
+                        if (visibleKeys.find(key) == visibleKeys.end())
+                        {
+                            obsoleteKeys.push_back(key);
+                        }
+                    }
                     state->visibleKeys = visibleKeys;
                     for (auto image = state->images.begin();
                          image != state->images.end();)
@@ -541,17 +571,32 @@ namespace mwg
                     state->meshMapUnitsPerPixel = *resolution;
                 }
             }
-            if (visibleSetChanged)
+            if (!obsoleteKeys.empty())
             {
-                manager.CancelAll();
+                manager.CancelTiles(obsoleteKeys);
                 const std::lock_guard lock(state->mutex);
-                state->requested.clear();
+                for (const TileKey& key : obsoleteKeys)
+                {
+                    state->requested.erase(key);
+                }
             }
-
             std::optional<ProjectionTransform> transform;
             if (!sameProjection)
             {
-                transform = providerProjection.TransformTo(displayProjection);
+                try
+                {
+                    transform =
+                        providerProjection.TransformTo(displayProjection);
+                }
+                catch (const CoreError& error)
+                {
+                    GdalEnvironment::ReportDiagnostic(
+                        LogLevel::Warning,
+                        std::string(
+                            "Cannot transform background tiles to the display projection: ") +
+                            error.what());
+                    return scene;
+                }
             }
             std::vector<TileRequest> requests;
             requests.reserve(coordinates.size());
@@ -575,7 +620,7 @@ namespace mwg
                     {
                         image = cached->second.image;
                         available = true;
-                        refresh = !cached->second.cacheable ||
+                        refresh = cached->second.cacheable &&
                                   cached->second.expiresAt <= now;
                     }
                     if (available)
@@ -611,7 +656,7 @@ namespace mwg
                     continue;
                 }
 
-                std::optional<rendering::TileRenderMesh> mesh;
+                std::shared_ptr<const rendering::TileRenderMesh> mesh;
                 {
                     const std::lock_guard lock(state->mutex);
                     const auto cachedMesh = state->meshes.find(key);
@@ -620,25 +665,29 @@ namespace mwg
                         mesh = cachedMesh->second;
                     }
                 }
-                if (!mesh.has_value())
+                if (mesh == nullptr)
                 {
-                    mesh = BuildMesh(
+                    auto built = BuildMesh(
                         *extent,
                         transform,
                         options.reprojectionErrorPixels,
                         options.maximumReprojectionDepth,
                         *resolution);
-                    if (mesh.has_value())
+                    if (built.has_value())
                     {
+                        mesh = std::make_shared<const rendering::TileRenderMesh>(
+                            std::move(*built));
                         const std::lock_guard lock(state->mutex);
-                        state->meshes.insert_or_assign(key, *mesh);
+                        const auto inserted =
+                            state->meshes.emplace(key, mesh).first;
+                        mesh = inserted->second;
                     }
                 }
-                if (mesh.has_value())
+                if (mesh != nullptr)
                 {
                     scene->tiles.push_back(
                         rendering::TileRenderItem{
-                            key, std::move(image), std::move(*mesh)});
+                            key, std::move(image), std::move(mesh)});
                 }
             }
 
@@ -663,18 +712,20 @@ namespace mwg
                             {
                                 const std::lock_guard lock(owner->mutex);
                                 owner->requested.erase(result.key);
+                                const bool isVisible =
+                                    owner->visibleKeys.find(result.key) !=
+                                    owner->visibleKeys.end();
                                 if (result.image &&
                                     IsUsableImage(*result.image) &&
                                     (result.cacheable ||
-                                     owner->visibleKeys.find(result.key) !=
-                                         owner->visibleKeys.end()))
+                                     isVisible))
                                 {
                                     auto existing = owner->images.find(result.key);
-                                    changed =
-                                        existing == owner->images.end() ||
-                                        !ImagesEqual(
-                                            *existing->second.image,
-                                            *result.image);
+                                    changed = isVisible &&
+                                        (existing == owner->images.end() ||
+                                         !ImagesEqual(
+                                             *existing->second.image,
+                                             *result.image));
                                     if (existing == owner->images.end())
                                     {
                                         owner->cachedBytes += result.image->ByteSize();

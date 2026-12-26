@@ -247,8 +247,9 @@ namespace mwg::activex
                    tile.image->rgba.size() ==
                        static_cast<std::size_t>(tile.image->width) *
                            static_cast<std::size_t>(tile.image->height) * 4U &&
-                   !tile.mesh.vertices.empty() &&
-                   tile.mesh.indices.size() % 3U == 0U;
+                   tile.mesh != nullptr &&
+                   !tile.mesh->vertices.empty() &&
+                   tile.mesh->indices.size() % 3U == 0U;
         }
 
         [[nodiscard]] bool PointInTriangle(
@@ -304,9 +305,9 @@ namespace mwg::activex
                         continue;
                     }
                     std::vector<DeviceTileVertex> vertices;
-                    vertices.reserve(tile.mesh.vertices.size());
+                    vertices.reserve(tile.mesh->vertices.size());
                     for (const rendering::TileRenderVertex& vertex :
-                         tile.mesh.vertices)
+                         tile.mesh->vertices)
                     {
                         const rendering::Point point{vertex.x, vertex.y};
                         vertices.push_back(
@@ -372,12 +373,12 @@ namespace mwg::activex
                     }
                     bitmap->Clear(tileWidth, tileHeight);
                     for (std::size_t index = 0;
-                         index < tile.mesh.indices.size();
+                         index < tile.mesh->indices.size();
                          index += 3U)
                     {
-                        const std::uint32_t indexA = tile.mesh.indices[index];
-                        const std::uint32_t indexB = tile.mesh.indices[index + 1U];
-                        const std::uint32_t indexC = tile.mesh.indices[index + 2U];
+                        const std::uint32_t indexA = tile.mesh->indices[index];
+                        const std::uint32_t indexB = tile.mesh->indices[index + 1U];
+                        const std::uint32_t indexC = tile.mesh->indices[index + 2U];
                         if (indexA >= vertices.size() ||
                             indexB >= vertices.size() ||
                             indexC >= vertices.size())

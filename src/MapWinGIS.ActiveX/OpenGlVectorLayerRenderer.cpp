@@ -73,7 +73,7 @@ namespace mwg::activex
         struct Entry final
         {
             TileKey key;
-            std::shared_ptr<const TileImage> image;
+            std::weak_ptr<const TileImage> image;
             GLuint texture = 0;
             std::uint64_t lastUse = 0;
         };
@@ -3196,8 +3196,9 @@ namespace mwg::activex
                     tile.image->rgba.size() !=
                         static_cast<std::size_t>(tile.image->width) *
                             static_cast<std::size_t>(tile.image->height) * 4U ||
-                    tile.mesh.vertices.empty() ||
-                    tile.mesh.indices.size() % 3U != 0U)
+                    tile.mesh == nullptr ||
+                    tile.mesh->vertices.empty() ||
+                    tile.mesh->indices.size() % 3U != 0U)
                 {
                     continue;
                 }
@@ -3210,7 +3211,7 @@ namespace mwg::activex
                         return entry.key == tile.key;
                     });
                 if (cached != _tileTextureCache->entries.end() &&
-                    cached->image != tile.image)
+                    cached->image.lock() != tile.image)
                 {
                     glDeleteTextures(1, &cached->texture);
                     _tileTextureCache->entries.erase(cached);
@@ -3283,15 +3284,15 @@ namespace mwg::activex
 
                 glBegin(GL_TRIANGLES);
                 bool valid = true;
-                for (const std::uint32_t index : tile.mesh.indices)
+                for (const std::uint32_t index : tile.mesh->indices)
                 {
-                    if (index >= tile.mesh.vertices.size())
+                    if (index >= tile.mesh->vertices.size())
                     {
                         valid = false;
                         break;
                     }
                     const rendering::TileRenderVertex& vertex =
-                        tile.mesh.vertices[index];
+                        tile.mesh->vertices[index];
                     const rendering::Point point{vertex.x, vertex.y};
                     const double x = transform.ToDeviceX(point);
                     const double y = transform.ToDeviceY(point);

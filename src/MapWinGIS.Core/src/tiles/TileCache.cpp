@@ -105,22 +105,30 @@ namespace mwg
     std::shared_ptr<const TileImage> TileMemoryCache::GetFresh(
         const TileKey& key, const std::int64_t now)
     {
+        const auto entry = GetFreshEntry(key, now);
+        return entry ? entry->image : nullptr;
+    }
+
+    std::optional<TileMemoryCacheEntry> TileMemoryCache::GetFreshEntry(
+        const TileKey& key, const std::int64_t now)
+    {
         const std::lock_guard lock(_impl->mutex);
         const auto position = _impl->index.find(key);
         if (position == _impl->index.end())
-            return {};
+            return std::nullopt;
         if (position->second->expiresAt <= now)
         {
             _impl->sizeBytes -= position->second->bytes;
             _impl->entries.erase(position->second);
             _impl->index.erase(position);
-            return {};
+            return std::nullopt;
         }
 
         _impl->entries.splice(
             _impl->entries.begin(), _impl->entries, position->second);
         position->second = _impl->entries.begin();
-        return position->second->image;
+        return TileMemoryCacheEntry{
+            position->second->image, position->second->expiresAt};
     }
 
     void TileMemoryCache::Put(

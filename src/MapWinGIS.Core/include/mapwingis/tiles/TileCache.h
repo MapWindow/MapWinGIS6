@@ -58,6 +58,12 @@ namespace mwg
         TileCacheMetadata metadata;
     };
 
+    struct TileMemoryCacheEntry
+    {
+        std::shared_ptr<const TileImage> image;
+        std::int64_t expiresAt = 0;
+    };
+
     /// Thread-safe byte-bounded LRU cache of decoded RGBA images.
     class MWG_CORE_API TileMemoryCache
     {
@@ -70,6 +76,8 @@ namespace mwg
 
         [[nodiscard]] std::shared_ptr<const TileImage> Get(const TileKey& key);
         [[nodiscard]] std::shared_ptr<const TileImage> GetFresh(
+            const TileKey& key, std::int64_t now);
+        [[nodiscard]] std::optional<TileMemoryCacheEntry> GetFreshEntry(
             const TileKey& key, std::int64_t now);
         void Put(const TileKey& key, std::shared_ptr<const TileImage> image);
         void Put(
