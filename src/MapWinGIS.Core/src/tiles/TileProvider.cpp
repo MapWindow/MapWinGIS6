@@ -252,10 +252,14 @@ namespace mwg
         const double clampedLongitude = std::clamp(longitude, -180.0, 180.0);
         const double clampedLatitude = std::clamp(
             latitude, -kMaximumWebMercatorLatitude, kMaximumWebMercatorLatitude);
-        const double x = clampedLongitude * kWebMercatorRadius / 180.0;
+        const double x = std::clamp(
+            clampedLongitude * kWebMercatorRadius / 180.0,
+            -kWebMercatorRadius, kWebMercatorRadius);
         const double latitudeRadians = clampedLatitude * kPi / 180.0;
-        const double y =
+        const double projectedY =
             kWebMercatorRadius / kPi * std::log(std::tan(kPi / 4.0 + latitudeRadians / 2.0));
+        const double y = std::clamp(
+            projectedY, -kWebMercatorRadius, kWebMercatorRadius);
         return TileMapPoint{x, y};
     }
 
@@ -301,13 +305,47 @@ namespace mwg
         const double yMin = std::max(extent.yMin, matrix->extent.yMin);
         const double xMax = std::min(extent.xMax, matrix->extent.xMax);
         const double yMax = std::min(extent.yMax, matrix->extent.yMax);
-        if (xMin > xMax || yMin > yMax)
+        if (xMin >= xMax || yMin >= yMax)
             return {};
 
-        const auto topLeft = CoordinateAt(level, xMin, yMax);
-        const auto bottomRight = CoordinateAt(level, xMax, yMin);
+        const auto topLeft = CoordinateAt(
+            level,
+            std::nextafter(xMin, xMax),
+            std::nextafter(yMax, yMin));
+        auto bottomRight = CoordinateAt(
+            level,
+            std::nextafter(xMax, xMin),
+            std::nextafter(yMin, yMax));
         if (!topLeft || !bottomRight)
             return {};
+        while (bottomRight->column > 0)
+        {
+            TileCoordinate previous = *bottomRight;
+            --previous.column;
+            const auto previousExtent = TileExtent(previous);
+            const double tolerance =
+                16.0 * std::numeric_limits<double>::epsilon() *
+                std::max({1.0, std::abs(xMax),
+                          std::abs(previousExtent ? previousExtent->xMax : xMax)});
+            if (!previousExtent ||
+                std::abs(previousExtent->xMax - xMax) > tolerance)
+                break;
+            --bottomRight->column;
+        }
+        while (bottomRight->row > 0)
+        {
+            TileCoordinate previous = *bottomRight;
+            --previous.row;
+            const auto previousExtent = TileExtent(previous);
+            const double tolerance =
+                16.0 * std::numeric_limits<double>::epsilon() *
+                std::max({1.0, std::abs(yMin),
+                          std::abs(previousExtent ? previousExtent->yMin : yMin)});
+            if (!previousExtent ||
+                std::abs(previousExtent->yMin - yMin) > tolerance)
+                break;
+            --bottomRight->row;
+        }
 
         const auto columnCount = bottomRight->column - topLeft->column + 1;
         const auto rowCount = bottomRight->row - topLeft->row + 1;

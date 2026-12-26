@@ -23,7 +23,7 @@ TEST(TileProvider, OpenStreetMapUsesTheStandardXyzMatrix)
     EXPECT_EQ(provider.Id(), "openstreetmap");
     EXPECT_EQ(provider.ProjectionEpsg(), 3857);
     EXPECT_EQ(provider.AddressingScheme(), TileAddressingScheme::Xyz);
-    EXPECT_EQ(provider.Matrices().size(), 20);
+    EXPECT_EQ(provider.Matrices().size(), 20u);
     EXPECT_EQ(provider.AttributionUrl(), "https://www.openstreetmap.org/copyright");
 
     const auto levelZero = provider.Matrix(0);
@@ -96,6 +96,8 @@ TEST(TileProvider, ConvertsLongitudeLatitudeWithWebMercatorLatitudeClamping)
         provider.CoordinateFromLonLat(1, -90.0, 0.0);
     ASSERT_TRUE(coordinate.has_value());
     EXPECT_EQ(*coordinate, (TileCoordinate{1, 0, 1}));
+    EXPECT_TRUE(
+        provider.CoordinateFromLonLat(19, 180.0, 90.0).has_value());
 }
 
 TEST(TileProvider, FindsVisibleCoordinatesAcrossTileBoundaries)
@@ -105,11 +107,26 @@ TEST(TileProvider, FindsVisibleCoordinatesAcrossTileBoundaries)
 
     const auto tiles = provider.VisibleCoordinates(
         2, {-10000000.0, -10000000.0, 10000000.0, 10000000.0});
-    ASSERT_EQ(tiles.size(), 4);
+    ASSERT_EQ(tiles.size(), 4u);
     EXPECT_EQ(tiles[0], (TileCoordinate{2, 1, 1}));
     EXPECT_EQ(tiles[1], (TileCoordinate{2, 2, 1}));
     EXPECT_EQ(tiles[2], (TileCoordinate{2, 1, 2}));
     EXPECT_EQ(tiles[3], (TileCoordinate{2, 2, 2}));
+}
+
+TEST(TileProvider, DoesNotIncludeTilesBeyondExactVisibleExtentEdges)
+{
+    const TileProvider provider =
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0");
+    const auto extent = provider.TileExtent({4, 7, 6});
+    ASSERT_TRUE(extent.has_value());
+
+    const auto tiles = provider.VisibleCoordinates(4, *extent);
+
+    ASSERT_EQ(tiles.size(), 1u)
+        << "range=" << tiles.front().column << "," << tiles.front().row
+        << " to " << tiles.back().column << "," << tiles.back().row;
+    EXPECT_EQ(tiles[0], (TileCoordinate{4, 7, 6}));
 }
 
 TEST(TileProvider, SelectsTheNearestNonOversampledMatrix)

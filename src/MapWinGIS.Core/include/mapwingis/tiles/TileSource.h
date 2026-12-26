@@ -46,6 +46,8 @@ namespace mwg
         int statusCode = 0;
         std::string cacheControl;
         std::string expires;
+        std::string date;
+        std::string age;
         std::string etag;
         std::string lastModified;
         std::vector<std::uint8_t> bytes;

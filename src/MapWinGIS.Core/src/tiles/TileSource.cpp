@@ -10,8 +10,10 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <future>
 #include <limits>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #include <windows.h>
@@ -35,6 +37,9 @@ namespace mwg
     {
         constexpr std::int64_t kSecondsPerDay = 24 * 60 * 60;
         constexpr std::int64_t kMinimumCacheSeconds = 7 * kSecondsPerDay;
+        constexpr std::size_t kMaximumEncodedBytes = 16 * 1024 * 1024;
+        constexpr std::size_t kMaximumDecodedPixels = 16 * 1024 * 1024;
+        constexpr int kMaximumDecodedDimension = 8192;
         std::atomic_uint64_t g_imageSequence{0};
 
         class VirtualFileGuard
@@ -112,8 +117,10 @@ namespace mwg
         }
 
         [[nodiscard]] std::string HeaderValue(
-            const std::string_view raw, const std::string_view name)
+            const std::string_view raw, const std::string_view name,
+            const bool combine = false)
         {
+            std::string result;
             std::size_t lineStart = 0;
             while (lineStart < raw.size())
             {
@@ -139,13 +146,20 @@ namespace mwg
                 {
                     const std::size_t valueStart =
                         line.find_first_not_of(" \t", colon + 1);
-                    return valueStart == std::string_view::npos
-                               ? std::string{}
-                               : std::string(line.substr(valueStart));
+                    if (combine && !result.empty())
+                        result += ",";
+                    if (valueStart != std::string_view::npos)
+                    {
+                        if (!result.empty() && result.back() != ',')
+                            result += ",";
+                        result.append(line.substr(valueStart));
+                    }
+                    if (!combine)
+                        return result;
                 }
                 lineStart = lineEnd + 2;
             }
-            return {};
+            return result;
         }
 
         [[nodiscard]] std::string QueryHeaders(HINTERNET request)
@@ -187,6 +201,41 @@ namespace mwg
         {
             return std::chrono::duration_cast<std::chrono::seconds>(
                        std::chrono::system_clock::now().time_since_epoch()).count();
+        }
+
+        [[nodiscard]] std::optional<std::int64_t> ParseHttpTime(
+            const std::string_view text)
+        {
+            if (text.empty())
+                return std::nullopt;
+            SYSTEMTIME systemTime{};
+            const std::wstring wide = ToWide(text);
+            if (!InternetTimeToSystemTimeW(wide.c_str(), &systemTime, 0))
+                return std::nullopt;
+
+            FILETIME utc{};
+            if (!SystemTimeToFileTime(&systemTime, &utc))
+                return std::nullopt;
+            ULARGE_INTEGER value{};
+            value.LowPart = utc.dwLowDateTime;
+            value.HighPart = utc.dwHighDateTime;
+            constexpr std::uint64_t kWindowsEpochOffset = 11644473600ULL;
+            const std::uint64_t seconds = value.QuadPart / 10'000'000ULL;
+            if (seconds < kWindowsEpochOffset)
+                return std::nullopt;
+            return static_cast<std::int64_t>(seconds - kWindowsEpochOffset);
+        }
+
+        [[nodiscard]] std::int64_t ParseAge(const std::string_view age)
+        {
+            std::int64_t seconds = 0;
+            const auto parsed = std::from_chars(
+                age.data(), age.data() + age.size(), seconds);
+            return parsed.ec == std::errc{} &&
+                           parsed.ptr == age.data() + age.size() &&
+                           seconds >= 0
+                       ? seconds
+                       : 0;
         }
 
         [[nodiscard]] std::optional<std::int64_t> ParseMaxAge(
@@ -309,34 +358,121 @@ namespace mwg
             const auto maxAge = ParseMaxAge(response.cacheControl);
             if (maxAge)
             {
+                std::int64_t currentAge = ParseAge(response.age);
+                if (const auto date = ParseHttpTime(response.date))
+                    currentAge = std::max(currentAge, std::max<std::int64_t>(0, now - *date));
+                const auto remaining =
+                    currentAge >= *maxAge ? 0 : *maxAge - currentAge;
                 return now + std::min(
-                    *maxAge, std::numeric_limits<std::int64_t>::max() - now);
+                    remaining, std::numeric_limits<std::int64_t>::max() - now);
             }
 
-            if (!response.expires.empty())
-            {
-                SYSTEMTIME systemTime{};
-                const std::wstring wideExpires = ToWide(response.expires);
-                if (InternetTimeToSystemTimeW(
-                        wideExpires.c_str(), &systemTime, 0))
-                {
-                    FILETIME utcTime{};
-                    if (SystemTimeToFileTime(&systemTime, &utcTime))
-                    {
-                        ULARGE_INTEGER value{};
-                        value.LowPart = utcTime.dwLowDateTime;
-                        value.HighPart = utcTime.dwHighDateTime;
-                        constexpr std::uint64_t kWindowsEpochOffset = 11644473600ULL;
-                        const std::uint64_t seconds =
-                            value.QuadPart / 10'000'000ULL;
-                        if (seconds >= kWindowsEpochOffset)
-                            return static_cast<std::int64_t>(
-                                seconds - kWindowsEpochOffset);
-                    }
-                }
-            }
+            if (const auto expires = ParseHttpTime(response.expires))
+                return *expires;
 
             return now + kMinimumCacheSeconds;
+        }
+
+        [[nodiscard]] TileHttpResponse DownloadOverWinHttp(
+            const TileHttpRequest& request)
+        {
+            const std::wstring userAgent = ToWide(request.userAgent);
+            const WinHttpHandle session(
+                WinHttpOpen(
+                    userAgent.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+            if (!session)
+                throw CoreError(WinHttpFailure("Cannot create WinHTTP session"));
+            if (!WinHttpSetTimeouts(session.get(), 5000, 5000, 10000, 10000))
+                throw CoreError(WinHttpFailure("Cannot configure tile HTTP timeouts"));
+
+            const std::wstring url = ToWide(request.url);
+            URL_COMPONENTS components{};
+            components.dwStructSize = sizeof(components);
+            components.dwHostNameLength = static_cast<DWORD>(-1);
+            components.dwUrlPathLength = static_cast<DWORD>(-1);
+            components.dwExtraInfoLength = static_cast<DWORD>(-1);
+            if (!WinHttpCrackUrl(url.c_str(), 0, 0, &components))
+                throw CoreError(WinHttpFailure("Cannot parse tile URL"));
+
+            const std::wstring host(
+                components.lpszHostName, components.dwHostNameLength);
+            std::wstring path(
+                components.lpszUrlPath, components.dwUrlPathLength);
+            if (components.lpszExtraInfo != nullptr &&
+                components.dwExtraInfoLength > 0)
+            {
+                path.append(
+                    components.lpszExtraInfo, components.dwExtraInfoLength);
+            }
+            const WinHttpHandle connection(WinHttpConnect(
+                session.get(), host.c_str(), components.nPort, 0));
+            if (!connection)
+                throw CoreError(WinHttpFailure("Cannot connect to tile server"));
+
+            const DWORD flags =
+                components.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
+            const WinHttpHandle httpRequest(WinHttpOpenRequest(
+                connection.get(), L"GET", path.c_str(), nullptr,
+                WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
+            if (!httpRequest)
+                throw CoreError(WinHttpFailure("Cannot create tile HTTP request"));
+
+            std::wstring extraHeaders =
+                L"Accept: image/png,image/*;q=0.8\r\nAccept-Encoding: identity\r\n";
+            if (!request.ifNoneMatch.empty())
+                extraHeaders += L"If-None-Match: " + ToWide(request.ifNoneMatch) + L"\r\n";
+            if (!request.ifModifiedSince.empty())
+                extraHeaders +=
+                    L"If-Modified-Since: " + ToWide(request.ifModifiedSince) + L"\r\n";
+            if (!WinHttpAddRequestHeaders(
+                    httpRequest.get(), extraHeaders.c_str(),
+                    static_cast<DWORD>(extraHeaders.size()), WINHTTP_ADDREQ_FLAG_ADD))
+            {
+                throw CoreError(WinHttpFailure("Cannot add tile HTTP headers"));
+            }
+
+            if (!WinHttpSendRequest(
+                    httpRequest.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                    WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
+            {
+                throw CoreError(WinHttpFailure("Cannot send tile HTTP request"));
+            }
+            if (!WinHttpReceiveResponse(httpRequest.get(), nullptr))
+                throw CoreError(WinHttpFailure("Cannot receive tile HTTP response"));
+
+            TileHttpResponse response;
+            response.statusCode = QueryStatusCode(httpRequest.get());
+            const std::string headers = QueryHeaders(httpRequest.get());
+            response.cacheControl = HeaderValue(headers, "Cache-Control", true);
+            response.expires = HeaderValue(headers, "Expires");
+            response.date = HeaderValue(headers, "Date");
+            response.age = HeaderValue(headers, "Age");
+            response.etag = HeaderValue(headers, "ETag");
+            response.lastModified = HeaderValue(headers, "Last-Modified");
+
+            std::array<std::uint8_t, 64 * 1024> buffer{};
+            for (;;)
+            {
+                DWORD available = 0;
+                if (!WinHttpQueryDataAvailable(httpRequest.get(), &available))
+                    throw CoreError(WinHttpFailure("Cannot inspect tile HTTP response"));
+                if (available == 0)
+                    break;
+                const DWORD readSize = std::min(
+                    available, static_cast<DWORD>(buffer.size()));
+                DWORD read = 0;
+                if (!WinHttpReadData(
+                        httpRequest.get(), buffer.data(), readSize, &read))
+                {
+                    throw CoreError(WinHttpFailure("Cannot read tile HTTP response"));
+                }
+                if (read > kMaximumEncodedBytes - response.bytes.size())
+                    throw CoreError("Tile HTTP response is too large");
+                response.bytes.insert(
+                    response.bytes.end(), buffer.begin(), buffer.begin() + read);
+            }
+            return response;
         }
     }
 
@@ -360,88 +496,24 @@ namespace mwg
         if (request.url.empty() || request.userAgent.empty())
             throw InvalidArgument("Tile HTTP request requires a URL and User-Agent");
 
-        const std::wstring userAgent = ToWide(request.userAgent);
-        const WinHttpHandle session(
-            WinHttpOpen(
-                userAgent.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-        if (!session)
-            throw CoreError(WinHttpFailure("Cannot create WinHTTP session"));
-
-        const std::wstring url = ToWide(request.url);
-        URL_COMPONENTS components{};
-        components.dwStructSize = sizeof(components);
-        components.dwHostNameLength = static_cast<DWORD>(-1);
-        components.dwUrlPathLength = static_cast<DWORD>(-1);
-        if (!WinHttpCrackUrl(url.c_str(), 0, 0, &components))
-            throw CoreError(WinHttpFailure("Cannot parse tile URL"));
-
-        const std::wstring host(
-            components.lpszHostName, components.dwHostNameLength);
-        const std::wstring path(
-            components.lpszUrlPath, components.dwUrlPathLength);
-        const WinHttpHandle connection(WinHttpConnect(
-            session.get(), host.c_str(), components.nPort, 0));
-        if (!connection)
-            throw CoreError(WinHttpFailure("Cannot connect to tile server"));
-
-        const DWORD flags =
-            components.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
-        const WinHttpHandle httpRequest(WinHttpOpenRequest(
-            connection.get(), L"GET", path.c_str(), nullptr,
-            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
-        if (!httpRequest)
-            throw CoreError(WinHttpFailure("Cannot create tile HTTP request"));
-
-        std::wstring extraHeaders =
-            L"Accept: image/png,image/*;q=0.8\r\nAccept-Encoding: identity\r\n";
-        if (!request.ifNoneMatch.empty())
-            extraHeaders += L"If-None-Match: " + ToWide(request.ifNoneMatch) + L"\r\n";
-        if (!request.ifModifiedSince.empty())
-            extraHeaders += L"If-Modified-Since: " + ToWide(request.ifModifiedSince) + L"\r\n";
-        if (!WinHttpAddRequestHeaders(
-                httpRequest.get(), extraHeaders.c_str(),
-                static_cast<DWORD>(extraHeaders.size()), WINHTTP_ADDREQ_FLAG_ADD))
-        {
-            throw CoreError(WinHttpFailure("Cannot add tile HTTP headers"));
-        }
-
-        if (!WinHttpSendRequest(
-                httpRequest.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
-        {
-            throw CoreError(WinHttpFailure("Cannot send tile HTTP request"));
-        }
-        ThrowIfCancelled(cancellationToken);
-        if (!WinHttpReceiveResponse(httpRequest.get(), nullptr))
-            throw CoreError(WinHttpFailure("Cannot receive tile HTTP response"));
-        ThrowIfCancelled(cancellationToken);
-
-        TileHttpResponse response;
-        response.statusCode = QueryStatusCode(httpRequest.get());
-        const std::string headers = QueryHeaders(httpRequest.get());
-        response.cacheControl = HeaderValue(headers, "Cache-Control");
-        response.expires = HeaderValue(headers, "Expires");
-        response.etag = HeaderValue(headers, "ETag");
-        response.lastModified = HeaderValue(headers, "Last-Modified");
-
-        std::array<std::uint8_t, 64 * 1024> buffer{};
+        std::packaged_task<TileHttpResponse()> operation(
+            [request] { return DownloadOverWinHttp(request); });
+        std::future<TileHttpResponse> result = operation.get_future();
+        std::thread worker(std::move(operation));
         for (;;)
         {
-            DWORD available = 0;
-            if (!WinHttpQueryDataAvailable(httpRequest.get(), &available))
-                throw CoreError(WinHttpFailure("Cannot inspect tile HTTP response"));
-            if (available == 0)
-                break;
-            ThrowIfCancelled(cancellationToken);
-            const DWORD readSize = std::min(
-                available, static_cast<DWORD>(buffer.size()));
-            DWORD read = 0;
-            if (!WinHttpReadData(httpRequest.get(), buffer.data(), readSize, &read))
-                throw CoreError(WinHttpFailure("Cannot read tile HTTP response"));
-            response.bytes.insert(response.bytes.end(), buffer.begin(), buffer.begin() + read);
+            if (result.wait_for(std::chrono::milliseconds(25)) ==
+                std::future_status::ready)
+            {
+                worker.join();
+                return result.get();
+            }
+            if (cancellationToken.IsCancellationRequested())
+            {
+                worker.detach();
+                throw CoreError("Tile request was cancelled");
+            }
         }
-        return response;
     }
 
     class TileSource::Impl
@@ -494,7 +566,30 @@ namespace mwg
             download.shouldCache =
                 !HasCacheDirective(response.cacheControl, "no-store");
             download.metadata = *cachedMetadata;
-            download.metadata.expiresAt = Expiration(response, UnixNow());
+            const std::int64_t now = UnixNow();
+            const bool hasExplicitFreshness =
+                ParseMaxAge(response.cacheControl).has_value() ||
+                HasCacheDirective(response.cacheControl, "no-cache") ||
+                HasCacheDirective(response.cacheControl, "no-store") ||
+                !response.expires.empty();
+            if (hasExplicitFreshness)
+            {
+                download.metadata.expiresAt = Expiration(response, now);
+            }
+            else
+            {
+                const auto previousLifetime = std::max<std::int64_t>(
+                    0, cachedMetadata->expiresAt - cachedMetadata->storedAt);
+                download.metadata.expiresAt =
+                    now + std::min(
+                        previousLifetime,
+                        std::numeric_limits<std::int64_t>::max() - now);
+            }
+            download.metadata.storedAt = now;
+            if (!response.etag.empty())
+                download.metadata.etag = response.etag;
+            if (!response.lastModified.empty())
+                download.metadata.lastModified = response.lastModified;
             return download;
         }
         if (response.statusCode < 200 || response.statusCode >= 300)
@@ -524,6 +619,8 @@ namespace mwg
     {
         if (encodedBytes.empty())
             throw InvalidArgument("Cannot decode an empty tile image");
+        if (encodedBytes.size() > kMaximumEncodedBytes)
+            throw InvalidArgument("Encoded tile image is too large");
 
         const detail::GdalExecutionLock executionLock;
         const GdalEnvironment::QuietScope quiet;
@@ -553,10 +650,14 @@ namespace mwg
         const int width = dataset->GetRasterXSize();
         const int height = dataset->GetRasterYSize();
         const int bandCount = dataset->GetRasterCount();
-        if (width <= 0 || height <= 0 || bandCount < 1 ||
+        const auto pixelCountValue =
             static_cast<std::uint64_t>(width) *
-                    static_cast<std::uint64_t>(height) >
-                std::numeric_limits<std::uint32_t>::max() / 4ULL)
+            static_cast<std::uint64_t>(height);
+        if (width <= 0 || height <= 0 || bandCount < 1 ||
+            width > kMaximumDecodedDimension ||
+            height > kMaximumDecodedDimension ||
+            pixelCountValue > kMaximumDecodedPixels ||
+            pixelCountValue > std::numeric_limits<std::size_t>::max() / 4)
         {
             throw CoreError("Tile image dimensions are invalid");
         }
@@ -569,9 +670,9 @@ namespace mwg
         image->rgba.resize(pixelCount * 4);
 
         std::vector<std::uint8_t> band(pixelCount);
-        for (int sourceBand = 1; sourceBand <= std::min(bandCount, 3); ++sourceBand)
+        const auto readBand = [&](const int bandIndex)
         {
-            GDALRasterBand* rasterBand = dataset->GetRasterBand(sourceBand);
+            GDALRasterBand* rasterBand = dataset->GetRasterBand(bandIndex);
             if (rasterBand == nullptr ||
                 rasterBand->RasterIO(
                     GF_Read, 0, 0, width, height, band.data(),
@@ -579,30 +680,60 @@ namespace mwg
             {
                 throw CoreError("Cannot read tile image pixels");
             }
+        };
+
+        GDALRasterBand* firstBand = dataset->GetRasterBand(1);
+        const bool palette =
+            bandCount == 1 &&
+            firstBand != nullptr &&
+            firstBand->GetColorInterpretation() == GCI_PaletteIndex;
+        if (palette)
+        {
+            const GDALColorTable* colorTable = firstBand->GetColorTable();
+            if (colorTable == nullptr)
+                throw CoreError("Tile palette is unavailable");
+            readBand(1);
             for (std::size_t pixel = 0; pixel < pixelCount; ++pixel)
             {
-                image->rgba[pixel * 4 + static_cast<std::size_t>(sourceBand - 1)] =
-                    band[pixel];
+                GDALColorEntry color{};
+                if (!colorTable->GetColorEntryAsRGB(band[pixel], &color))
+                    throw CoreError("Tile palette entry is unavailable");
+                image->rgba[pixel * 4] = static_cast<std::uint8_t>(color.c1);
+                image->rgba[pixel * 4 + 1] = static_cast<std::uint8_t>(color.c2);
+                image->rgba[pixel * 4 + 2] = static_cast<std::uint8_t>(color.c3);
+                image->rgba[pixel * 4 + 3] = static_cast<std::uint8_t>(color.c4);
             }
         }
-        if (bandCount == 1)
+        else if (bandCount == 1 || bandCount == 2)
         {
+            readBand(1);
             for (std::size_t pixel = 0; pixel < pixelCount; ++pixel)
             {
+                image->rgba[pixel * 4] = band[pixel];
                 image->rgba[pixel * 4 + 1] = image->rgba[pixel * 4];
                 image->rgba[pixel * 4 + 2] = image->rgba[pixel * 4];
+                image->rgba[pixel * 4 + 3] = 255;
+            }
+            if (bandCount == 2)
+            {
+                readBand(2);
+                for (std::size_t pixel = 0; pixel < pixelCount; ++pixel)
+                    image->rgba[pixel * 4 + 3] = band[pixel];
             }
         }
-        for (std::size_t pixel = 0; pixel < pixelCount; ++pixel)
-            image->rgba[pixel * 4 + 3] = 255;
-        if (bandCount >= 4)
+        else
         {
-            GDALRasterBand* alpha = dataset->GetRasterBand(4);
-            if (alpha != nullptr &&
-                alpha->RasterIO(
-                    GF_Read, 0, 0, width, height, band.data(),
-                    width, height, GDT_Byte, 0, 0) == CE_None)
+            for (int sourceBand = 1; sourceBand <= 3; ++sourceBand)
             {
+                readBand(sourceBand);
+                for (std::size_t pixel = 0; pixel < pixelCount; ++pixel)
+                    image->rgba[pixel * 4 + sourceBand - 1] = band[pixel];
+            }
+            for (std::size_t pixel = 0; pixel < pixelCount; ++pixel)
+                image->rgba[pixel * 4 + 3] = 255;
+            if (bandCount >= 4)
+            {
+                readBand(4);
                 for (std::size_t pixel = 0; pixel < pixelCount; ++pixel)
                     image->rgba[pixel * 4 + 3] = band[pixel];
             }

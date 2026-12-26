@@ -36,16 +36,16 @@ TEST(TileMemoryCache, UsesLruEvictionWhileRetainedImagesStayAlive)
     const auto retained = Image(8);
     cache.Put(Key(1, 1), retained);
     cache.Put(Key(1, 2), Image(8));
-    ASSERT_EQ(cache.EntryCount(), 2);
+    ASSERT_EQ(cache.EntryCount(), 2u);
 
     EXPECT_NE(cache.Get(Key(1, 1)), nullptr);
     cache.Put(Key(1, 3), Image(8));
 
     EXPECT_NE(cache.Get(Key(1, 1)), nullptr);
     EXPECT_EQ(cache.Get(Key(1, 2)), nullptr);
-    EXPECT_EQ(cache.EntryCount(), 2);
-    EXPECT_EQ(cache.SizeBytes(), 16);
-    EXPECT_EQ(retained->ByteSize(), 8);
+    EXPECT_EQ(cache.EntryCount(), 2u);
+    EXPECT_EQ(cache.SizeBytes(), 16u);
+    EXPECT_EQ(retained->ByteSize(), 8u);
 }
 
 TEST(TileMemoryCache, ReplacesEntriesAndRejectsOversizedImages)
@@ -55,9 +55,39 @@ TEST(TileMemoryCache, ReplacesEntriesAndRejectsOversizedImages)
     cache.Put(Key(1, 1), Image(8));
     cache.Put(Key(1, 2), Image(9));
 
-    EXPECT_EQ(cache.EntryCount(), 1);
-    EXPECT_EQ(cache.SizeBytes(), 8);
+    EXPECT_EQ(cache.EntryCount(), 1u);
+    EXPECT_EQ(cache.SizeBytes(), 8u);
     EXPECT_EQ(cache.Get(Key(1, 2)), nullptr);
+}
+
+TEST(TileDiskCache, TouchedTilesRetainTheirRecentAccessOrder)
+{
+    const test::TempDirectory directory;
+    TileDiskCache cache(directory.Path() / "tiles.sqlite", 8);
+    const std::vector<std::uint8_t> bytes{1, 2, 3, 4};
+
+    cache.Put(Key(1, 1), bytes, {1, 10, "", ""});
+    cache.Put(Key(1, 2), bytes, {1, 10, "", ""});
+    ASSERT_TRUE(cache.Get(Key(1, 1)).has_value());
+    cache.Put(Key(1, 3), bytes, {1, 10, "", ""});
+
+    EXPECT_TRUE(cache.Get(Key(1, 1)).has_value());
+    EXPECT_FALSE(cache.Get(Key(1, 2)).has_value());
+    EXPECT_TRUE(cache.Get(Key(1, 3)).has_value());
+}
+
+TEST(TileDiskCache, OversizedWritesPreserveExistingEntries)
+{
+    const test::TempDirectory directory;
+    TileDiskCache cache(directory.Path() / "tiles.sqlite", 8);
+    cache.Put(Key(1, 1), std::vector<std::uint8_t>(8, 1), {1, 10, "", ""});
+
+    cache.Put(Key(1, 2), std::vector<std::uint8_t>(9, 2), {1, 10, "", ""});
+
+    EXPECT_EQ(cache.EntryCount(), 1u);
+    EXPECT_EQ(cache.SizeBytes(), 8u);
+    EXPECT_TRUE(cache.Get(Key(1, 1)).has_value());
+    EXPECT_FALSE(cache.Get(Key(1, 2)).has_value());
 }
 
 TEST(TileDiskCache, PersistsEncodedBytesAndHttpMetadata)
@@ -92,8 +122,8 @@ TEST(TileDiskCache, EnforcesSizeLimitByLeastRecentAccess)
     cache.Put(Key(1, 2), bytes, {2, 10, "", ""});
     cache.Put(Key(1, 3), bytes, {3, 10, "", ""});
 
-    EXPECT_EQ(cache.EntryCount(), 2);
-    EXPECT_EQ(cache.SizeBytes(), 8);
+    EXPECT_EQ(cache.EntryCount(), 2u);
+    EXPECT_EQ(cache.SizeBytes(), 8u);
     EXPECT_FALSE(cache.Get(Key(1, 1)).has_value());
     EXPECT_TRUE(cache.Get(Key(1, 2)).has_value());
     EXPECT_TRUE(cache.Get(Key(1, 3)).has_value());
@@ -107,6 +137,6 @@ TEST(TileDiskCache, ClearsAllEntries)
 
     cache.Clear();
 
-    EXPECT_EQ(cache.EntryCount(), 0);
-    EXPECT_EQ(cache.SizeBytes(), 0);
+    EXPECT_EQ(cache.EntryCount(), 0u);
+    EXPECT_EQ(cache.SizeBytes(), 0u);
 }

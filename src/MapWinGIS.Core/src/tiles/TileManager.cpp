@@ -7,13 +7,14 @@
 #include "mapwingis/tiles/TileManager.h"
 
 #include <algorithm>
-#include <cmath>
 #include <chrono>
 #include <condition_variable>
+#include <cmath>
 #include <exception>
 #include <limits>
 #include <mutex>
 #include <queue>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -25,6 +26,8 @@ namespace mwg
 {
     namespace
     {
+        constexpr std::size_t kMaximumFailureRecords = 4096;
+
         struct TileKeyHash
         {
             [[nodiscard]] std::size_t operator()(const TileKey& key) const noexcept
@@ -50,17 +53,19 @@ namespace mwg
 
     class TileManager::Impl
     {
-    public:
         struct QueueItem
         {
             TileKey key;
             double priority = 0.0;
             std::uint64_t generation = 0;
+            std::uint64_t sequence = 0;
 
             [[nodiscard]] bool operator<(const QueueItem& other) const noexcept
             {
                 if (priority != other.priority)
                     return priority > other.priority;
+                if (sequence != other.sequence)
+                    return sequence > other.sequence;
                 if (key.coordinate.row != other.key.coordinate.row)
                     return key.coordinate.row > other.key.coordinate.row;
                 if (key.coordinate.column != other.key.coordinate.column)
@@ -73,260 +78,611 @@ namespace mwg
         {
             std::vector<TileManager::Callback> callbacks;
             std::uint64_t generation = 0;
+            std::uint64_t sequence = 0;
+            double priority = 0.0;
         };
 
+        class State
+        {
+        public:
+            State(
+                TileProvider providerValue,
+                TileManagerOptions optionsValue,
+                std::shared_ptr<TileHttpClient> httpClient)
+                : provider(std::move(providerValue)),
+                  options(std::move(optionsValue)),
+                  source(
+                      provider,
+                      httpClient ? std::move(httpClient) :
+                                   std::make_shared<WinHttpTileClient>()),
+                  memoryCache(options.memoryCacheBytes)
+            {
+                if (options.workerCount == 0)
+                    throw InvalidArgument("Tile manager requires at least one worker");
+                if (options.failedRequestRetrySeconds < 0)
+                    throw InvalidArgument("Tile failure retry interval cannot be negative");
+                if (!options.diskCachePath.empty())
+                {
+                    diskCache = std::make_unique<TileDiskCache>(
+                        options.diskCachePath, options.diskCacheBytes);
+                }
+            }
+
+            void Start(const std::shared_ptr<State>& owner)
+            {
+                workers.reserve(options.workerCount);
+                try
+                {
+                    for (std::size_t index = 0; index < options.workerCount; ++index)
+                    {
+                        workers.emplace_back(
+                            [owner] { owner->WorkerLoop(); });
+                    }
+                }
+                catch (...)
+                {
+                    Stop();
+                    throw;
+                }
+            }
+
+            void Stop() noexcept
+            {
+                bool onWorker = false;
+                {
+                    const std::lock_guard cacheLock(cacheMutex);
+                    const std::lock_guard lock(mutex);
+                    stopping = true;
+                    queue = {};
+                    pending.clear();
+                    for (const auto& [key, active] : activeCancellations)
+                    {
+                        (void)key;
+                        active->Cancel();
+                    }
+                    const auto current = std::this_thread::get_id();
+                    onWorker = std::any_of(
+                        workers.begin(), workers.end(),
+                        [current](const std::thread& worker)
+                        {
+                            return worker.get_id() == current;
+                        });
+                }
+                condition.notify_all();
+
+                for (std::thread& worker : workers)
+                {
+                    if (!worker.joinable())
+                        continue;
+                    try
+                    {
+                        if (onWorker)
+                            worker.detach();
+                        else
+                            worker.join();
+                    }
+                    catch (const std::system_error&)
+                    {
+                    }
+                }
+            }
+
+            void RequestTiles(
+                const std::span<const TileRequest> requests,
+                TileManager::Callback callback)
+            {
+                bool accepted = false;
+                {
+                    const std::lock_guard lock(mutex);
+                    if (stopping)
+                        throw CoreError("Tile manager is stopping");
+
+                    for (const TileRequest& request : requests)
+                    {
+                        const TileKey key{
+                            std::string(provider.Id()), request.coordinate};
+                        const auto existing = pending.find(key);
+                        if (existing != pending.end() &&
+                            existing->second.generation == generation)
+                        {
+                            existing->second.callbacks.push_back(callback);
+                            if (activeCancellations.find(key) ==
+                                    activeCancellations.end() &&
+                                request.priority < existing->second.priority)
+                            {
+                                existing->second.priority = request.priority;
+                                existing->second.sequence = NextSequence();
+                                queue.push(
+                                    {key, request.priority, generation,
+                                     existing->second.sequence});
+                                accepted = true;
+                            }
+                            continue;
+                        }
+
+                        const auto requestSequence = NextSequence();
+                        pending[key] = {
+                            {callback}, generation, requestSequence, request.priority};
+                        queue.push(
+                            {key, request.priority, generation, requestSequence});
+                        accepted = true;
+                    }
+                }
+                if (accepted)
+                    condition.notify_all();
+            }
+
+            void RequestVisibleTiles(
+                const int matrixLevel, const Extent& extent,
+                TileManager::Callback callback)
+            {
+                const std::vector<TileCoordinate> coordinates =
+                    provider.VisibleCoordinates(matrixLevel, extent);
+                std::vector<TileRequest> requests;
+                requests.reserve(coordinates.size());
+                const double centerX = extent.CenterX();
+                const double centerY = extent.CenterY();
+                for (const TileCoordinate& coordinate : coordinates)
+                {
+                    const auto tileExtent = provider.TileExtent(coordinate);
+                    if (!tileExtent)
+                        throw CoreError("Visible tile coordinate has no extent");
+                    const double deltaX = tileExtent->CenterX() - centerX;
+                    const double deltaY = tileExtent->CenterY() - centerY;
+                    requests.push_back(
+                        {coordinate, deltaX * deltaX + deltaY * deltaY});
+                }
+                RequestTiles(requests, std::move(callback));
+            }
+
+            void CancelAll() noexcept
+            {
+                const std::lock_guard dispatchLock(dispatchMutex);
+                const std::lock_guard cacheLock(cacheMutex);
+                {
+                    const std::lock_guard lock(mutex);
+                    ++generation;
+                    queue = {};
+                    pending.clear();
+                    for (const auto& [key, active] : activeCancellations)
+                    {
+                        (void)key;
+                        active->Cancel();
+                    }
+                }
+                condition.notify_all();
+            }
+
+            void ClearCache()
+            {
+                CancelAll();
+                const std::lock_guard cacheLock(cacheMutex);
+                memoryCache.Clear();
+                memoryExpiresAt = 0;
+                if (diskCache)
+                    diskCache->Clear();
+            }
+
+            [[nodiscard]] std::size_t PendingCount() const noexcept
+            {
+                const std::lock_guard lock(mutex);
+                return pending.size();
+            }
+
+            void RethrowCallbackException() const
+            {
+                const std::lock_guard lock(mutex);
+                if (callbackException)
+                    std::rethrow_exception(callbackException);
+            }
+
+        private:
+            [[nodiscard]] std::uint64_t NextSequence()
+            {
+                if (sequence == std::numeric_limits<std::uint64_t>::max())
+                    throw CoreError("Tile request sequence overflowed");
+                return ++sequence;
+            }
+
+            void WorkerLoop()
+            {
+                for (;;)
+                {
+                    QueueItem item;
+                    {
+                        std::unique_lock lock(mutex);
+                        condition.wait(
+                            lock, [this] { return stopping || !queue.empty(); });
+                        if (stopping)
+                            return;
+                        item = queue.top();
+                        queue.pop();
+                    }
+
+                    auto cancellation =
+                        std::make_shared<TileCancellationToken>();
+                    {
+                        const std::lock_guard lock(mutex);
+                        const auto pendingPosition = pending.find(item.key);
+                        if (stopping ||
+                            pendingPosition == pending.end() ||
+                            pendingPosition->second.generation != item.generation ||
+                            pendingPosition->second.sequence != item.sequence)
+                        {
+                            continue;
+                        }
+                        activeCancellations[item.key] = cancellation;
+                    }
+
+                    const TileRequestResult result =
+                        Process(item.key, *cancellation);
+                    std::vector<TileManager::Callback> callbacks;
+                    const auto callbackGeneration = item.generation;
+                    {
+                        const std::lock_guard lock(mutex);
+                        const auto activePosition =
+                            activeCancellations.find(item.key);
+                        if (activePosition != activeCancellations.end() &&
+                            activePosition->second == cancellation)
+                        {
+                            activeCancellations.erase(activePosition);
+                        }
+                        const auto pendingPosition = pending.find(item.key);
+                        if (!stopping &&
+                            pendingPosition != pending.end() &&
+                            pendingPosition->second.generation == item.generation &&
+                            pendingPosition->second.sequence == item.sequence &&
+                            item.generation == generation &&
+                            !cancellation->IsCancellationRequested())
+                        {
+                            callbacks = std::move(
+                                pendingPosition->second.callbacks);
+                            pending.erase(pendingPosition);
+                        }
+                    }
+
+                    for (const TileManager::Callback& callback : callbacks)
+                    {
+                        const std::lock_guard dispatchLock(dispatchMutex);
+                        {
+                            const std::lock_guard lock(mutex);
+                            if (stopping || callbackGeneration != generation)
+                                break;
+                        }
+                        try
+                        {
+                            callback(result);
+                        }
+                        catch (...)
+                        {
+                            const std::lock_guard lock(mutex);
+                            if (!callbackException)
+                                callbackException = std::current_exception();
+                        }
+                    }
+                    condition.notify_all();
+                }
+            }
+
+            [[nodiscard]] std::shared_ptr<const TileImage> GetMemory(
+                const TileKey& key, const std::int64_t now)
+            {
+                const std::lock_guard cacheLock(cacheMutex);
+                if (memoryCache.EntryCount() == 0)
+                {
+                    memoryExpiresAt = 0;
+                }
+                else if (memoryExpiresAt <= now)
+                {
+                    memoryCache.Clear();
+                    memoryExpiresAt = 0;
+                }
+                return memoryCache.Get(key);
+            }
+
+            void Commit(
+                const TileKey& key,
+                const TileDownload& download,
+                const std::shared_ptr<const TileImage>& image,
+                const std::span<const std::uint8_t> encodedBytes,
+                const TileCancellationToken& cancellation)
+            {
+                const std::lock_guard cacheLock(cacheMutex);
+                if (cancellation.IsCancellationRequested())
+                    return;
+
+                if (diskCache)
+                {
+                    if (download.shouldCache)
+                    {
+                        if (!encodedBytes.empty())
+                            diskCache->Put(
+                                key, encodedBytes, download.metadata);
+                    }
+                    else
+                    {
+                        diskCache->Remove(key);
+                    }
+                }
+
+                if (download.shouldCache &&
+                    image &&
+                    download.metadata.expiresAt > UnixNow() &&
+                    image->ByteSize() <= options.memoryCacheBytes)
+                {
+                    const bool empty = memoryCache.EntryCount() == 0;
+                    memoryCache.Put(key, image);
+                    if (memoryCache.EntryCount() > 0)
+                    {
+                        if (empty || memoryExpiresAt == 0)
+                            memoryExpiresAt = download.metadata.expiresAt;
+                        else
+                            memoryExpiresAt =
+                                std::min(memoryExpiresAt,
+                                         download.metadata.expiresAt);
+                    }
+                }
+            }
+
+            [[nodiscard]] bool FailureIsRecent(
+                const TileKey& key, const std::int64_t now)
+            {
+                if (options.failedRequestRetrySeconds == 0)
+                    return false;
+
+                const std::lock_guard lock(mutex);
+                const auto cutoff = now - options.failedRequestRetrySeconds;
+                for (auto position = failureTimes.begin();
+                     position != failureTimes.end();)
+                {
+                    if (position->second <= cutoff)
+                        position = failureTimes.erase(position);
+                    else
+                        ++position;
+                }
+                return failureTimes.find(key) != failureTimes.end();
+            }
+
+            void RecordFailure(
+                const TileKey& key, const std::int64_t now)
+            {
+                if (options.failedRequestRetrySeconds == 0)
+                    return;
+                const std::lock_guard lock(mutex);
+                if (failureTimes.size() >= kMaximumFailureRecords &&
+                    failureTimes.find(key) == failureTimes.end())
+                {
+                    const auto oldest = std::min_element(
+                        failureTimes.begin(), failureTimes.end(),
+                        [](const auto& left, const auto& right)
+                        {
+                            return left.second < right.second;
+                        });
+                    if (oldest != failureTimes.end())
+                        failureTimes.erase(oldest);
+                }
+                failureTimes[key] = now;
+            }
+
+            void ClearFailure(const TileKey& key)
+            {
+                const std::lock_guard lock(mutex);
+                failureTimes.erase(key);
+            }
+
+            [[nodiscard]] TileRequestResult Process(
+                const TileKey& key,
+                const TileCancellationToken& cancellation)
+            {
+                TileRequestResult result;
+                result.key = key;
+                try
+                {
+                    if (cancellation.IsCancellationRequested())
+                        return result;
+
+                    const std::int64_t now = UnixNow();
+                    if (auto image = GetMemory(key, now))
+                    {
+                        if (cancellation.IsCancellationRequested())
+                            return result;
+                        result.state = TileRequestState::MemoryCacheHit;
+                        result.image = std::move(image);
+                        ClearFailure(key);
+                        return result;
+                    }
+
+                    std::optional<EncodedTile> cached;
+                    if (diskCache)
+                        cached = diskCache->Get(key);
+                    std::shared_ptr<const TileImage> cachedImage;
+                    if (cached)
+                    {
+                        try
+                        {
+                            cachedImage = source.Decode(cached->bytes);
+                        }
+                        catch (const std::exception&)
+                        {
+                            const std::lock_guard cacheLock(cacheMutex);
+                            if (!cancellation.IsCancellationRequested() &&
+                                diskCache)
+                            {
+                                diskCache->Remove(key);
+                            }
+                            cached.reset();
+                        }
+                    }
+
+                    if (cached &&
+                        cached->metadata.expiresAt > UnixNow())
+                    {
+                        if (cancellation.IsCancellationRequested())
+                            return result;
+                        result.image = cachedImage;
+                        result.state = TileRequestState::DiskCacheHit;
+                        const TileDownload download{
+                            false, true, cachedImage, {}, cached->metadata};
+                        Commit(key, download, cachedImage, {}, cancellation);
+                        ClearFailure(key);
+                        return result;
+                    }
+
+                    if (FailureIsRecent(key, UnixNow()))
+                    {
+                        result.error =
+                            "Tile request failed recently and will be retried later";
+                        return result;
+                    }
+
+                    const TileCacheMetadata* metadata =
+                        cached ? &cached->metadata : nullptr;
+                    TileDownload download =
+                        source.Download(
+                            key.coordinate, metadata, cancellation);
+                    if (cancellation.IsCancellationRequested())
+                        return result;
+
+                    if (download.notModified)
+                    {
+                        if (!cached || !cachedImage)
+                            throw CoreError(
+                                "Tile revalidation returned no cached image");
+                        download.image = cachedImage;
+                        Commit(
+                            key, download, download.image, cached->bytes,
+                            cancellation);
+                        if (cancellation.IsCancellationRequested())
+                            return result;
+                        result.image = std::move(download.image);
+                        result.state = TileRequestState::Revalidated;
+                    }
+                    else
+                    {
+                        Commit(
+                            key, download, download.image, download.encodedBytes,
+                            cancellation);
+                        if (cancellation.IsCancellationRequested())
+                            return result;
+                        result.image = std::move(download.image);
+                        result.state = TileRequestState::Downloaded;
+                    }
+                    ClearFailure(key);
+                    return result;
+                }
+                catch (const std::exception& error)
+                {
+                    if (!cancellation.IsCancellationRequested())
+                    {
+                        result.error = error.what();
+                        RecordFailure(key, UnixNow());
+                    }
+                    return result;
+                }
+                catch (...)
+                {
+                    if (!cancellation.IsCancellationRequested())
+                    {
+                        result.error = "Unknown tile operation failure";
+                        RecordFailure(key, UnixNow());
+                        const std::lock_guard lock(mutex);
+                        if (!callbackException)
+                            callbackException = std::current_exception();
+                    }
+                    return result;
+                }
+            }
+
+            TileProvider provider;
+            TileManagerOptions options;
+            TileSource source;
+            TileMemoryCache memoryCache;
+            std::unique_ptr<TileDiskCache> diskCache;
+
+            mutable std::mutex mutex;
+            mutable std::recursive_mutex dispatchMutex;
+            mutable std::mutex cacheMutex;
+            std::condition_variable condition;
+            std::priority_queue<QueueItem> queue;
+            std::unordered_map<TileKey, Pending, TileKeyHash> pending;
+            std::unordered_map<
+                TileKey, std::shared_ptr<TileCancellationToken>, TileKeyHash>
+                activeCancellations;
+            std::unordered_map<TileKey, std::int64_t, TileKeyHash> failureTimes;
+            std::vector<std::thread> workers;
+            std::exception_ptr callbackException;
+            std::uint64_t generation = 0;
+            std::uint64_t sequence = 0;
+            std::int64_t memoryExpiresAt = 0;
+            bool stopping = false;
+        };
+
+    public:
         Impl(
             TileProvider providerValue,
             TileManagerOptions optionsValue,
             std::shared_ptr<TileHttpClient> httpClient)
             : provider(std::move(providerValue)),
-              options(std::move(optionsValue)),
-              source(provider, httpClient ? std::move(httpClient) :
-                                            std::make_shared<WinHttpTileClient>()),
-              memoryCache(options.memoryCacheBytes)
+              state(std::make_shared<State>(
+                  provider,
+                  std::move(optionsValue),
+                  std::move(httpClient)))
         {
-            if (options.workerCount == 0)
-                throw InvalidArgument("Tile manager requires at least one worker");
-            if (options.failedRequestRetrySeconds < 0)
-                throw InvalidArgument("Tile failure retry interval cannot be negative");
-            if (!options.diskCachePath.empty())
-            {
-                diskCache = std::make_unique<TileDiskCache>(
-                    options.diskCachePath, options.diskCacheBytes);
-            }
-
-            workers.reserve(options.workerCount);
-            try
-            {
-                for (std::size_t index = 0; index < options.workerCount; ++index)
-                    workers.emplace_back([this] { WorkerLoop(); });
-            }
-            catch (...)
-            {
-                {
-                    const std::lock_guard lock(mutex);
-                    stopping = true;
-                }
-                condition.notify_all();
-                for (std::thread& worker : workers)
-                {
-                    if (worker.joinable())
-                        worker.join();
-                }
-                throw;
-            }
+            state->Start(state);
         }
 
         ~Impl()
         {
-            {
-                const std::lock_guard lock(mutex);
-                stopping = true;
-                queue = {};
-                pending.clear();
-                for (const auto& [key, active] : activeCancellations)
-                    active->Cancel();
-            }
-            condition.notify_all();
-            for (std::thread& worker : workers)
-            {
-                if (worker.joinable())
-                    worker.join();
-            }
+            state->Stop();
         }
 
-        void WorkerLoop()
+        void RequestTiles(
+            const std::span<const TileRequest> requests,
+            TileManager::Callback callback)
         {
-            for (;;)
-            {
-                QueueItem item;
-                {
-                    std::unique_lock lock(mutex);
-                    condition.wait(
-                        lock, [this] { return stopping || !queue.empty(); });
-                    if (stopping)
-                        return;
-                    item = queue.top();
-                    queue.pop();
-                }
-
-                auto cancellation = std::make_shared<TileCancellationToken>();
-                {
-                    const std::lock_guard lock(mutex);
-                    const auto pendingPosition = pending.find(item.key);
-                    if (pendingPosition == pending.end() ||
-                        pendingPosition->second.generation != item.generation)
-                    {
-                        continue;
-                    }
-                    activeCancellations[item.key] = cancellation;
-                }
-
-                const TileRequestResult result =
-                    Process(item.key, *cancellation);
-                std::vector<Callback> callbacks;
-                {
-                    const std::lock_guard lock(mutex);
-                    const auto activePosition = activeCancellations.find(item.key);
-                    if (activePosition != activeCancellations.end() &&
-                        activePosition->second == cancellation)
-                    {
-                        activeCancellations.erase(activePosition);
-                    }
-                    const auto pendingPosition = pending.find(item.key);
-                    if (pendingPosition != pending.end() &&
-                        pendingPosition->second.generation == item.generation &&
-                        item.generation == generation &&
-                        !cancellation->IsCancellationRequested())
-                    {
-                        callbacks = std::move(pendingPosition->second.callbacks);
-                        pending.erase(pendingPosition);
-                    }
-                }
-
-                for (const Callback& callback : callbacks)
-                {
-                    try
-                    {
-                        callback(result);
-                    }
-                    catch (...)
-                    {
-                        const std::lock_guard lock(mutex);
-                        if (!callbackException)
-                            callbackException = std::current_exception();
-                    }
-                }
-                condition.notify_all();
-            }
+            state->RequestTiles(requests, std::move(callback));
         }
 
-        [[nodiscard]] TileRequestResult Process(
-            const TileKey& key, const TileCancellationToken& cancellation)
+        void RequestVisibleTiles(
+            const int matrixLevel, const Extent& extent,
+            TileManager::Callback callback)
         {
-            TileRequestResult result;
-            result.key = key;
-            try
-            {
-                if (cancellation.IsCancellationRequested())
-                    return result;
+            state->RequestVisibleTiles(
+                matrixLevel, extent, std::move(callback));
+        }
 
-                if (auto image = memoryCache.Get(key))
-                {
-                    result.state = TileRequestState::MemoryCacheHit;
-                    result.image = std::move(image);
-                    return result;
-                }
+        void CancelAll() noexcept
+        {
+            state->CancelAll();
+        }
 
-                std::optional<EncodedTile> cached;
-                if (diskCache)
-                    cached = diskCache->Get(key);
-                if (cached && cached->metadata.expiresAt > UnixNow())
-                {
-                    result.image = source.Decode(cached->bytes);
-                    if (cancellation.IsCancellationRequested())
-                        return result;
-                    memoryCache.Put(key, result.image);
-                    result.state = TileRequestState::DiskCacheHit;
-                    return result;
-                }
+        void ClearCache()
+        {
+            state->ClearCache();
+        }
 
-                {
-                    const std::lock_guard lock(mutex);
-                    const auto failure = failureTimes.find(key);
-                    if (failure != failureTimes.end() &&
-                        failure->second > UnixNow() - options.failedRequestRetrySeconds)
-                    {
-                        result.error = "Tile request failed recently and will be retried later";
-                        return result;
-                    }
-                }
+        [[nodiscard]] std::size_t PendingCount() const noexcept
+        {
+            return state->PendingCount();
+        }
 
-                const TileCacheMetadata* metadata =
-                    cached ? &cached->metadata : nullptr;
-                const TileDownload download =
-                    source.Download(key.coordinate, metadata, cancellation);
-                if (cancellation.IsCancellationRequested())
-                    return result;
-                if (download.notModified)
-                {
-                    if (!cached)
-                        throw CoreError("Tile revalidation returned no cached image");
-                    if (diskCache)
-                    {
-                        if (download.shouldCache)
-                        {
-                            diskCache->Put(
-                                key, cached->bytes, download.metadata);
-                        }
-                        else
-                        {
-                            diskCache->Remove(key);
-                        }
-                    }
-                    result.image = source.Decode(cached->bytes);
-                    if (cancellation.IsCancellationRequested())
-                        return result;
-                    if (download.shouldCache)
-                        memoryCache.Put(key, result.image);
-                    result.state = TileRequestState::Revalidated;
-                    return result;
-                }
+        [[nodiscard]] bool IsIdle() const noexcept
+        {
+            return PendingCount() == 0;
+        }
 
-                if (diskCache && download.shouldCache)
-                {
-                    diskCache->Put(
-                        key, download.encodedBytes, download.metadata);
-                }
-                result.image = download.image;
-                if (cancellation.IsCancellationRequested())
-                    return result;
-                if (download.shouldCache)
-                    memoryCache.Put(key, result.image);
-                result.state = TileRequestState::Downloaded;
-                return result;
-            }
-            catch (const std::exception& error)
-            {
-                if (!cancellation.IsCancellationRequested())
-                {
-                    result.error = error.what();
-                    const std::lock_guard lock(mutex);
-                    failureTimes[key] = UnixNow();
-                }
-                return result;
-            }
-            catch (...)
-            {
-                if (!cancellation.IsCancellationRequested())
-                {
-                    result.error = "Unknown tile operation failure";
-                    const std::lock_guard lock(mutex);
-                    failureTimes[key] = UnixNow();
-                    if (!callbackException)
-                        callbackException = std::current_exception();
-                }
-                return result;
-            }
+        void RethrowCallbackException() const
+        {
+            state->RethrowCallbackException();
+        }
+
+        [[nodiscard]] const TileProvider& Provider() const noexcept
+        {
+            return provider;
         }
 
         TileProvider provider;
-        TileManagerOptions options;
-        TileSource source;
-        TileMemoryCache memoryCache;
-        std::unique_ptr<TileDiskCache> diskCache;
-
-        mutable std::mutex mutex;
-        std::condition_variable condition;
-        std::priority_queue<QueueItem> queue;
-        std::unordered_map<TileKey, Pending, TileKeyHash> pending;
-        std::unordered_map<TileKey, std::shared_ptr<TileCancellationToken>, TileKeyHash>
-            activeCancellations;
-        std::unordered_map<TileKey, std::int64_t, TileKeyHash> failureTimes;
-        std::vector<std::thread> workers;
-        std::exception_ptr callbackException;
-        std::uint64_t generation = 0;
-        bool stopping = false;
+        std::shared_ptr<State> state;
     };
 
     TileManager::TileManager(
@@ -334,7 +690,7 @@ namespace mwg
         TileManagerOptions options,
         std::shared_ptr<TileHttpClient> httpClient)
         : _impl(std::make_unique<Impl>(
-              std::move(provider), std::move(options), std::move(httpClient)))
+              provider, std::move(options), std::move(httpClient)))
     {
     }
 
@@ -349,94 +705,46 @@ namespace mwg
         {
             if (!std::isfinite(request.priority))
                 throw InvalidArgument("Tile request priority must be finite");
-            if (!_impl->provider.TileExtent(request.coordinate))
-                throw InvalidArgument("Tile request coordinate is outside the provider matrix");
-        }
-
-        bool accepted = false;
-        {
-            const std::lock_guard lock(_impl->mutex);
-            if (_impl->stopping)
-                throw CoreError("Tile manager is stopping");
-
-            for (const TileRequest& request : requests)
+            if (!_impl->Provider().TileExtent(request.coordinate))
             {
-                const TileKey key{std::string(_impl->provider.Id()), request.coordinate};
-                const auto existing = _impl->pending.find(key);
-                if (existing != _impl->pending.end() &&
-                    existing->second.generation == _impl->generation)
-                {
-                    existing->second.callbacks.push_back(callback);
-                    continue;
-                }
-
-                _impl->pending[key] = {{callback}, _impl->generation};
-                _impl->queue.push({key, request.priority, _impl->generation});
-                accepted = true;
+                throw InvalidArgument(
+                    "Tile request coordinate is outside the provider matrix");
             }
         }
-        if (accepted)
-            _impl->condition.notify_all();
+        _impl->RequestTiles(requests, std::move(callback));
     }
 
     void TileManager::RequestVisibleTiles(
         const int matrixLevel, const Extent& extent, Callback callback)
     {
-        const std::vector<TileCoordinate> coordinates =
-            _impl->provider.VisibleCoordinates(matrixLevel, extent);
-        std::vector<TileRequest> requests;
-        requests.reserve(coordinates.size());
-        const double centerX = extent.CenterX();
-        const double centerY = extent.CenterY();
-        for (const TileCoordinate& coordinate : coordinates)
-        {
-            const auto tileExtent = _impl->provider.TileExtent(coordinate);
-            if (!tileExtent)
-                throw CoreError("Visible tile coordinate has no extent");
-            const double deltaX = tileExtent->CenterX() - centerX;
-            const double deltaY = tileExtent->CenterY() - centerY;
-            requests.push_back({coordinate, deltaX * deltaX + deltaY * deltaY});
-        }
-        RequestTiles(requests, std::move(callback));
+        if (!callback)
+            throw InvalidArgument("Tile request callback is required");
+        _impl->RequestVisibleTiles(
+            matrixLevel, extent, std::move(callback));
     }
 
     void TileManager::CancelAll() noexcept
     {
-        {
-            const std::lock_guard lock(_impl->mutex);
-            ++_impl->generation;
-            _impl->queue = {};
-            _impl->pending.clear();
-            for (const auto& [key, cancellation] : _impl->activeCancellations)
-                cancellation->Cancel();
-        }
-        _impl->condition.notify_all();
+        _impl->CancelAll();
     }
 
     void TileManager::ClearCache()
     {
-        CancelAll();
-        _impl->memoryCache.Clear();
-        if (_impl->diskCache)
-            _impl->diskCache->Clear();
+        _impl->ClearCache();
     }
 
     std::size_t TileManager::PendingCount() const noexcept
     {
-        const std::lock_guard lock(_impl->mutex);
-        return _impl->pending.size();
+        return _impl->PendingCount();
     }
 
     bool TileManager::IsIdle() const noexcept
     {
-        const std::lock_guard lock(_impl->mutex);
-        return _impl->pending.empty();
+        return _impl->IsIdle();
     }
 
     void TileManager::RethrowCallbackException() const
     {
-        const std::lock_guard lock(_impl->mutex);
-        if (_impl->callbackException)
-            std::rethrow_exception(_impl->callbackException);
+        _impl->RethrowCallbackException();
     }
 }
