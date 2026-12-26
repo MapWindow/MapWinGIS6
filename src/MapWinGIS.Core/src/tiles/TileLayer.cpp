@@ -24,6 +24,8 @@ namespace mwg
 {
     namespace
     {
+        constexpr std::size_t kMaximumFailureRecords = 4096;
+
         struct TileKeyLess
         {
             [[nodiscard]] bool operator()(
@@ -60,9 +62,18 @@ namespace mwg
         [[nodiscard]] bool TransformPoint(
             const std::optional<ProjectionTransform>& transform,
             double& x,
-            double& y) noexcept
+            double& y)
         {
             return !transform.has_value() || (*transform)(x, y);
+        }
+
+        [[nodiscard]] bool ImagesEqual(
+            const TileImage& left,
+            const TileImage& right) noexcept
+        {
+            return left.width == right.width &&
+                   left.height == right.height &&
+                   left.rgba == right.rgba;
         }
 
         [[nodiscard]] std::optional<rendering::TileRenderMesh> BuildMesh(
@@ -85,9 +96,11 @@ namespace mwg
                 {
                     const int divisions = 1 << depth;
                     bool refine = false;
-                    for (int row = 0; row < divisions; ++row)
+                    for (int row = 0; row < divisions && !refine; ++row)
                     {
-                        for (int column = 0; column < divisions; ++column)
+                        for (int column = 0;
+                             column < divisions && !refine;
+                             ++column)
                         {
                             auto transformed = [&](const double u, const double v)
                             {
@@ -168,6 +181,49 @@ namespace mwg
                                      bottomLeft->first + bottomRight->first) * 0.25,
                                     (topLeft->second + topRight->second +
                                      bottomLeft->second + bottomRight->second) * 0.25});
+                            if (!refine)
+                            {
+                                const std::pair<double, double>
+                                    interiorSamples[]{
+                                        {0.25, 0.25},
+                                        {0.75, 0.25},
+                                        {0.25, 0.75},
+                                        {0.75, 0.75}};
+                                for (const auto& [u, v] : interiorSamples)
+                                {
+                                    const auto actual =
+                                        transformed(
+                                            u0 + (u1 - u0) * u,
+                                            v0 + (v1 - v0) * v);
+                                    if (!actual)
+                                    {
+                                        return std::nullopt;
+                                    }
+                                    const double topWeight = 1.0 - v;
+                                    const double bottomWeight = v;
+                                    refine |= exceeds(
+                                        actual,
+                                        std::pair{
+                                            ((1.0 - u) * topLeft->first +
+                                             u * topRight->first) *
+                                                    topWeight +
+                                                ((1.0 - u) *
+                                                     bottomLeft->first +
+                                                 u * bottomRight->first) *
+                                                    bottomWeight,
+                                            ((1.0 - u) * topLeft->second +
+                                             u * topRight->second) *
+                                                    topWeight +
+                                                ((1.0 - u) *
+                                                     bottomLeft->second +
+                                                 u * bottomRight->second) *
+                                                    bottomWeight});
+                                    if (refine)
+                                    {
+                                        break;
+                                    }
+                                }
+                            }
                         }
                     }
                     if (!refine)
@@ -232,19 +288,26 @@ namespace mwg
         {
             std::shared_ptr<const TileImage> image;
             std::uint64_t lastUse = 0;
+            bool cacheable = false;
+            std::int64_t expiresAt = 0;
         };
 
         struct State
         {
             std::mutex mutex;
             std::map<TileKey, CachedImage, TileKeyLess> images;
+            std::map<TileKey, rendering::TileRenderMesh, TileKeyLess> meshes;
             std::set<TileKey, TileKeyLess> requested;
             std::map<TileKey, std::int64_t, TileKeyLess> retryAfter;
+            std::set<TileKey, TileKeyLess> visibleKeys;
+            Projection meshProjection;
+            double meshMapUnitsPerPixel = 0.0;
             std::uint64_t useSequence = 0;
             std::size_t maximumBytes = 0;
             std::size_t cachedBytes = 0;
             std::int64_t retrySeconds = 60;
             bool visible = true;
+            bool updateWakePending = false;
             UpdateCallback updateCallback = nullptr;
             void* updateContext = nullptr;
         };
@@ -293,12 +356,21 @@ namespace mwg
 
         bool SetVisible(const bool visible) noexcept
         {
-            std::lock_guard lock(state->mutex);
-            if (state->visible == visible)
             {
-                return false;
+                std::lock_guard lock(state->mutex);
+                if (state->visible == visible)
+                {
+                    return false;
+                }
+                state->visible = visible;
             }
-            state->visible = visible;
+            if (!visible)
+            {
+                manager.CancelAll();
+                const std::lock_guard lock(state->mutex);
+                state->requested.clear();
+                state->visibleKeys.clear();
+            }
             return true;
         }
 
@@ -387,9 +459,100 @@ namespace mwg
                     });
                 coordinates.resize(options.maximumVisibleTiles);
             }
+            std::set<TileKey, TileKeyLess> visibleKeys;
+            for (const TileCoordinate& coordinate : coordinates)
+            {
+                if (provider.TileExtent(coordinate).has_value())
+                {
+                    visibleKeys.emplace(
+                        std::string(provider.Id()), coordinate);
+                }
+            }
             const std::int64_t now =
                 std::chrono::duration_cast<std::chrono::seconds>(
-                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                    std::chrono::system_clock::now().time_since_epoch()).count();
+            bool visibleSetChanged = false;
+            {
+                std::lock_guard lock(state->mutex);
+                state->updateWakePending = false;
+                visibleSetChanged = state->visibleKeys != visibleKeys;
+                if (visibleSetChanged)
+                {
+                    state->visibleKeys = visibleKeys;
+                    for (auto image = state->images.begin();
+                         image != state->images.end();)
+                    {
+                        if (!image->second.cacheable &&
+                            state->visibleKeys.find(image->first) ==
+                                state->visibleKeys.end())
+                        {
+                            state->cachedBytes -=
+                                image->second.image->ByteSize();
+                            image = state->images.erase(image);
+                        }
+                        else
+                        {
+                            ++image;
+                        }
+                    }
+                    for (auto mesh = state->meshes.begin();
+                         mesh != state->meshes.end();)
+                    {
+                        if (state->visibleKeys.find(mesh->first) ==
+                            state->visibleKeys.end())
+                        {
+                            mesh = state->meshes.erase(mesh);
+                        }
+                        else
+                        {
+                            ++mesh;
+                        }
+                    }
+                }
+                for (auto retry = state->retryAfter.begin();
+                     retry != state->retryAfter.end();)
+                {
+                    if (retry->second <= now)
+                    {
+                        retry = state->retryAfter.erase(retry);
+                    }
+                    else
+                    {
+                        ++retry;
+                    }
+                }
+                while (state->retryAfter.size() > kMaximumFailureRecords)
+                {
+                    const auto oldest = std::min_element(
+                        state->retryAfter.begin(),
+                        state->retryAfter.end(),
+                        [](const auto& left, const auto& right)
+                        {
+                            return left.second < right.second;
+                        });
+                    state->retryAfter.erase(oldest);
+                }
+                if (state->meshProjection.IsEmpty() ||
+                    !state->meshProjection.IsSame(displayProjection) ||
+                    state->meshMapUnitsPerPixel != *resolution)
+                {
+                    state->meshes.clear();
+                    state->meshProjection = displayProjection;
+                    state->meshMapUnitsPerPixel = *resolution;
+                }
+            }
+            if (visibleSetChanged)
+            {
+                manager.CancelAll();
+                const std::lock_guard lock(state->mutex);
+                state->requested.clear();
+            }
+
+            std::optional<ProjectionTransform> transform;
+            if (!sameProjection)
+            {
+                transform = providerProjection.TransformTo(displayProjection);
+            }
             std::vector<TileRequest> requests;
             requests.reserve(coordinates.size());
             for (const TileCoordinate& coordinate : coordinates)
@@ -402,16 +565,25 @@ namespace mwg
                 const TileKey key{std::string(provider.Id()), coordinate};
                 bool available = false;
                 bool request = false;
+                bool refresh = false;
+                std::shared_ptr<const TileImage> image;
                 {
                     std::lock_guard lock(state->mutex);
                     const auto cached = state->images.find(key);
-                    available = cached != state->images.end() &&
-                                IsUsableImage(*cached->second.image);
+                    if (cached != state->images.end() &&
+                        IsUsableImage(*cached->second.image))
+                    {
+                        image = cached->second.image;
+                        available = true;
+                        refresh = !cached->second.cacheable ||
+                                  cached->second.expiresAt <= now;
+                    }
                     if (available)
                     {
                         cached->second.lastUse = ++state->useSequence;
                     }
-                    else if (state->requested.find(key) ==
+                    if ((!available || refresh) &&
+                        state->requested.find(key) ==
                                  state->requested.end())
                     {
                         const auto retry = state->retryAfter.find(key);
@@ -428,7 +600,7 @@ namespace mwg
                     }
                 }
 
-                if (!available && request)
+                if (request)
                 {
                     const double dx = extent->CenterX() - providerExtent.CenterX();
                     const double dy = extent->CenterY() - providerExtent.CenterY();
@@ -439,22 +611,29 @@ namespace mwg
                     continue;
                 }
 
-                std::shared_ptr<const TileImage> image;
+                std::optional<rendering::TileRenderMesh> mesh;
                 {
                     const std::lock_guard lock(state->mutex);
-                    image = state->images.find(key)->second.image;
+                    const auto cachedMesh = state->meshes.find(key);
+                    if (cachedMesh != state->meshes.end())
+                    {
+                        mesh = cachedMesh->second;
+                    }
                 }
-                std::optional<ProjectionTransform> transform;
-                if (!sameProjection)
+                if (!mesh.has_value())
                 {
-                    transform = providerProjection.TransformTo(displayProjection);
+                    mesh = BuildMesh(
+                        *extent,
+                        transform,
+                        options.reprojectionErrorPixels,
+                        options.maximumReprojectionDepth,
+                        *resolution);
+                    if (mesh.has_value())
+                    {
+                        const std::lock_guard lock(state->mutex);
+                        state->meshes.insert_or_assign(key, *mesh);
+                    }
                 }
-                auto mesh = BuildMesh(
-                    *extent,
-                    transform,
-                    options.reprojectionErrorPixels,
-                    options.maximumReprojectionDepth,
-                    *resolution);
                 if (mesh.has_value())
                 {
                     scene->tiles.push_back(
@@ -477,15 +656,25 @@ namespace mwg
                             {
                                 return;
                             }
-                            bool wake = false;
+                            bool changed = false;
+                            bool shouldWake = false;
                             UpdateCallback callback = nullptr;
                             void* context = nullptr;
                             {
                                 const std::lock_guard lock(owner->mutex);
                                 owner->requested.erase(result.key);
-                                if (result.image && IsUsableImage(*result.image))
+                                if (result.image &&
+                                    IsUsableImage(*result.image) &&
+                                    (result.cacheable ||
+                                     owner->visibleKeys.find(result.key) !=
+                                         owner->visibleKeys.end()))
                                 {
                                     auto existing = owner->images.find(result.key);
+                                    changed =
+                                        existing == owner->images.end() ||
+                                        !ImagesEqual(
+                                            *existing->second.image,
+                                            *result.image);
                                     if (existing == owner->images.end())
                                     {
                                         owner->cachedBytes += result.image->ByteSize();
@@ -497,7 +686,10 @@ namespace mwg
                                         owner->cachedBytes += result.image->ByteSize();
                                     }
                                     owner->images[result.key] =
-                                        {result.image, ++owner->useSequence};
+                                        {result.image,
+                                         ++owner->useSequence,
+                                         result.cacheable,
+                                         result.expiresAt};
                                     while (owner->cachedBytes > owner->maximumBytes &&
                                            owner->images.size() > 1U)
                                     {
@@ -517,24 +709,46 @@ namespace mwg
                                         owner->images.erase(oldest);
                                     }
                                     owner->retryAfter.erase(result.key);
-                                    wake = true;
                                 }
                                 else
                                 {
                                     const std::int64_t now =
                                         std::chrono::duration_cast<
                                             std::chrono::seconds>(
-                                                std::chrono::steady_clock::now()
+                                                std::chrono::system_clock::now()
                                                     .time_since_epoch()).count();
                                     owner->retryAfter[result.key] =
                                         now + owner->retrySeconds;
+                                    while (owner->retryAfter.size() >
+                                           kMaximumFailureRecords)
+                                    {
+                                        const auto oldest = std::min_element(
+                                            owner->retryAfter.begin(),
+                                            owner->retryAfter.end(),
+                                            [](const auto& left,
+                                               const auto& right)
+                                            {
+                                                return left.second <
+                                                       right.second;
+                                            });
+                                        owner->retryAfter.erase(oldest);
+                                    }
                                 }
                                 callback = owner->updateCallback;
                                 context = owner->updateContext;
+                                if (changed &&
+                                    callback != nullptr &&
+                                    !owner->updateWakePending)
+                                {
+                                    owner->updateWakePending = true;
+                                    shouldWake = true;
+                                }
                             }
-                            if (wake && callback != nullptr)
+                            if (shouldWake &&
+                                !callback(context))
                             {
-                                (void)callback(context);
+                                const std::lock_guard lock(owner->mutex);
+                                owner->updateWakePending = false;
                             }
                         });
                 }
@@ -565,8 +779,10 @@ namespace mwg
             manager.ClearCache();
             const std::lock_guard lock(state->mutex);
             state->images.clear();
+            state->meshes.clear();
             state->requested.clear();
             state->retryAfter.clear();
+            state->visibleKeys.clear();
             state->cachedBytes = 0;
         }
 

@@ -550,6 +550,8 @@ TEST(TileManager, DoesNotCacheNoStoreResponses)
     EXPECT_EQ(client->calls, 2);
     EXPECT_EQ(waiter.At(0).state, TileRequestState::Downloaded);
     EXPECT_EQ(waiter.At(1).state, TileRequestState::Downloaded);
+    EXPECT_FALSE(waiter.At(0).cacheable);
+    EXPECT_FALSE(waiter.At(1).cacheable);
 }
 
 TEST(TileManager, DoesNotKeepExpiredTilesInMemory)

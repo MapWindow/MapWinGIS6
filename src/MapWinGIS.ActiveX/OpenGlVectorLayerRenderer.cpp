@@ -63,6 +63,7 @@ namespace mwg::activex
         constexpr GLenum kArrayBuffer = 0x8892;
         constexpr GLenum kElementArrayBuffer = 0x8893;
         constexpr GLenum kStaticDraw = 0x88E4;
+        constexpr GLenum kClampToEdge = 0x812F;
         constexpr unsigned int kInitializationRetryDraws = 60;
         constexpr std::size_t kMaximumTileTextures = 256;
     }
@@ -3177,6 +3178,7 @@ namespace mwg::activex
             glEnable(GL_TEXTURE_2D);
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
             for (const rendering::TileRenderItem& tile : scene->tiles)
             {
                 if (tile.image == nullptr ||
@@ -3188,6 +3190,9 @@ namespace mwg::activex
                     static_cast<std::uint64_t>(tile.image->height) >
                         static_cast<std::uint64_t>(
                             std::numeric_limits<GLsizei>::max()) ||
+                    static_cast<std::size_t>(tile.image->width) >
+                        std::numeric_limits<std::size_t>::max() /
+                            static_cast<std::size_t>(tile.image->height) / 4U ||
                     tile.image->rgba.size() !=
                         static_cast<std::size_t>(tile.image->width) *
                             static_cast<std::size_t>(tile.image->height) * 4U ||
@@ -3208,7 +3213,8 @@ namespace mwg::activex
                     cached->image != tile.image)
                 {
                     glDeleteTextures(1, &cached->texture);
-                    cached = _tileTextureCache->entries.erase(cached);
+                    _tileTextureCache->entries.erase(cached);
+                    cached = _tileTextureCache->entries.end();
                 }
                 if (cached == _tileTextureCache->entries.end())
                 {
@@ -3236,8 +3242,10 @@ namespace mwg::activex
                     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+                    glTexParameteri(
+                        GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, kClampToEdge);
+                    glTexParameteri(
+                        GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, kClampToEdge);
                     glTexImage2D(
                         GL_TEXTURE_2D,
                         0,

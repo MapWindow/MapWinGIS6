@@ -6,8 +6,10 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -35,13 +37,14 @@ namespace
             ++calls;
             return {
                 .statusCode = 200,
-                .cacheControl = "max-age=86400",
+                .cacheControl = cacheControl,
                 .etag = "\"test\"",
                 .bytes = bytes};
         }
 
         std::atomic_int calls{0};
         std::vector<std::uint8_t> bytes;
+        std::string cacheControl = "max-age=86400";
     };
 
     struct UpdateCounter final
@@ -134,6 +137,21 @@ namespace
         }
         return counter.calls.load(std::memory_order_relaxed) > 0;
     }
+
+    [[nodiscard]] bool WaitForCalls(
+        const MockHttpClient& client,
+        const int expected,
+        const std::chrono::milliseconds timeout =
+            std::chrono::milliseconds(5000))
+    {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (client.calls.load(std::memory_order_relaxed) < expected &&
+               std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::yield();
+        }
+        return client.calls.load(std::memory_order_relaxed) >= expected;
+    }
 }
 
 TEST(TileLayerTest, RequestsAndPublishesDirectProjectionTiles)
@@ -141,8 +159,8 @@ TEST(TileLayerTest, RequestsAndPublishesDirectProjectionTiles)
     auto client = std::make_shared<MockHttpClient>();
     client->bytes = PngBytes();
     ASSERT_FALSE(client->bytes.empty());
-    TileLayer layer(TileProvider::OpenStreetMap("TileLayerTests"), {}, client);
     UpdateCounter updates;
+    TileLayer layer(TileProvider::OpenStreetMap("TileLayerTests"), {}, client);
     layer.SetUpdateCallback(&CountUpdate, &updates);
 
     Viewport viewport(256, 256);
@@ -167,11 +185,11 @@ TEST(TileLayerTest, BuildsAdaptiveMeshForReprojectedTiles)
     ASSERT_FALSE(client->bytes.empty());
     TileLayerOptions options;
     options.reprojectionErrorPixels = 0.1;
+    UpdateCounter updates;
     TileLayer layer(
         TileProvider::OpenStreetMap("TileLayerTests"),
         options,
         client);
-    UpdateCounter updates;
     layer.SetUpdateCallback(&CountUpdate, &updates);
 
     Viewport viewport(256, 256);
@@ -212,4 +230,71 @@ TEST(TileLayerTest, RejectsInvalidReprojectionConfiguration)
             options,
             std::make_shared<MockHttpClient>()),
         InvalidArgument);
+}
+
+TEST(TileLayerTest, RefinesWorldTileAtNonMidpointInteriorPositions)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->bytes = PngBytes();
+    ASSERT_FALSE(client->bytes.empty());
+    TileLayerOptions options;
+    options.reprojectionErrorPixels = 0.5;
+    UpdateCounter updates;
+    TileLayer layer(
+        TileProvider::OpenStreetMap("TileLayerTests"),
+        options,
+        client);
+    layer.SetUpdateCallback(&CountUpdate, &updates);
+
+    Viewport viewport(256, 100);
+    viewport.SetView({0.0, 0.0}, 360.0 / 256.0);
+    const Projection geographic = Projection::FromEpsg(4326);
+    (void)layer.Scene(viewport, geographic);
+    ASSERT_TRUE(WaitFor(updates));
+
+    const auto ready = layer.Scene(viewport, geographic);
+    ASSERT_FALSE(ready->tiles.empty());
+    const auto& vertices = ready->tiles.front().mesh.vertices;
+    const auto quarter = std::find_if(
+        vertices.begin(),
+        vertices.end(),
+        [](const rendering::TileRenderVertex& vertex)
+        {
+            return std::abs(vertex.u - 0.25F) <
+                       std::numeric_limits<float>::epsilon() &&
+                   std::abs(vertex.v - 0.25F) <
+                       std::numeric_limits<float>::epsilon();
+        });
+    ASSERT_NE(quarter, vertices.end());
+    EXPECT_NEAR(quarter->y, 66.51326044311186, 0.01);
+}
+
+TEST(TileLayerTest, DoesNotRetainNoStoreImageAfterViewportChange)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->bytes = PngBytes();
+    client->cacheControl = "no-store";
+    ASSERT_FALSE(client->bytes.empty());
+    UpdateCounter updates;
+    TileLayer layer(
+        TileProvider::OpenStreetMap("TileLayerTests"), {}, client);
+    layer.SetUpdateCallback(&CountUpdate, &updates);
+
+    Viewport viewport(64, 64);
+    viewport.SetView({0.0, 0.0}, 1.0);
+    (void)layer.Scene(viewport, Projection::FromEpsg(3857));
+    ASSERT_TRUE(WaitFor(updates));
+    ASSERT_FALSE(layer.Scene(
+        viewport, Projection::FromEpsg(3857))->tiles.empty());
+    ASSERT_TRUE(WaitForCalls(*client, 2));
+
+    viewport.SetView({1000000.0, 1000000.0}, 1.0);
+    EXPECT_TRUE(layer.Scene(
+        viewport, Projection::FromEpsg(3857))->Empty());
+    ASSERT_TRUE(WaitForCalls(*client, 3));
+
+    viewport.SetView({0.0, 0.0}, 1.0);
+    EXPECT_TRUE(layer.Scene(
+        viewport, Projection::FromEpsg(3857))->Empty());
+    ASSERT_TRUE(WaitForCalls(*client, 4));
 }

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <new>
 #include <stdexcept>
 #include <vector>
@@ -183,6 +184,24 @@ namespace mwg::activex
             [[nodiscard]] int Width() const noexcept { return _width; }
             [[nodiscard]] int Height() const noexcept { return _height; }
 
+            void Clear(const int width, const int height) noexcept
+            {
+                if (_pixels == nullptr || width <= 0 || height <= 0)
+                {
+                    return;
+                }
+                auto* row = static_cast<unsigned char*>(_pixels);
+                const std::size_t rowBytes =
+                    static_cast<std::size_t>(_width) * 4U;
+                const std::size_t clearBytes =
+                    static_cast<std::size_t>(width) * 4U;
+                for (int y = 0; y < height; ++y)
+                {
+                    std::fill_n(row, clearBytes, static_cast<unsigned char>(0));
+                    row += rowBytes;
+                }
+            }
+
         private:
             HDC _device{};
             int _width = 0;
@@ -194,6 +213,28 @@ namespace mwg::activex
 
         // GDI on Windows NT only accepts coordinates within a signed 27-bit range.
         constexpr double kMaximumGdiCoordinate = 134217727.0;
+
+        [[nodiscard]] int FloorToClampedInt(
+            const double value,
+            const int minimum,
+            const int maximum) noexcept
+        {
+            return static_cast<int>(std::floor(std::clamp(
+                value,
+                static_cast<double>(minimum),
+                static_cast<double>(maximum))));
+        }
+
+        [[nodiscard]] int CeilToClampedInt(
+            const double value,
+            const int minimum,
+            const int maximum) noexcept
+        {
+            return static_cast<int>(std::ceil(std::clamp(
+                value,
+                static_cast<double>(minimum),
+                static_cast<double>(maximum))));
+        }
 
         [[nodiscard]] bool IsUsableTile(const rendering::TileRenderItem& tile) noexcept
         {
@@ -255,6 +296,7 @@ namespace mwg::activex
             const double originY = static_cast<double>(bounds.top);
             try
             {
+                std::unique_ptr<TileBitmap> bitmap;
                 for (const rendering::TileRenderItem& tile : scene->tiles)
                 {
                     if (!IsUsableTile(tile))
@@ -296,32 +338,39 @@ namespace mwg::activex
                         minimumY = std::min(minimumY, vertex.y);
                         maximumY = std::max(maximumY, vertex.y);
                     }
-                    const int left = std::clamp(
-                        static_cast<int>(std::floor(minimumX)),
-                        static_cast<int>(bounds.left),
-                        static_cast<int>(bounds.right));
-                    const int top = std::clamp(
-                        static_cast<int>(std::floor(minimumY)),
-                        static_cast<int>(bounds.top),
-                        static_cast<int>(bounds.bottom));
-                    const int right = std::clamp(
-                        static_cast<int>(std::ceil(maximumX)),
-                        static_cast<int>(bounds.left),
-                        static_cast<int>(bounds.right));
-                    const int bottom = std::clamp(
-                        static_cast<int>(std::ceil(maximumY)),
-                        static_cast<int>(bounds.top),
-                        static_cast<int>(bounds.bottom));
+                    const int left = FloorToClampedInt(
+                        minimumX, bounds.left, bounds.right);
+                    const int top = FloorToClampedInt(
+                        minimumY, bounds.top, bounds.bottom);
+                    const int right = CeilToClampedInt(
+                        maximumX, bounds.left, bounds.right);
+                    const int bottom = CeilToClampedInt(
+                        maximumY, bounds.top, bounds.bottom);
                     if (right <= left || bottom <= top)
                     {
                         continue;
                     }
 
-                    TileBitmap bitmap(deviceContext, right - left, bottom - top);
-                    if (!bitmap.IsValid())
+                    const int tileWidth = right - left;
+                    const int tileHeight = bottom - top;
+                    if (bitmap == nullptr ||
+                        tileWidth > bitmap->Width() ||
+                        tileHeight > bitmap->Height())
                     {
-                        return E_OUTOFMEMORY;
+                        bitmap = std::make_unique<TileBitmap>(
+                            deviceContext,
+                            std::max(
+                                tileWidth,
+                                bitmap ? bitmap->Width() : 0),
+                            std::max(
+                                tileHeight,
+                                bitmap ? bitmap->Height() : 0));
+                        if (!bitmap->IsValid())
+                        {
+                            return E_OUTOFMEMORY;
+                        }
                     }
+                    bitmap->Clear(tileWidth, tileHeight);
                     for (std::size_t index = 0;
                          index < tile.mesh.indices.size();
                          index += 3U)
@@ -340,20 +389,28 @@ namespace mwg::activex
                         const DeviceTileVertex& c = vertices[indexC];
                         const int triangleLeft = std::max(
                             left,
-                            static_cast<int>(std::floor(
-                                std::min({a.x, b.x, c.x}))));
+                            FloorToClampedInt(
+                                std::min({a.x, b.x, c.x}),
+                                left,
+                                right));
                         const int triangleTop = std::max(
                             top,
-                            static_cast<int>(std::floor(
-                                std::min({a.y, b.y, c.y}))));
+                            FloorToClampedInt(
+                                std::min({a.y, b.y, c.y}),
+                                top,
+                                bottom));
                         const int triangleRight = std::min(
                             right,
-                            static_cast<int>(std::ceil(
-                                std::max({a.x, b.x, c.x}))));
+                            CeilToClampedInt(
+                                std::max({a.x, b.x, c.x}),
+                                left,
+                                right));
                         const int triangleBottom = std::min(
                             bottom,
-                            static_cast<int>(std::ceil(
-                                std::max({a.y, b.y, c.y}))));
+                            CeilToClampedInt(
+                                std::max({a.y, b.y, c.y}),
+                                top,
+                                bottom));
                         for (int y = triangleTop; y < triangleBottom; ++y)
                         {
                             for (int x = triangleLeft; x < triangleRight; ++x)
@@ -387,11 +444,11 @@ namespace mwg::activex
                                     1.0);
                                 const std::size_t sourceX = std::min(
                                     static_cast<std::size_t>(
-                                        u * static_cast<double>(tile.image->width - 1U)),
+                                        u * static_cast<double>(tile.image->width)),
                                     static_cast<std::size_t>(tile.image->width - 1U));
                                 const std::size_t sourceY = std::min(
                                     static_cast<std::size_t>(
-                                        v * static_cast<double>(tile.image->height - 1U)),
+                                        v * static_cast<double>(tile.image->height)),
                                     static_cast<std::size_t>(tile.image->height - 1U));
                                 const std::size_t sourceOffset =
                                     (sourceY * tile.image->width + sourceX) * 4U;
@@ -403,10 +460,10 @@ namespace mwg::activex
                                 }
                                 const std::size_t destinationOffset =
                                     (static_cast<std::size_t>(y - top) *
-                                         static_cast<std::size_t>(bitmap.Width()) +
+                                         static_cast<std::size_t>(bitmap->Width()) +
                                      static_cast<std::size_t>(x - left)) * 4U;
                                 unsigned char* const destination =
-                                    bitmap.Pixels() + destinationOffset;
+                                    bitmap->Pixels() + destinationOffset;
                                 destination[0] =
                                     static_cast<unsigned char>(
                                         static_cast<unsigned int>(
@@ -436,13 +493,13 @@ namespace mwg::activex
                             deviceContext,
                             left,
                             top,
-                            bitmap.Width(),
-                            bitmap.Height(),
-                            bitmap.Get(),
+                            tileWidth,
+                            tileHeight,
+                            bitmap->Get(),
                             0,
                             0,
-                            bitmap.Width(),
-                            bitmap.Height(),
+                            tileWidth,
+                            tileHeight,
                             blend) == 0)
                     {
                         return E_FAIL;

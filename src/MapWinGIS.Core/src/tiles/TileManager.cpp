@@ -258,6 +258,7 @@ namespace mwg
                 CancelAll();
                 const std::lock_guard cacheLock(cacheMutex);
                 memoryCache.Clear();
+                memoryMetadata.clear();
                 if (diskCache)
                     diskCache->Clear();
             }
@@ -370,6 +371,16 @@ namespace mwg
                 return memoryCache.GetFresh(key, now);
             }
 
+            [[nodiscard]] std::int64_t GetMemoryExpiration(
+                const TileKey& key) noexcept
+            {
+                const std::lock_guard cacheLock(cacheMutex);
+                const auto metadata = memoryMetadata.find(key);
+                return metadata == memoryMetadata.end()
+                    ? 0
+                    : metadata->second;
+            }
+
             void Commit(
                 const TileKey& key,
                 const TileDownload& download,
@@ -402,6 +413,11 @@ namespace mwg
                 {
                     memoryCache.Put(
                         key, image, download.metadata.expiresAt);
+                    memoryMetadata[key] = download.metadata.expiresAt;
+                }
+                else
+                {
+                    memoryMetadata.erase(key);
                 }
             }
 
@@ -468,6 +484,8 @@ namespace mwg
                         if (cancellation.IsCancellationRequested())
                             return result;
                         result.state = TileRequestState::MemoryCacheHit;
+                        result.cacheable = true;
+                        result.expiresAt = GetMemoryExpiration(key);
                         result.image = std::move(image);
                         ClearFailure(key);
                         return result;
@@ -502,6 +520,8 @@ namespace mwg
                             return result;
                         result.image = cachedImage;
                         result.state = TileRequestState::DiskCacheHit;
+                        result.cacheable = true;
+                        result.expiresAt = cached->metadata.expiresAt;
                         const TileDownload download{
                             false, true, cachedImage, {}, cached->metadata};
                         Commit(key, download, cachedImage, {}, cancellation);
@@ -537,6 +557,8 @@ namespace mwg
                             return result;
                         result.image = std::move(download.image);
                         result.state = TileRequestState::Revalidated;
+                        result.cacheable = download.shouldCache;
+                        result.expiresAt = download.metadata.expiresAt;
                     }
                     else
                     {
@@ -547,6 +569,8 @@ namespace mwg
                             return result;
                         result.image = std::move(download.image);
                         result.state = TileRequestState::Downloaded;
+                        result.cacheable = download.shouldCache;
+                        result.expiresAt = download.metadata.expiresAt;
                     }
                     ClearFailure(key);
                     return result;
@@ -579,6 +603,8 @@ namespace mwg
             TileSource source;
             TileMemoryCache memoryCache;
             std::unique_ptr<TileDiskCache> diskCache;
+            std::unordered_map<TileKey, std::int64_t, TileKeyHash>
+                memoryMetadata;
 
             mutable std::mutex mutex;
             mutable std::recursive_mutex dispatchMutex;

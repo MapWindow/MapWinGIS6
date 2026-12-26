@@ -3697,8 +3697,15 @@ HRESULT CMapWinGISControl::OnDraw(ATL_DRAWINFO& drawInfo)
         try
         {
             (void)EnsureTileUpdateDispatch();
-            _view.EnableTileLayer();
-            const mwg::rendering::MapRenderScene& scene = _view.Scene();
+            const mwg::rendering::MapRenderScene& liveScene = _view.Scene();
+            mwg::rendering::MapRenderScene printScene;
+            const mwg::rendering::MapRenderScene* scene = &liveScene;
+            if (alternateSize)
+            {
+                printScene = liveScene;
+                printScene.backgroundTiles.reset();
+                scene = &printScene;
+            }
             // Printing and scaled draws use a snapshot, never the live viewport.
             mwg::Viewport viewport = _view.GetViewport();
             const mwg::Extent liveExtent = viewport.VisibleExtent();
@@ -3715,9 +3722,9 @@ HRESULT CMapWinGISControl::OnDraw(ATL_DRAWINFO& drawInfo)
                 (void)viewport.FitExtent(_view.GetMap().GetExtent(), mwg::MapView::kDefaultPadding);
             }
             const bool hasBackgroundTiles =
-                scene.backgroundTiles != nullptr &&
-                !scene.backgroundTiles->Empty();
-            if ((!scene.layers.empty() || hasBackgroundTiles) &&
+                scene->backgroundTiles != nullptr &&
+                !scene->backgroundTiles->Empty();
+            if ((!scene->layers.empty() || hasBackgroundTiles) &&
                 viewport.IsValid())
             {
                 if (useLayerCache && TryBlitCachedLayers(frameDc, viewport))
@@ -3727,7 +3734,7 @@ HRESULT CMapWinGISControl::OnDraw(ATL_DRAWINFO& drawInfo)
                 return DrawLayersAndUpdateCache(
                     frameDc,
                     frameBounds,
-                    scene,
+                    *scene,
                     viewport,
                     useLayerCache,
                     !alternateSize);
@@ -3735,8 +3742,8 @@ HRESULT CMapWinGISControl::OnDraw(ATL_DRAWINFO& drawInfo)
             if (!alternateSize)
             {
                 _renderer.MarkFrameNotRendered(
-                    scene.layers.empty()
-                        ? EmptySceneDiagnostic(scene)
+                    scene->layers.empty()
+                        ? EmptySceneDiagnostic(*scene)
                         : L"The view is not valid for rendering.");
             }
             return S_OK;

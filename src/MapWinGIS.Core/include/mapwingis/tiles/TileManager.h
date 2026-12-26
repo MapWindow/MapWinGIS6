@@ -51,6 +51,8 @@ namespace mwg
         TileKey key;
         TileRequestState state = TileRequestState::Failed;
         std::shared_ptr<const TileImage> image;
+        bool cacheable = false;
+        std::int64_t expiresAt = 0;
         std::string error;
     };
 
