@@ -75,6 +75,7 @@
     <ClCompile Include="ViewportTests.cpp" />
     <ClCompile Include="TestData.cpp" />
     <ClCompile Include="TileCacheTests.cpp" />
+    <ClCompile Include="TileLayerTests.cpp" />
     <ClCompile Include="TileManagerTests.cpp" />
     <ClCompile Include="TileProviderTests.cpp" />
     <ClCompile Include="VectorDatasetTests.cpp" />

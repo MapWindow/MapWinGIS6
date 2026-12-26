@@ -1,0 +1,625 @@
+// SPDX-License-Identifier: MPL-2.0
+
+/**
+ * @file TileLayer.cpp
+ * @brief Implements visible tile selection, request coordination, and
+ *        adaptive display-projection meshes for background raster tiles.
+ */
+#include "mapwingis/tiles/TileLayer.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <utility>
+
+#include "mapwingis/core/Error.h"
+
+namespace mwg
+{
+    namespace
+    {
+        struct TileKeyLess
+        {
+            [[nodiscard]] bool operator()(
+                const TileKey& left, const TileKey& right) const noexcept
+            {
+                if (left.providerId != right.providerId)
+                {
+                    return left.providerId < right.providerId;
+                }
+                if (left.coordinate.matrixLevel != right.coordinate.matrixLevel)
+                {
+                    return left.coordinate.matrixLevel <
+                           right.coordinate.matrixLevel;
+                }
+                if (left.coordinate.column != right.coordinate.column)
+                {
+                    return left.coordinate.column < right.coordinate.column;
+                }
+                return left.coordinate.row < right.coordinate.row;
+            }
+        };
+
+        [[nodiscard]] bool IsUsableImage(const TileImage& image) noexcept
+        {
+            return image.width > 0 && image.height > 0 &&
+                   static_cast<std::size_t>(image.width) <=
+                       std::numeric_limits<std::size_t>::max() /
+                           static_cast<std::size_t>(image.height) / 4U &&
+                   image.rgba.size() ==
+                       static_cast<std::size_t>(image.width) *
+                           static_cast<std::size_t>(image.height) * 4U;
+        }
+
+        [[nodiscard]] bool TransformPoint(
+            const std::optional<ProjectionTransform>& transform,
+            double& x,
+            double& y) noexcept
+        {
+            return !transform.has_value() || (*transform)(x, y);
+        }
+
+        [[nodiscard]] std::optional<rendering::TileRenderMesh> BuildMesh(
+            const Extent& sourceExtent,
+            const std::optional<ProjectionTransform>& transform,
+            const double reprojectionErrorPixels,
+            const int maximumReprojectionDepth,
+            const double mapUnitsPerPixel)
+        {
+            int depth = 0;
+            if (maximumReprojectionDepth == 0 || !transform.has_value())
+            {
+                depth = 0;
+            }
+            else
+            {
+                const double errorTolerance =
+                    reprojectionErrorPixels * mapUnitsPerPixel;
+                for (; depth < maximumReprojectionDepth; ++depth)
+                {
+                    const int divisions = 1 << depth;
+                    bool refine = false;
+                    for (int row = 0; row < divisions; ++row)
+                    {
+                        for (int column = 0; column < divisions; ++column)
+                        {
+                            auto transformed = [&](const double u, const double v)
+                            {
+                                double x =
+                                    sourceExtent.xMin + u * sourceExtent.Width();
+                                double y =
+                                    sourceExtent.yMax - v * sourceExtent.Height();
+                                if (!TransformPoint(transform, x, y))
+                                {
+                                    return std::optional<std::pair<double, double>>();
+                                }
+                                return std::optional<std::pair<double, double>>(
+                                    std::in_place, x, y);
+                            };
+
+                            const double u0 =
+                                static_cast<double>(column) /
+                                static_cast<double>(divisions);
+                            const double v0 =
+                                static_cast<double>(row) /
+                                static_cast<double>(divisions);
+                            const double u1 =
+                                static_cast<double>(column + 1) /
+                                static_cast<double>(divisions);
+                            const double v1 =
+                                static_cast<double>(row + 1) /
+                                static_cast<double>(divisions);
+                            const double um = (u0 + u1) * 0.5;
+                            const double vm = (v0 + v1) * 0.5;
+
+                            const auto topLeft = transformed(u0, v0);
+                            const auto topRight = transformed(u1, v0);
+                            const auto bottomLeft = transformed(u0, v1);
+                            const auto bottomRight = transformed(u1, v1);
+                            const auto top = transformed(um, v0);
+                            const auto right = transformed(u1, vm);
+                            const auto bottom = transformed(um, v1);
+                            const auto left = transformed(u0, vm);
+                            const auto center = transformed(um, vm);
+                            if (!topLeft || !topRight || !bottomLeft ||
+                                !bottomRight || !top || !right ||
+                                !bottom || !left || !center)
+                            {
+                                return std::nullopt;
+                            }
+
+                            const auto exceeds = [&](const auto& actual,
+                                                     const auto& expected)
+                            {
+                                const double dx = actual->first - expected.first;
+                                const double dy = actual->second - expected.second;
+                                return std::hypot(dx, dy) > errorTolerance;
+                            };
+                            refine |= exceeds(
+                                top,
+                                std::pair{
+                                    (topLeft->first + topRight->first) * 0.5,
+                                    (topLeft->second + topRight->second) * 0.5});
+                            refine |= exceeds(
+                                right,
+                                std::pair{
+                                    (topRight->first + bottomRight->first) * 0.5,
+                                    (topRight->second + bottomRight->second) * 0.5});
+                            refine |= exceeds(
+                                bottom,
+                                std::pair{
+                                    (bottomLeft->first + bottomRight->first) * 0.5,
+                                    (bottomLeft->second + bottomRight->second) * 0.5});
+                            refine |= exceeds(
+                                left,
+                                std::pair{
+                                    (topLeft->first + bottomLeft->first) * 0.5,
+                                    (topLeft->second + bottomLeft->second) * 0.5});
+                            refine |= exceeds(
+                                center,
+                                std::pair{
+                                    (topLeft->first + topRight->first +
+                                     bottomLeft->first + bottomRight->first) * 0.25,
+                                    (topLeft->second + topRight->second +
+                                     bottomLeft->second + bottomRight->second) * 0.25});
+                        }
+                    }
+                    if (!refine)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            const int divisions = 1 << depth;
+            rendering::TileRenderMesh mesh;
+            const std::size_t side =
+                static_cast<std::size_t>(divisions) + 1U;
+            mesh.vertices.reserve(side * side);
+            mesh.indices.reserve(
+                static_cast<std::size_t>(divisions) *
+                static_cast<std::size_t>(divisions) * 6U);
+            for (int row = 0; row <= divisions; ++row)
+            {
+                const double v =
+                    static_cast<double>(row) /
+                    static_cast<double>(divisions);
+                for (int column = 0; column <= divisions; ++column)
+                {
+                    const double u =
+                        static_cast<double>(column) /
+                        static_cast<double>(divisions);
+                    double x = sourceExtent.xMin + u * sourceExtent.Width();
+                    double y = sourceExtent.yMax - v * sourceExtent.Height();
+                    if (!TransformPoint(transform, x, y))
+                    {
+                        return std::nullopt;
+                    }
+                    mesh.vertices.push_back(
+                        {x, y, static_cast<float>(u), static_cast<float>(v)});
+                }
+            }
+            for (int row = 0; row < divisions; ++row)
+            {
+                for (int column = 0; column < divisions; ++column)
+                {
+                    const auto topLeft = static_cast<std::uint32_t>(
+                        static_cast<std::size_t>(row) * side +
+                        static_cast<std::size_t>(column));
+                    const auto topRight = topLeft + 1U;
+                    const auto bottomLeft =
+                        topLeft + static_cast<std::uint32_t>(side);
+                    const auto bottomRight = bottomLeft + 1U;
+                    mesh.indices.insert(
+                        mesh.indices.end(),
+                        {topLeft, bottomLeft, topRight,
+                         topRight, bottomLeft, bottomRight});
+                }
+            }
+            return mesh;
+        }
+    }
+
+    class TileLayer::Impl
+    {
+        struct CachedImage
+        {
+            std::shared_ptr<const TileImage> image;
+            std::uint64_t lastUse = 0;
+        };
+
+        struct State
+        {
+            std::mutex mutex;
+            std::map<TileKey, CachedImage, TileKeyLess> images;
+            std::set<TileKey, TileKeyLess> requested;
+            std::map<TileKey, std::int64_t, TileKeyLess> retryAfter;
+            std::uint64_t useSequence = 0;
+            std::size_t maximumBytes = 0;
+            std::size_t cachedBytes = 0;
+            std::int64_t retrySeconds = 60;
+            bool visible = true;
+            UpdateCallback updateCallback = nullptr;
+            void* updateContext = nullptr;
+        };
+
+    public:
+        Impl(
+            TileProvider providerValue,
+            TileLayerOptions optionsValue,
+            std::shared_ptr<TileHttpClient> httpClient)
+            : provider(std::move(providerValue)),
+              options(std::move(optionsValue)),
+              state(std::make_shared<State>()),
+              manager(provider, options.manager, std::move(httpClient))
+        {
+            state->maximumBytes = options.manager.memoryCacheBytes;
+            state->retrySeconds = options.manager.failedRequestRetrySeconds;
+            if (!std::isfinite(options.reprojectionErrorPixels) ||
+                options.reprojectionErrorPixels <= 0.0)
+            {
+                throw InvalidArgument(
+                    "Tile reprojection error tolerance must be finite and positive");
+            }
+            if (options.maximumReprojectionDepth < 0 ||
+                options.maximumReprojectionDepth > 6)
+            {
+                throw InvalidArgument(
+                    "Tile reprojection depth must be between 0 and 6");
+            }
+            if (options.maximumVisibleTiles == 0)
+            {
+                throw InvalidArgument(
+                    "Tile layer visible tile limit must be positive");
+            }
+        }
+
+        ~Impl()
+        {
+            manager.CancelAll();
+        }
+
+        [[nodiscard]] bool IsVisible() const noexcept
+        {
+            const std::lock_guard lock(state->mutex);
+            return state->visible;
+        }
+
+        bool SetVisible(const bool visible) noexcept
+        {
+            std::lock_guard lock(state->mutex);
+            if (state->visible == visible)
+            {
+                return false;
+            }
+            state->visible = visible;
+            return true;
+        }
+
+        void SetUpdateCallback(
+            const UpdateCallback callback,
+            void* const context) noexcept
+        {
+            const std::lock_guard lock(state->mutex);
+            state->updateCallback = callback;
+            state->updateContext = context;
+        }
+
+        [[nodiscard]] std::shared_ptr<const rendering::TileRenderScene> Scene(
+            const Viewport& viewport,
+            const Projection& displayProjection)
+        {
+            auto scene = std::make_shared<rendering::TileRenderScene>();
+            {
+                const std::lock_guard lock(state->mutex);
+                if (!state->visible || !viewport.IsValid() ||
+                    displayProjection.IsEmpty())
+                {
+                    return scene;
+                }
+            }
+
+            const Projection providerProjection =
+                Projection::FromEpsg(provider.ProjectionEpsg());
+            const bool sameProjection = providerProjection.IsSame(displayProjection);
+            Extent providerExtent;
+            const Extent displayExtent = viewport.VisibleExtent();
+            if (sameProjection)
+            {
+                providerExtent = displayExtent;
+            }
+            else if (!displayProjection.TransformTo(providerProjection)
+                         .TransformBounds(displayExtent, providerExtent))
+            {
+                return scene;
+            }
+
+            const std::optional<double> resolution = viewport.Resolution();
+            if (!resolution.has_value())
+            {
+                return scene;
+            }
+            const double providerResolution =
+                std::max(providerExtent.Width() /
+                             static_cast<double>(viewport.Width()),
+                         providerExtent.Height() /
+                             static_cast<double>(viewport.Height()));
+            const auto level = provider.BestMatrixLevel(providerResolution);
+            if (!level.has_value())
+            {
+                return scene;
+            }
+            std::vector<TileCoordinate> coordinates =
+                provider.VisibleCoordinates(*level, providerExtent);
+            if (coordinates.size() > options.maximumVisibleTiles)
+            {
+                const std::pair<double, double> providerExtentCenter{
+                    providerExtent.CenterX(), providerExtent.CenterY()};
+                const auto distanceFromCenter =
+                    [this, providerExtentCenter](
+                        const TileCoordinate& coordinate)
+                    {
+                        const auto extent = provider.TileExtent(coordinate);
+                        if (!extent.has_value())
+                        {
+                            return std::numeric_limits<double>::infinity();
+                        }
+                        const double dx =
+                            extent->CenterX() - providerExtentCenter.first;
+                        const double dy =
+                            extent->CenterY() - providerExtentCenter.second;
+                        return dx * dx + dy * dy;
+                    };
+                std::sort(
+                    coordinates.begin(),
+                    coordinates.end(),
+                    [&distanceFromCenter](const TileCoordinate& left,
+                                          const TileCoordinate& right)
+                    {
+                        return distanceFromCenter(left) <
+                               distanceFromCenter(right);
+                    });
+                coordinates.resize(options.maximumVisibleTiles);
+            }
+            const std::int64_t now =
+                std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+            std::vector<TileRequest> requests;
+            requests.reserve(coordinates.size());
+            for (const TileCoordinate& coordinate : coordinates)
+            {
+                const auto extent = provider.TileExtent(coordinate);
+                if (!extent.has_value())
+                {
+                    continue;
+                }
+                const TileKey key{std::string(provider.Id()), coordinate};
+                bool available = false;
+                bool request = false;
+                {
+                    std::lock_guard lock(state->mutex);
+                    const auto cached = state->images.find(key);
+                    available = cached != state->images.end() &&
+                                IsUsableImage(*cached->second.image);
+                    if (available)
+                    {
+                        cached->second.lastUse = ++state->useSequence;
+                    }
+                    else if (state->requested.find(key) ==
+                                 state->requested.end())
+                    {
+                        const auto retry = state->retryAfter.find(key);
+                        if (retry == state->retryAfter.end() ||
+                            retry->second <= now)
+                        {
+                            state->requested.insert(key);
+                            request = true;
+                            if (retry != state->retryAfter.end())
+                            {
+                                state->retryAfter.erase(retry);
+                            }
+                        }
+                    }
+                }
+
+                if (!available && request)
+                {
+                    const double dx = extent->CenterX() - providerExtent.CenterX();
+                    const double dy = extent->CenterY() - providerExtent.CenterY();
+                    requests.push_back({coordinate, dx * dx + dy * dy});
+                }
+                if (!available)
+                {
+                    continue;
+                }
+
+                std::shared_ptr<const TileImage> image;
+                {
+                    const std::lock_guard lock(state->mutex);
+                    image = state->images.find(key)->second.image;
+                }
+                std::optional<ProjectionTransform> transform;
+                if (!sameProjection)
+                {
+                    transform = providerProjection.TransformTo(displayProjection);
+                }
+                auto mesh = BuildMesh(
+                    *extent,
+                    transform,
+                    options.reprojectionErrorPixels,
+                    options.maximumReprojectionDepth,
+                    *resolution);
+                if (mesh.has_value())
+                {
+                    scene->tiles.push_back(
+                        rendering::TileRenderItem{
+                            key, std::move(image), std::move(*mesh)});
+                }
+            }
+
+            if (!requests.empty())
+            {
+                const std::weak_ptr<State> weak = state;
+                try
+                {
+                    manager.RequestTiles(
+                        requests,
+                        [weak](const TileRequestResult& result)
+                        {
+                            const auto owner = weak.lock();
+                            if (!owner)
+                            {
+                                return;
+                            }
+                            bool wake = false;
+                            UpdateCallback callback = nullptr;
+                            void* context = nullptr;
+                            {
+                                const std::lock_guard lock(owner->mutex);
+                                owner->requested.erase(result.key);
+                                if (result.image && IsUsableImage(*result.image))
+                                {
+                                    auto existing = owner->images.find(result.key);
+                                    if (existing == owner->images.end())
+                                    {
+                                        owner->cachedBytes += result.image->ByteSize();
+                                    }
+                                    else
+                                    {
+                                        owner->cachedBytes -=
+                                            existing->second.image->ByteSize();
+                                        owner->cachedBytes += result.image->ByteSize();
+                                    }
+                                    owner->images[result.key] =
+                                        {result.image, ++owner->useSequence};
+                                    while (owner->cachedBytes > owner->maximumBytes &&
+                                           owner->images.size() > 1U)
+                                    {
+                                        auto oldest = owner->images.begin();
+                                        for (auto candidate = owner->images.begin();
+                                             candidate != owner->images.end();
+                                             ++candidate)
+                                        {
+                                            if (candidate->second.lastUse <
+                                                oldest->second.lastUse)
+                                            {
+                                                oldest = candidate;
+                                            }
+                                        }
+                                        owner->cachedBytes -=
+                                            oldest->second.image->ByteSize();
+                                        owner->images.erase(oldest);
+                                    }
+                                    owner->retryAfter.erase(result.key);
+                                    wake = true;
+                                }
+                                else
+                                {
+                                    const std::int64_t now =
+                                        std::chrono::duration_cast<
+                                            std::chrono::seconds>(
+                                                std::chrono::steady_clock::now()
+                                                    .time_since_epoch()).count();
+                                    owner->retryAfter[result.key] =
+                                        now + owner->retrySeconds;
+                                }
+                                callback = owner->updateCallback;
+                                context = owner->updateContext;
+                            }
+                            if (wake && callback != nullptr)
+                            {
+                                (void)callback(context);
+                            }
+                        });
+                }
+                catch (...)
+                {
+                    const std::lock_guard lock(state->mutex);
+                    for (const TileRequest& request : requests)
+                    {
+                        state->requested.erase(
+                            TileKey{std::string(provider.Id()), request.coordinate});
+                    }
+                    throw;
+                }
+            }
+            return scene;
+        }
+
+        void CancelPending() noexcept
+        {
+            manager.CancelAll();
+            const std::lock_guard lock(state->mutex);
+            state->requested.clear();
+            state->retryAfter.clear();
+        }
+
+        void ClearCache()
+        {
+            manager.ClearCache();
+            const std::lock_guard lock(state->mutex);
+            state->images.clear();
+            state->requested.clear();
+            state->retryAfter.clear();
+            state->cachedBytes = 0;
+        }
+
+        TileProvider provider;
+        TileLayerOptions options;
+        std::shared_ptr<State> state;
+        TileManager manager;
+    };
+
+    TileLayer::TileLayer(
+        TileProvider provider,
+        TileLayerOptions options,
+        std::shared_ptr<TileHttpClient> httpClient)
+        : _impl(std::make_unique<Impl>(
+              std::move(provider),
+              std::move(options),
+              std::move(httpClient)))
+    {
+    }
+
+    TileLayer::~TileLayer() = default;
+
+    bool TileLayer::IsVisible() const noexcept
+    {
+        return _impl->IsVisible();
+    }
+
+    bool TileLayer::SetVisible(const bool visible) noexcept
+    {
+        return _impl->SetVisible(visible);
+    }
+
+    void TileLayer::SetUpdateCallback(
+        const UpdateCallback callback,
+        void* const context) noexcept
+    {
+        _impl->SetUpdateCallback(callback, context);
+    }
+
+    std::shared_ptr<const rendering::TileRenderScene> TileLayer::Scene(
+        const Viewport& viewport,
+        const Projection& displayProjection)
+    {
+        return _impl->Scene(viewport, displayProjection);
+    }
+
+    void TileLayer::CancelPending() noexcept
+    {
+        _impl->CancelPending();
+    }
+
+    void TileLayer::ClearCache()
+    {
+        _impl->ClearCache();
+    }
+}

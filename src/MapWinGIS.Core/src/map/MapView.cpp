@@ -34,6 +34,7 @@ namespace mwg
                 throw InvalidArgument("Zoom factor must be a finite number above 1");
             }
         }
+
     }
 
     class MapView::Impl
@@ -126,6 +127,11 @@ namespace mwg
 
         Map _map;
         Viewport _viewport;
+        std::unique_ptr<TileLayer> _tileLayer;
+        TileLayer::UpdateCallback _tileUpdateCallback = nullptr;
+        void* _tileUpdateContext = nullptr;
+        bool _tileLayerVisible = true;
+        bool _tileLayerEnabled = false;
         std::map<LayerId, CachedLayerScene> _layerScenes;
         rendering::MapRenderScene _scene;
         bool _sceneStale = false;
@@ -149,13 +155,79 @@ namespace mwg
         return _impl->_viewport;
     }
 
+    bool MapView::SetTileLayerVisible(const bool visible) noexcept
+    {
+        if (_impl->_tileLayerVisible == visible)
+        {
+            return false;
+        }
+        _impl->_tileLayerVisible = visible;
+        if (_impl->_tileLayer)
+        {
+            (void)_impl->_tileLayer->SetVisible(visible);
+            if (!visible)
+            {
+                _impl->_tileLayer->CancelPending();
+            }
+        }
+        _impl->_scene.backgroundTiles.reset();
+        return true;
+    }
+
+    void MapView::EnableTileLayer() noexcept
+    {
+        _impl->_tileLayerEnabled = true;
+    }
+
+    bool MapView::IsTileLayerVisible() const noexcept
+    {
+        return _impl->_tileLayerVisible;
+    }
+
+    void MapView::SetTileUpdateCallback(
+        const TileLayer::UpdateCallback callback,
+        void* const context) noexcept
+    {
+        _impl->_tileUpdateCallback = callback;
+        _impl->_tileUpdateContext = context;
+        if (_impl->_tileLayer)
+        {
+            _impl->_tileLayer->SetUpdateCallback(callback, context);
+        }
+    }
+
+    void MapView::ClearTileCache()
+    {
+        if (_impl->_tileLayer)
+        {
+            _impl->_tileLayer->ClearCache();
+            _impl->_scene.backgroundTiles.reset();
+        }
+    }
+
+    void MapView::CancelTileRequests() noexcept
+    {
+        if (_impl->_tileLayer)
+        {
+            _impl->_tileLayer->CancelPending();
+        }
+    }
+
     void MapView::SetProjection(mwg::Projection projection)
     {
+        if (_impl->_tileLayer)
+        {
+            _impl->_tileLayer->CancelPending();
+        }
         _impl->_map.SetProjection(std::move(projection));
     }
 
     void MapView::ClearProjection() noexcept
     {
+        if (_impl->_tileLayer)
+        {
+            _impl->_tileLayer->CancelPending();
+        }
         _impl->_map.ClearProjection();
     }
 
@@ -516,6 +588,29 @@ namespace mwg
             }
             diagnostics::PerformanceDiagnostics::IncrementCounter(
                 diagnostics::PerformanceCounter::SceneCacheHits, hits);
+        }
+        const std::optional<mwg::Projection>& projection =
+            _impl->_map.Projection();
+        if (_impl->_tileLayerEnabled &&
+            _impl->_tileLayerVisible &&
+            projection.has_value() &&
+            _impl->_viewport.IsValid())
+        {
+            if (!_impl->_tileLayer)
+            {
+                _impl->_tileLayer = std::make_unique<TileLayer>(
+                    TileProvider::OpenStreetMap(
+                        "MapWinGIS6/6.0 (OpenStreetMap interactive map)"));
+                _impl->_tileLayer->SetUpdateCallback(
+                    _impl->_tileUpdateCallback,
+                    _impl->_tileUpdateContext);
+            }
+            _impl->_scene.backgroundTiles =
+                _impl->_tileLayer->Scene(_impl->_viewport, *projection);
+        }
+        else
+        {
+            _impl->_scene.backgroundTiles.reset();
         }
         return _impl->_scene;
     }

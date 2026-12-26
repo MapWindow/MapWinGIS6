@@ -2,7 +2,7 @@
 
 /**
  * @file GdiVectorLayerRenderer.cpp
- * @brief Draws point, polyline, and polygon scenes into a Windows GDI device context.
+ * @brief Draws raster tiles and vector scenes into a Windows GDI device context.
  *
  * Transforms every layer through the same Core viewport and paints circular
  * point symbols, polygon fills and outlines, and solid polyline strokes
@@ -19,6 +19,8 @@
 
 #include "ViewTransform.h"
 #include "mapwingis/diagnostics/PerformanceDiagnostics.h"
+
+#pragma comment(lib, "msimg32.lib")
 
 namespace mwg::activex
 {
@@ -98,8 +100,365 @@ namespace mwg::activex
             HGDIOBJ _previous;
         };
 
+        struct DeviceTileVertex final
+        {
+            double x = 0.0;
+            double y = 0.0;
+            float u = 0.0F;
+            float v = 0.0F;
+        };
+
+        class TileBitmap final
+        {
+        public:
+            TileBitmap(const HDC target, const int width, const int height)
+                : _device(CreateCompatibleDC(target)), _width(width), _height(height)
+            {
+                if (_device == nullptr || width <= 0 || height <= 0)
+                {
+                    return;
+                }
+                BITMAPINFO info{};
+                info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                info.bmiHeader.biWidth = width;
+                info.bmiHeader.biHeight = -height;
+                info.bmiHeader.biPlanes = 1;
+                info.bmiHeader.biBitCount = 32;
+                info.bmiHeader.biCompression = BI_RGB;
+                _bitmap = CreateDIBSection(
+                    _device,
+                    &info,
+                    DIB_RGB_COLORS,
+                    &_pixels,
+                    nullptr,
+                    0);
+                if (_bitmap == nullptr)
+                {
+                    return;
+                }
+                _previous = SelectObject(_device, _bitmap);
+                if (_previous == nullptr || _previous == HGDI_ERROR)
+                {
+                    _pixels = nullptr;
+                    return;
+                }
+                std::fill_n(
+                    static_cast<unsigned char*>(_pixels),
+                    static_cast<std::size_t>(width) *
+                        static_cast<std::size_t>(height) * 4U,
+                    static_cast<unsigned char>(0));
+            }
+
+            ~TileBitmap()
+            {
+                if (_previous != nullptr && _previous != HGDI_ERROR)
+                {
+                    SelectObject(_device, _previous);
+                }
+                if (_bitmap != nullptr)
+                {
+                    DeleteObject(_bitmap);
+                }
+                if (_device != nullptr)
+                {
+                    DeleteDC(_device);
+                }
+            }
+
+            [[nodiscard]] bool IsValid() const noexcept
+            {
+                return _pixels != nullptr;
+            }
+
+            [[nodiscard]] HDC Get() const noexcept
+            {
+                return _device;
+            }
+
+            [[nodiscard]] unsigned char* Pixels() const noexcept
+            {
+                return static_cast<unsigned char*>(_pixels);
+            }
+
+            [[nodiscard]] int Width() const noexcept { return _width; }
+            [[nodiscard]] int Height() const noexcept { return _height; }
+
+        private:
+            HDC _device{};
+            int _width = 0;
+            int _height = 0;
+            HBITMAP _bitmap{};
+            HGDIOBJ _previous{};
+            void* _pixels = nullptr;
+        };
+
         // GDI on Windows NT only accepts coordinates within a signed 27-bit range.
         constexpr double kMaximumGdiCoordinate = 134217727.0;
+
+        [[nodiscard]] bool IsUsableTile(const rendering::TileRenderItem& tile) noexcept
+        {
+            return tile.image != nullptr &&
+                   tile.image->width > 0 &&
+                   tile.image->height > 0 &&
+                   static_cast<std::size_t>(tile.image->width) <=
+                       std::numeric_limits<std::size_t>::max() /
+                           static_cast<std::size_t>(tile.image->height) / 4U &&
+                   tile.image->rgba.size() ==
+                       static_cast<std::size_t>(tile.image->width) *
+                           static_cast<std::size_t>(tile.image->height) * 4U &&
+                   !tile.mesh.vertices.empty() &&
+                   tile.mesh.indices.size() % 3U == 0U;
+        }
+
+        [[nodiscard]] bool PointInTriangle(
+            const DeviceTileVertex& point,
+            const DeviceTileVertex& a,
+            const DeviceTileVertex& b,
+            const DeviceTileVertex& c,
+            double& weightA,
+            double& weightB,
+            double& weightC) noexcept
+        {
+            const double denominator =
+                (b.y - c.y) * (a.x - c.x) +
+                (c.x - b.x) * (a.y - c.y);
+            if (!std::isfinite(denominator) ||
+                std::abs(denominator) <= std::numeric_limits<double>::epsilon())
+            {
+                return false;
+            }
+            weightA =
+                ((b.y - c.y) * (point.x - c.x) +
+                 (c.x - b.x) * (point.y - c.y)) / denominator;
+            weightB =
+                ((c.y - a.y) * (point.x - c.x) +
+                 (a.x - c.x) * (point.y - c.y)) / denominator;
+            weightC = 1.0 - weightA - weightB;
+            constexpr double epsilon = 1.0e-12;
+            return weightA >= -epsilon &&
+                   weightB >= -epsilon &&
+                   weightC >= -epsilon;
+        }
+
+        [[nodiscard]] HRESULT DrawTileScene(
+            const HDC deviceContext,
+            const RECT& bounds,
+            const rendering::TileRenderScene* const scene,
+            const ViewTransform& transform) noexcept
+        {
+            if (scene == nullptr)
+            {
+                return S_OK;
+            }
+
+            const double originX = static_cast<double>(bounds.left);
+            const double originY = static_cast<double>(bounds.top);
+            try
+            {
+                for (const rendering::TileRenderItem& tile : scene->tiles)
+                {
+                    if (!IsUsableTile(tile))
+                    {
+                        continue;
+                    }
+                    std::vector<DeviceTileVertex> vertices;
+                    vertices.reserve(tile.mesh.vertices.size());
+                    for (const rendering::TileRenderVertex& vertex :
+                         tile.mesh.vertices)
+                    {
+                        const rendering::Point point{vertex.x, vertex.y};
+                        vertices.push_back(
+                            {originX + transform.ToDeviceX(point),
+                             originY + transform.ToDeviceY(point),
+                             vertex.u,
+                             vertex.v});
+                    }
+                    if (std::any_of(
+                            vertices.begin(),
+                            vertices.end(),
+                            [](const DeviceTileVertex& vertex)
+                            {
+                                return !std::isfinite(vertex.x) ||
+                                       !std::isfinite(vertex.y);
+                            }))
+                    {
+                        continue;
+                    }
+
+                    double minimumX = vertices.front().x;
+                    double maximumX = vertices.front().x;
+                    double minimumY = vertices.front().y;
+                    double maximumY = vertices.front().y;
+                    for (const DeviceTileVertex& vertex : vertices)
+                    {
+                        minimumX = std::min(minimumX, vertex.x);
+                        maximumX = std::max(maximumX, vertex.x);
+                        minimumY = std::min(minimumY, vertex.y);
+                        maximumY = std::max(maximumY, vertex.y);
+                    }
+                    const int left = std::clamp(
+                        static_cast<int>(std::floor(minimumX)),
+                        static_cast<int>(bounds.left),
+                        static_cast<int>(bounds.right));
+                    const int top = std::clamp(
+                        static_cast<int>(std::floor(minimumY)),
+                        static_cast<int>(bounds.top),
+                        static_cast<int>(bounds.bottom));
+                    const int right = std::clamp(
+                        static_cast<int>(std::ceil(maximumX)),
+                        static_cast<int>(bounds.left),
+                        static_cast<int>(bounds.right));
+                    const int bottom = std::clamp(
+                        static_cast<int>(std::ceil(maximumY)),
+                        static_cast<int>(bounds.top),
+                        static_cast<int>(bounds.bottom));
+                    if (right <= left || bottom <= top)
+                    {
+                        continue;
+                    }
+
+                    TileBitmap bitmap(deviceContext, right - left, bottom - top);
+                    if (!bitmap.IsValid())
+                    {
+                        return E_OUTOFMEMORY;
+                    }
+                    for (std::size_t index = 0;
+                         index < tile.mesh.indices.size();
+                         index += 3U)
+                    {
+                        const std::uint32_t indexA = tile.mesh.indices[index];
+                        const std::uint32_t indexB = tile.mesh.indices[index + 1U];
+                        const std::uint32_t indexC = tile.mesh.indices[index + 2U];
+                        if (indexA >= vertices.size() ||
+                            indexB >= vertices.size() ||
+                            indexC >= vertices.size())
+                        {
+                            continue;
+                        }
+                        const DeviceTileVertex& a = vertices[indexA];
+                        const DeviceTileVertex& b = vertices[indexB];
+                        const DeviceTileVertex& c = vertices[indexC];
+                        const int triangleLeft = std::max(
+                            left,
+                            static_cast<int>(std::floor(
+                                std::min({a.x, b.x, c.x}))));
+                        const int triangleTop = std::max(
+                            top,
+                            static_cast<int>(std::floor(
+                                std::min({a.y, b.y, c.y}))));
+                        const int triangleRight = std::min(
+                            right,
+                            static_cast<int>(std::ceil(
+                                std::max({a.x, b.x, c.x}))));
+                        const int triangleBottom = std::min(
+                            bottom,
+                            static_cast<int>(std::ceil(
+                                std::max({a.y, b.y, c.y}))));
+                        for (int y = triangleTop; y < triangleBottom; ++y)
+                        {
+                            for (int x = triangleLeft; x < triangleRight; ++x)
+                            {
+                                const DeviceTileVertex point{
+                                    static_cast<double>(x) + 0.5,
+                                    static_cast<double>(y) + 0.5,
+                                    0.0F,
+                                    0.0F};
+                                double weightA = 0.0;
+                                double weightB = 0.0;
+                                double weightC = 0.0;
+                                if (!PointInTriangle(
+                                        point,
+                                        a,
+                                        b,
+                                        c,
+                                        weightA,
+                                        weightB,
+                                        weightC))
+                                {
+                                    continue;
+                                }
+                                const double u = std::clamp(
+                                    weightA * a.u + weightB * b.u + weightC * c.u,
+                                    0.0,
+                                    1.0);
+                                const double v = std::clamp(
+                                    weightA * a.v + weightB * b.v + weightC * c.v,
+                                    0.0,
+                                    1.0);
+                                const std::size_t sourceX = std::min(
+                                    static_cast<std::size_t>(
+                                        u * static_cast<double>(tile.image->width - 1U)),
+                                    static_cast<std::size_t>(tile.image->width - 1U));
+                                const std::size_t sourceY = std::min(
+                                    static_cast<std::size_t>(
+                                        v * static_cast<double>(tile.image->height - 1U)),
+                                    static_cast<std::size_t>(tile.image->height - 1U));
+                                const std::size_t sourceOffset =
+                                    (sourceY * tile.image->width + sourceX) * 4U;
+                                const unsigned char alpha =
+                                    tile.image->rgba[sourceOffset + 3U];
+                                if (alpha == 0U)
+                                {
+                                    continue;
+                                }
+                                const std::size_t destinationOffset =
+                                    (static_cast<std::size_t>(y - top) *
+                                         static_cast<std::size_t>(bitmap.Width()) +
+                                     static_cast<std::size_t>(x - left)) * 4U;
+                                unsigned char* const destination =
+                                    bitmap.Pixels() + destinationOffset;
+                                destination[0] =
+                                    static_cast<unsigned char>(
+                                        static_cast<unsigned int>(
+                                            tile.image->rgba[sourceOffset + 2U]) *
+                                        alpha / 255U);
+                                destination[1] =
+                                    static_cast<unsigned char>(
+                                        static_cast<unsigned int>(
+                                            tile.image->rgba[sourceOffset + 1U]) *
+                                        alpha / 255U);
+                                destination[2] =
+                                    static_cast<unsigned char>(
+                                        static_cast<unsigned int>(
+                                            tile.image->rgba[sourceOffset]) *
+                                        alpha / 255U);
+                                destination[3] = alpha;
+                            }
+                        }
+                    }
+
+                    const BLENDFUNCTION blend{
+                        AC_SRC_OVER,
+                        0,
+                        255,
+                        AC_SRC_ALPHA};
+                    if (::AlphaBlend(
+                            deviceContext,
+                            left,
+                            top,
+                            bitmap.Width(),
+                            bitmap.Height(),
+                            bitmap.Get(),
+                            0,
+                            0,
+                            bitmap.Width(),
+                            bitmap.Height(),
+                            blend) == 0)
+                    {
+                        return E_FAIL;
+                    }
+                }
+            }
+            catch (const std::bad_alloc&)
+            {
+                return E_OUTOFMEMORY;
+            }
+            catch (const std::length_error&)
+            {
+                return E_OUTOFMEMORY;
+            }
+            return S_OK;
+        }
 
         [[nodiscard]] double ToDeviceX(
             const rendering::Point& point,
@@ -823,6 +1182,15 @@ namespace mwg::activex
         if (effectiveClip == NULLREGION)
         {
             return S_OK;
+        }
+        const HRESULT tileResult = DrawTileScene(
+            deviceContext,
+            bounds,
+            scene.backgroundTiles.get(),
+            *transform);
+        if (FAILED(tileResult))
+        {
+            return tileResult;
         }
 
         const ScopedGdiObject fillBrush(

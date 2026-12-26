@@ -2,7 +2,7 @@
 
 /**
  * @file OpenGlVectorLayerRenderer.h
- * @brief Declares the WGL-backed point, polyline, fill, and outline renderer.
+ * @brief Declares the WGL-backed tile, point, polyline, fill, and outline renderer.
  *
  * The backend owns a reusable OpenGL context, created on a hidden window that
  * is never presented. Immutable scene geometry is cached in GPU buffers, then
@@ -237,6 +237,12 @@ namespace mwg::activex
             const Target& target,
             VectorRenderMode renderMode,
             const PointSymbolStyle& pointStyle) noexcept;
+        [[nodiscard]] HRESULT DrawTileScene(
+            const rendering::TileRenderScene* scene,
+            const ViewTransform& transform) noexcept;
+        void ClearTileTextureCache() noexcept;
+        [[nodiscard]] std::size_t TileTextureCacheSize() const noexcept;
+        [[nodiscard]] std::size_t TileTextureUploadCount() const noexcept;
         [[nodiscard]] HRESULT CopyToDeviceContext(
             HDC deviceContext,
             const RECT& bounds,
@@ -268,7 +274,10 @@ namespace mwg::activex
         void* _fillMeshWakeContext = nullptr;
         struct GpuBufferCache;
         std::unique_ptr<GpuBufferCache> _gpuBufferCache;
+        struct TileTextureCache;
+        std::unique_ptr<TileTextureCache> _tileTextureCache;
         std::size_t _gpuBufferUploadCount = 0;
+        std::size_t _tileTextureUploadCount = 0;
         int _retryTargetWidth = 0;
         int _retryTargetHeight = 0;
         unsigned int _initializationRetryDrawsRemaining = 0;

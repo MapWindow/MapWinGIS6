@@ -70,8 +70,10 @@
     <ClInclude Include="include\mapwingis\vector\VectorDataset.h" />
     <ClInclude Include="include\mapwingis\rendering\MapRenderScene.h" />
     <ClInclude Include="include\mapwingis\rendering\PolygonTriangulation.h" />
+    <ClInclude Include="include\mapwingis\rendering\TileRenderScene.h" />
     <ClInclude Include="include\mapwingis\rendering\VectorRenderScene.h" />
     <ClInclude Include="include\mapwingis\tiles\TileCache.h" />
+    <ClInclude Include="include\mapwingis\tiles\TileLayer.h" />
     <ClInclude Include="include\mapwingis\tiles\TileManager.h" />
     <ClInclude Include="include\mapwingis\tiles\TileProvider.h" />
     <ClInclude Include="include\mapwingis\tiles\TileSource.h" />
@@ -101,6 +103,7 @@
     <ClCompile Include="src\rendering\PolygonTriangulation.cpp" />
     <ClCompile Include="src\rendering\VectorRenderScene.cpp" />
     <ClCompile Include="src\tiles\TileCache.cpp" />
+    <ClCompile Include="src\tiles\TileLayer.cpp" />
     <ClCompile Include="src\tiles\TileManager.cpp" />
     <ClCompile Include="src\tiles\TileProvider.cpp" />
     <ClCompile Include="src\tiles\TileSource.cpp" />

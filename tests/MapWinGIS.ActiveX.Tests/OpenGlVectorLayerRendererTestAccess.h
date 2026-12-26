@@ -93,6 +93,18 @@ namespace mwg::activex::testing
             return renderer.GpuBufferUploadCount();
         }
 
+        [[nodiscard]] static std::size_t TileTextureCacheSize(
+            const OpenGlVectorLayerRenderer& renderer) noexcept
+        {
+            return renderer.TileTextureCacheSize();
+        }
+
+        [[nodiscard]] static std::size_t TileTextureUploadCount(
+            const OpenGlVectorLayerRenderer& renderer) noexcept
+        {
+            return renderer.TileTextureUploadCount();
+        }
+
         /// Checks scene support without activating an OpenGL context.
         [[nodiscard]] static bool IsSceneSupported(
             const rendering::MapRenderScene& scene,

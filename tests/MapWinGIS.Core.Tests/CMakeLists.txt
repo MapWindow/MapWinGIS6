@@ -29,6 +29,7 @@ set(MWG_CORE_TEST_SOURCES
     ProjectionTests.cpp
     TestData.cpp
     TileCacheTests.cpp
+    TileLayerTests.cpp
     TileManagerTests.cpp
     TileProviderTests.cpp
     VectorDatasetTests.cpp
