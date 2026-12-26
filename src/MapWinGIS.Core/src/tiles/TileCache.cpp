@@ -223,13 +223,20 @@ namespace mwg
                 "last_access INTEGER NOT NULL,"
                 "PRIMARY KEY(provider, matrix_level, column_index, row_index)"
                 ");"
-                "CREATE INDEX IF NOT EXISTS tiles_last_access ON tiles(last_access);");
+                "CREATE INDEX IF NOT EXISTS tiles_last_access ON tiles(last_access);"
+                "CREATE TABLE IF NOT EXISTS cache_state ("
+                "id INTEGER PRIMARY KEY CHECK(id=1),"
+                "size_bytes INTEGER NOT NULL,"
+                "last_access INTEGER NOT NULL"
+                ");");
 
             Execute("BEGIN IMMEDIATE;");
             try
             {
+                InitializeState();
                 RefreshState();
                 EnforceSizeLimit();
+                PersistState();
                 Execute("COMMIT;");
             }
             catch (...)
@@ -257,20 +264,41 @@ namespace mwg
             return {raw, sqlite3_finalize};
         }
 
+        void InitializeState()
+        {
+            auto existing = Prepare(
+                "SELECT 1 FROM cache_state WHERE id=1;");
+            const int existingStep = sqlite3_step(existing.get());
+            if (existingStep == SQLITE_ROW)
+                return;
+            if (existingStep != SQLITE_DONE)
+                throw CoreError(SqliteMessage(
+                    database.get(), "Cannot initialize tile cache state"));
+
+            auto totals = Prepare(
+                "SELECT COALESCE(SUM(byte_count), 0), "
+                "COALESCE(MAX(last_access), 0) FROM tiles;");
+            if (sqlite3_step(totals.get()) != SQLITE_ROW)
+                throw CoreError(SqliteMessage(
+                    database.get(), "Cannot initialize tile cache totals"));
+            auto insert = Prepare(
+                "INSERT INTO cache_state(id,size_bytes,last_access) "
+                "VALUES(1,?1,?2);");
+            sqlite3_bind_int64(insert.get(), 1, sqlite3_column_int64(totals.get(), 0));
+            sqlite3_bind_int64(insert.get(), 2, sqlite3_column_int64(totals.get(), 1));
+            if (sqlite3_step(insert.get()) != SQLITE_DONE)
+                throw CoreError(SqliteMessage(
+                    database.get(), "Cannot persist tile cache state"));
+        }
+
         void RefreshState()
         {
             auto statement = Prepare(
-                "SELECT COALESCE(MAX(last_access), 0), "
-                "COALESCE(SUM(byte_count), 0) FROM tiles;");
+                "SELECT size_bytes, last_access FROM cache_state WHERE id=1;");
             if (sqlite3_step(statement.get()) != SQLITE_ROW)
                 throw CoreError(SqliteMessage(
                     database.get(), "Cannot refresh tile cache state"));
-            lastAccess = std::max<std::int64_t>({
-                lastAccess,
-                sqlite3_column_int64(statement.get(), 0),
-                std::chrono::duration_cast<std::chrono::seconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count()});
-            const auto storedBytes = sqlite3_column_int64(statement.get(), 1);
+            const auto storedBytes = sqlite3_column_int64(statement.get(), 0);
             if (storedBytes < 0 ||
                 static_cast<std::uint64_t>(storedBytes) >
                     std::numeric_limits<std::size_t>::max())
@@ -278,6 +306,33 @@ namespace mwg
                 throw CoreError("Tile cache size is out of range");
             }
             sizeBytes = static_cast<std::size_t>(storedBytes);
+            lastAccess = std::max<std::int64_t>({
+                lastAccess,
+                sqlite3_column_int64(statement.get(), 1),
+                std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count()});
+        }
+
+        void PersistState()
+        {
+            auto statement = Prepare(
+                "UPDATE cache_state SET size_bytes=?1,last_access=?2 "
+                "WHERE id=1;");
+            if (sizeBytes >
+                static_cast<std::size_t>(
+                    std::numeric_limits<std::int64_t>::max()))
+            {
+                throw CoreError("Tile cache size is out of range");
+            }
+            sqlite3_bind_int64(
+                statement.get(), 1, static_cast<std::int64_t>(sizeBytes));
+            sqlite3_bind_int64(statement.get(), 2, lastAccess);
+            if (sqlite3_step(statement.get()) != SQLITE_DONE ||
+                sqlite3_changes(database.get()) != 1)
+            {
+                throw CoreError(SqliteMessage(
+                    database.get(), "Cannot persist tile cache state"));
+            }
         }
 
         void EnforceSizeLimit()
@@ -389,6 +444,7 @@ namespace mwg
                 throw CoreError(SqliteMessage(
                     _impl->database.get(),
                     "Cannot update tile cache access"));
+            _impl->PersistState();
             _impl->Execute("COMMIT;");
             return tile;
         }
@@ -474,6 +530,7 @@ namespace mwg
                 throw CoreError("Tile cache size is inconsistent");
             _impl->sizeBytes = _impl->sizeBytes - previousBytes + bytes.size();
             _impl->EnforceSizeLimit();
+            _impl->PersistState();
             _impl->Execute("COMMIT;");
         }
         catch (...)
@@ -529,6 +586,7 @@ namespace mwg
             if (removedBytes > _impl->sizeBytes)
                 throw CoreError("Tile cache size is inconsistent");
             _impl->sizeBytes -= removedBytes;
+            _impl->PersistState();
             _impl->Execute("COMMIT;");
         }
         catch (...)
@@ -558,8 +616,20 @@ namespace mwg
     void TileDiskCache::Clear()
     {
         const std::lock_guard lock(_impl->mutex);
-        _impl->Execute("DELETE FROM tiles;");
-        _impl->sizeBytes = 0;
+        _impl->Execute("BEGIN IMMEDIATE;");
+        try
+        {
+            _impl->RefreshState();
+            _impl->Execute("DELETE FROM tiles;");
+            _impl->sizeBytes = 0;
+            _impl->PersistState();
+            _impl->Execute("COMMIT;");
+        }
+        catch (...)
+        {
+            _impl->Execute("ROLLBACK;");
+            throw;
+        }
     }
 
     void TileDiskCache::EnforceSizeLimit()
@@ -570,6 +640,7 @@ namespace mwg
         {
             _impl->RefreshState();
             _impl->EnforceSizeLimit();
+            _impl->PersistState();
             _impl->Execute("COMMIT;");
         }
         catch (...)

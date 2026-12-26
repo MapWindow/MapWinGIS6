@@ -141,6 +141,18 @@ TEST(TileProvider, DoesNotIncludeTilesBeyondExactVisibleExtentEdges)
         rightEdgeTiles[0], (TileCoordinate{5, 31, 0}));
 }
 
+TEST(TileProvider, RejectsExcessivelyLargeVisibleRanges)
+{
+    const TileProvider provider =
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0");
+    const auto matrix = provider.Matrix(19);
+    ASSERT_TRUE(matrix.has_value());
+
+    EXPECT_THROW(
+        (void)provider.VisibleCoordinates(19, matrix->extent),
+        InvalidArgument);
+}
+
 TEST(TileProvider, SelectsTheNearestNonOversampledMatrix)
 {
     const TileProvider provider =

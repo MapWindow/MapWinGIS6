@@ -36,6 +36,7 @@ namespace mwg
     {
         constexpr double kWebMercatorRadius = 20'037'508.342789244;
         constexpr double kMaximumWebMercatorLatitude = 85.0511287798066;
+        constexpr std::uint64_t kMaximumVisibleTiles = 100'000;
         constexpr double kPi = 3.14159265358979323846;
 
         [[nodiscard]] std::vector<TileMatrix> OpenStreetMapMatrices()
@@ -373,18 +374,22 @@ namespace mwg
 
         const auto columnCount = bottomRight->column - topLeft->column + 1;
         const auto rowCount = bottomRight->row - topLeft->row + 1;
-        if (columnCount <= 0 || rowCount <= 0 ||
-            static_cast<std::uint64_t>(columnCount) >
+        if (columnCount <= 0 || rowCount <= 0)
+            throw InvalidArgument("Visible tile range is invalid");
+        if (static_cast<std::uint64_t>(columnCount) >
                 static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()) /
                     static_cast<std::uint64_t>(rowCount))
         {
             throw InvalidArgument("Visible tile range is too large");
         }
+        const auto tileCount =
+            static_cast<std::uint64_t>(columnCount) *
+            static_cast<std::uint64_t>(rowCount);
+        if (tileCount > kMaximumVisibleTiles)
+            throw InvalidArgument("Visible tile range is too large");
 
         std::vector<TileCoordinate> coordinates;
-        coordinates.reserve(
-            static_cast<std::size_t>(columnCount) *
-            static_cast<std::size_t>(rowCount));
+        coordinates.reserve(static_cast<std::size_t>(tileCount));
         for (std::int64_t row = topLeft->row; row <= bottomRight->row; ++row)
         {
             for (std::int64_t column = topLeft->column;
