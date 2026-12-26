@@ -2,6 +2,7 @@
 
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -351,7 +352,7 @@ internal sealed class MainForm : Form
             });
             RecordCheck("Reload vector layer", LoadTestLayer);
             await RecordCheckAsync("Recreated repaint", VerifyRepaintAsync);
-            RecordCheck("Point and polyline rendering", VerifyGeometryFamilyRendering);
+            RecordMeasurementCheck("Point and polyline rendering", VerifyGeometryFamilyRendering);
             RecordCheck("Multiple datasets and stable layer IDs", VerifyMultipleDatasetLoading);
             RecordCheck("Mixed geometry rendering", VerifyMixedGeometryRendering);
             RecordCheck("Invalid layer ID handling", VerifyInvalidLayerIdHandling);
@@ -1046,10 +1047,11 @@ internal sealed class MainForm : Form
         }
     }
 
-    private void VerifyGeometryFamilyRendering()
+    private string VerifyGeometryFamilyRendering()
     {
         dynamic automation = GetAutomation();
         string previousPreference = automation.RenderingBackendPreference;
+        var observations = new List<string>();
         try
         {
             foreach (GeometryDataset dataset in GeometryDatasets)
@@ -1071,15 +1073,31 @@ internal sealed class MainForm : Form
                     automation.FitToMap();
                     RepaintHost();
                     RenderColorMetrics metrics = MeasureRenderedColors();
+                    string actualBackend = automation.RenderingBackend;
+                    string renderingStatus = automation.RenderingStatus;
+                    if (preference == "GDI" && actualBackend != "GDI")
+                    {
+                        throw new InvalidOperationException(
+                            $"The GDI request for {dataset.Name} used '{actualBackend}'.");
+                    }
+                    if (actualBackend is not "GDI" and not "OpenGL")
+                    {
+                        throw new InvalidOperationException(
+                            $"The control reported unknown backend '{actualBackend}' for {dataset.Name}.");
+                    }
+
                     bool missingExpectedColor = dataset.HasFill
                         ? metrics.FillPixelCount == 0
                         : metrics.OutlinePixelCount == 0;
                     if (missingExpectedColor)
                     {
                         throw new InvalidOperationException(
-                            $"The {dataset.Name} fixture did not paint with {preference}. " +
+                            $"The {dataset.Name} fixture did not paint with {preference} " +
+                            $"(actual backend '{actualBackend}'). " +
                             $"Fill={metrics.FillPixelCount}, outline={metrics.OutlinePixelCount}.");
                     }
+                    observations.Add(
+                        $"{dataset.Name}: requested {preference}, actual {actualBackend}; {renderingStatus}");
                 }
             }
         }
@@ -1087,6 +1105,8 @@ internal sealed class MainForm : Form
         {
             automation.RenderingBackendPreference = previousPreference;
         }
+
+        return string.Join("; ", observations);
     }
 
     private void VerifyMixedGeometryRendering()
@@ -1101,10 +1121,19 @@ internal sealed class MainForm : Form
                 automation.FitToMap();
                 RepaintHost();
                 RenderColorMetrics metrics = MeasureRenderedColors();
-                if (metrics.FillPixelCount == 0 || metrics.OutlinePixelCount == 0)
+                RenderColorMetrics pointMetrics =
+                    MeasureRenderedColors(GetHostSampleBounds(2.0, 1.0, radius: 8));
+                RenderColorMetrics polylineMetrics =
+                    MeasureRenderedColors(GetHostSampleBounds(2.35, 0.25, radius: 8));
+                if (metrics.FillPixelCount == 0 || metrics.OutlinePixelCount == 0 ||
+                    pointMetrics.FillPixelCount == 0 ||
+                    polylineMetrics.OutlinePixelCount == 0)
                 {
                     throw new InvalidOperationException(
-                        $"The mixed point, polyline, and polygon layers did not paint with {preference}.");
+                        $"The mixed point, polyline, and polygon layers did not paint with {preference}. " +
+                        $"Whole scene fill={metrics.FillPixelCount}, outline={metrics.OutlinePixelCount}; " +
+                        $"point fill={pointMetrics.FillPixelCount}; " +
+                        $"polyline outline={polylineMetrics.OutlinePixelCount}.");
                 }
             }
 
@@ -1144,8 +1173,11 @@ internal sealed class MainForm : Form
                 RepaintHost();
                 double loadMilliseconds = _lastLoadMilliseconds ??
                     throw new InvalidOperationException("No load timing was recorded.");
-                double firstFrameMilliseconds = _firstPaintMilliseconds ??
+                double firstPostLoadFrameMilliseconds = _firstPaintMilliseconds ??
                     throw new InvalidOperationException("No first-frame timing was recorded.");
+                double firstFrameMilliseconds = Math.Max(
+                    firstPostLoadFrameMilliseconds,
+                    MeasureFrame(() => RepaintHost()));
                 double steadyFrameMilliseconds = MeasureFrame(
                     () => RepaintHost(),
                     count: 3);
@@ -2054,7 +2086,32 @@ internal sealed class MainForm : Form
             (double)sumY / pixelCount);
     }
 
-    private RenderColorMetrics MeasureRenderedColors()
+    private Rectangle GetHostSampleBounds(double mapX, double mapY, int radius)
+    {
+        ActiveXHostControl host = _host ??
+            throw new InvalidOperationException("The ActiveX control has not been created.");
+        const double extentMinX = 0.0;
+        const double extentMaxX = 4.0;
+        const double extentMinY = 0.0;
+        const double extentMaxY = 2.0;
+        const double defaultPadding = 12.0;
+        double availableWidth = Math.Max(1.0, host.ClientSize.Width - 2.0 * defaultPadding);
+        double availableHeight = Math.Max(1.0, host.ClientSize.Height - 2.0 * defaultPadding);
+        double resolution = Math.Max(
+            (extentMaxX - extentMinX) / availableWidth,
+            (extentMaxY - extentMinY) / availableHeight);
+        double centerX = (extentMinX + extentMaxX) / 2.0;
+        double centerY = (extentMinY + extentMaxY) / 2.0;
+        double pixelX = host.ClientSize.Width / 2.0 + (mapX - centerX) / resolution;
+        double pixelY = host.ClientSize.Height / 2.0 - (mapY - centerY) / resolution;
+        return Rectangle.FromLTRB(
+            (int)Math.Floor(pixelX - radius),
+            (int)Math.Floor(pixelY - radius),
+            (int)Math.Ceiling(pixelX + radius),
+            (int)Math.Ceiling(pixelY + radius));
+    }
+
+    private RenderColorMetrics MeasureRenderedColors(Rectangle? hostSampleBounds = null)
     {
         ActiveXHostControl host = _host ??
             throw new InvalidOperationException("The ActiveX control has not been created.");
@@ -2066,27 +2123,59 @@ internal sealed class MainForm : Form
             hostOrigin.Y - captureOrigin.Y,
             host.ClientSize.Width,
             host.ClientSize.Height);
+        Rectangle relativeSampleBounds = hostSampleBounds ??
+            new Rectangle(Point.Empty, host.ClientSize);
+        Rectangle captureSampleBounds = new(
+            hostBounds.Left + relativeSampleBounds.Left,
+            hostBounds.Top + relativeSampleBounds.Top,
+            relativeSampleBounds.Width,
+            relativeSampleBounds.Height);
         Rectangle sampleBounds = Rectangle.Intersect(
-            hostBounds,
+            captureSampleBounds,
             new Rectangle(0, 0, windowImage.Width, windowImage.Height));
         uint fillColor = ColorToColorRef(MapFillColor);
         uint outlineColor = ColorToColorRef(MapOutlineColor);
         long fillPixelCount = 0;
         long outlinePixelCount = 0;
-        for (int y = sampleBounds.Top; y < sampleBounds.Bottom; y++)
+        if (sampleBounds.IsEmpty)
         {
-            for (int x = sampleBounds.Left; x < sampleBounds.Right; x++)
+            return new RenderColorMetrics(fillPixelCount, outlinePixelCount);
+        }
+
+        BitmapData bitmapData = windowImage.LockBits(
+            sampleBounds,
+            ImageLockMode.ReadOnly,
+            PixelFormat.Format32bppArgb);
+        try
+        {
+            byte[] row = new byte[bitmapData.Width * 4];
+            for (int y = 0; y < bitmapData.Height; y++)
             {
-                uint color = ColorToColorRef(windowImage.GetPixel(x, y));
-                if (color == fillColor)
+                Marshal.Copy(
+                    IntPtr.Add(bitmapData.Scan0, y * bitmapData.Stride),
+                    row,
+                    0,
+                    row.Length);
+                for (int offset = 0; offset < row.Length; offset += 4)
                 {
-                    fillPixelCount++;
-                }
-                if (color == outlineColor)
-                {
-                    outlinePixelCount++;
+                    uint color =
+                        (uint)(row[offset + 2] |
+                            row[offset + 1] << 8 |
+                            row[offset] << 16);
+                    if (color == fillColor)
+                    {
+                        fillPixelCount++;
+                    }
+                    if (color == outlineColor)
+                    {
+                        outlinePixelCount++;
+                    }
                 }
             }
+        }
+        finally
+        {
+            windowImage.UnlockBits(bitmapData);
         }
 
         return new RenderColorMetrics(fillPixelCount, outlinePixelCount);
