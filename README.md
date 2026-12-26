@@ -39,6 +39,13 @@ navigation, stable layer IDs, and asynchronous vector loading through ActiveX.
 The control also supports left-button drag panning and cursor-anchored
 mouse-wheel zoom. Resizing keeps the current map center and resolution.
 
+Core tile infrastructure is available for provider metadata, Web Mercator XYZ
+and TMS matrix calculations, asynchronous WinHTTP downloading, decoded-image
+LRU caching, and persistent SQLite caching. The standard OpenStreetMap provider
+uses the official HTTPS endpoint, an application-specific User-Agent, HTTP
+validators, and documented attribution metadata. Rendering, automatic map
+activation, and the ActiveX tile interface are not implemented yet.
+
 Cached drag frames are reused only for whole-pixel shifts.
 Scaled and print draws use temporary rendering buffers and keep the screen
 buffers unchanged.

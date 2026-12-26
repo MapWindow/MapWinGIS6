@@ -28,6 +28,9 @@ set(MWG_CORE_TEST_SOURCES
     PolygonTriangulationTests.cpp
     ProjectionTests.cpp
     TestData.cpp
+    TileCacheTests.cpp
+    TileManagerTests.cpp
+    TileProviderTests.cpp
     VectorDatasetTests.cpp
     VectorLayerTests.cpp
     VectorRenderSceneTests.cpp

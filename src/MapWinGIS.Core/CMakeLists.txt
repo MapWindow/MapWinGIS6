@@ -5,6 +5,7 @@
 find_package(GDAL CONFIG REQUIRED)
 find_package(GEOS CONFIG REQUIRED)
 find_package(earcut_hpp CONFIG REQUIRED)
+find_package(unofficial-sqlite3 CONFIG REQUIRED)
 
 set(MWG_CORE_PUBLIC_HEADERS
     include/mapwingis/core/Api.h
@@ -28,6 +29,10 @@ set(MWG_CORE_PUBLIC_HEADERS
     include/mapwingis/rendering/MapRenderScene.h
     include/mapwingis/rendering/PolygonTriangulation.h
     include/mapwingis/rendering/VectorRenderScene.h
+    include/mapwingis/tiles/TileCache.h
+    include/mapwingis/tiles/TileManager.h
+    include/mapwingis/tiles/TileProvider.h
+    include/mapwingis/tiles/TileSource.h
     include/mapwingis/vector/FieldInfo.h
     include/mapwingis/vector/VectorDataset.h
 )
@@ -57,6 +62,10 @@ set(MWG_CORE_SOURCES
     src/rendering/MapRenderScene.cpp
     src/rendering/PolygonTriangulation.cpp
     src/rendering/VectorRenderScene.cpp
+    src/tiles/TileCache.cpp
+    src/tiles/TileManager.cpp
+    src/tiles/TileProvider.cpp
+    src/tiles/TileSource.cpp
     src/vector/VectorDataset.cpp
 )
 
@@ -125,7 +134,8 @@ set_target_properties(MapWinGIS.Core PROPERTIES DEFINE_SYMBOL MWG_CORE_BUILD)
 target_link_libraries(MapWinGIS.Core PRIVATE
     GDAL::GDAL
     GEOS::geos_c
-    earcut_hpp::earcut_hpp)
+    earcut_hpp::earcut_hpp
+    unofficial::sqlite3::sqlite3)
 
 mwg_apply_common_options(MapWinGIS.Core)
 

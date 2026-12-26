@@ -74,6 +74,9 @@
     <ClCompile Include="ProjectionTests.cpp" />
     <ClCompile Include="ViewportTests.cpp" />
     <ClCompile Include="TestData.cpp" />
+    <ClCompile Include="TileCacheTests.cpp" />
+    <ClCompile Include="TileManagerTests.cpp" />
+    <ClCompile Include="TileProviderTests.cpp" />
     <ClCompile Include="VectorDatasetTests.cpp" />
     <ClCompile Include="VectorLayerTests.cpp" />
     <ClCompile Include="VectorRenderSceneTests.cpp" />
