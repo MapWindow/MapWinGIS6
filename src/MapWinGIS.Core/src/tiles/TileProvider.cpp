@@ -308,7 +308,7 @@ namespace mwg
         if (xMin >= xMax || yMin >= yMax)
             return {};
 
-        const auto topLeft = CoordinateAt(
+        auto topLeft = CoordinateAt(
             level,
             std::nextafter(xMin, xMax),
             std::nextafter(yMax, yMin));
@@ -318,6 +318,30 @@ namespace mwg
             std::nextafter(yMin, yMax));
         if (!topLeft || !bottomRight)
             return {};
+        while (topLeft->column < matrix->columnCount - 1)
+        {
+            const auto edgeTile = TileExtent(*topLeft);
+            const double tolerance =
+                16.0 * std::numeric_limits<double>::epsilon() *
+                std::max({1.0, std::abs(xMin),
+                          std::abs(edgeTile ? edgeTile->xMax : xMin)});
+            if (!edgeTile ||
+                std::abs(edgeTile->xMax - xMin) > tolerance)
+                break;
+            ++topLeft->column;
+        }
+        while (topLeft->row < matrix->rowCount - 1)
+        {
+            const auto edgeTile = TileExtent(*topLeft);
+            const double tolerance =
+                16.0 * std::numeric_limits<double>::epsilon() *
+                std::max({1.0, std::abs(yMax),
+                          std::abs(edgeTile ? edgeTile->yMin : yMax)});
+            if (!edgeTile ||
+                std::abs(edgeTile->yMin - yMax) > tolerance)
+                break;
+            ++topLeft->row;
+        }
         while (bottomRight->column > 0)
         {
             TileCoordinate previous = *bottomRight;

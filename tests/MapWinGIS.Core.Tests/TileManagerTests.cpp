@@ -213,6 +213,29 @@ namespace
         return EncodePng(*dataset);
     }
 
+    [[nodiscard]] std::vector<std::uint8_t> TransparentGrayscalePngBytes()
+    {
+        GdalEnvironment::Initialize();
+        const auto dataset = std::unique_ptr<GDALDataset>(
+            GetGDALDriverManager()->GetDriverByName("MEM")->Create(
+                "", 2, 1, 1, GDT_Byte, nullptr));
+        EXPECT_NE(dataset, nullptr);
+        if (!dataset)
+            return {};
+        const std::uint8_t gray[]{11, 22};
+        EXPECT_EQ(
+            static_cast<int>(dataset->GetRasterBand(1)->RasterIO(
+                GF_Write, 0, 0, 2, 1, const_cast<std::uint8_t*>(gray),
+                2, 1, GDT_Byte, 0, 0)),
+            CE_None);
+        dataset->GetRasterBand(1)->SetColorInterpretation(GCI_GrayIndex);
+        EXPECT_EQ(
+            static_cast<int>(
+                dataset->GetRasterBand(1)->SetNoDataValue(11)),
+            CE_None);
+        return EncodePng(*dataset);
+    }
+
     [[nodiscard]] TileManagerOptions Options(
         const std::filesystem::path& diskCachePath = {})
     {
@@ -325,6 +348,31 @@ TEST(TileSource, DecodesPaletteAndGrayscaleAlphaPngPixels)
     EXPECT_EQ(
         grayscale->rgba,
         (std::vector<std::uint8_t>{11, 11, 11, 33, 22, 22, 22, 44}));
+
+    const auto transparent = source.Decode(TransparentGrayscalePngBytes());
+    ASSERT_NE(transparent, nullptr);
+    EXPECT_EQ(transparent->rgba[3], 0);
+    EXPECT_EQ(transparent->rgba[7], 255);
+}
+
+TEST(TileSource, RejectsVrtAndOversizedEncodedPayloads)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    TileSource source(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"), client);
+    const std::string vrt =
+        "<VRTDataset rasterXSize=\"1\" rasterYSize=\"1\"/>";
+    const auto* vrtBytes =
+        reinterpret_cast<const std::uint8_t*>(vrt.data());
+    EXPECT_THROW(
+        (void)source.Decode({vrtBytes, vrt.size()}),
+        CoreError);
+
+    const std::vector<std::uint8_t> oversized(
+        16 * 1024 * 1024 + 1, 0);
+    EXPECT_THROW(
+        (void)source.Decode(oversized),
+        InvalidArgument);
 }
 
 TEST(TileManager, DownloadsOnceForDuplicateRequests)

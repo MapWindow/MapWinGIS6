@@ -127,6 +127,18 @@ TEST(TileProvider, DoesNotIncludeTilesBeyondExactVisibleExtentEdges)
         << "range=" << tiles.front().column << "," << tiles.front().row
         << " to " << tiles.back().column << "," << tiles.back().row;
     EXPECT_EQ(tiles[0], (TileCoordinate{4, 7, 6}));
+
+    const auto rightEdge = provider.TileExtent({5, 31, 0});
+    ASSERT_TRUE(rightEdge.has_value());
+    const auto rightEdgeTiles =
+        provider.VisibleCoordinates(5, *rightEdge);
+    ASSERT_EQ(rightEdgeTiles.size(), 1u)
+        << "range=" << rightEdgeTiles.front().column
+        << "," << rightEdgeTiles.front().row
+        << " to " << rightEdgeTiles.back().column
+        << "," << rightEdgeTiles.back().row;
+    EXPECT_EQ(
+        rightEdgeTiles[0], (TileCoordinate{5, 31, 0}));
 }
 
 TEST(TileProvider, SelectsTheNearestNonOversampledMatrix)

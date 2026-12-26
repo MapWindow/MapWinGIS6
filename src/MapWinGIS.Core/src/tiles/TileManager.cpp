@@ -258,7 +258,6 @@ namespace mwg
                 CancelAll();
                 const std::lock_guard cacheLock(cacheMutex);
                 memoryCache.Clear();
-                memoryExpiresAt = 0;
                 if (diskCache)
                     diskCache->Clear();
             }
@@ -368,16 +367,7 @@ namespace mwg
                 const TileKey& key, const std::int64_t now)
             {
                 const std::lock_guard cacheLock(cacheMutex);
-                if (memoryCache.EntryCount() == 0)
-                {
-                    memoryExpiresAt = 0;
-                }
-                else if (memoryExpiresAt <= now)
-                {
-                    memoryCache.Clear();
-                    memoryExpiresAt = 0;
-                }
-                return memoryCache.Get(key);
+                return memoryCache.GetFresh(key, now);
             }
 
             void Commit(
@@ -410,17 +400,8 @@ namespace mwg
                     download.metadata.expiresAt > UnixNow() &&
                     image->ByteSize() <= options.memoryCacheBytes)
                 {
-                    const bool empty = memoryCache.EntryCount() == 0;
-                    memoryCache.Put(key, image);
-                    if (memoryCache.EntryCount() > 0)
-                    {
-                        if (empty || memoryExpiresAt == 0)
-                            memoryExpiresAt = download.metadata.expiresAt;
-                        else
-                            memoryExpiresAt =
-                                std::min(memoryExpiresAt,
-                                         download.metadata.expiresAt);
-                    }
+                    memoryCache.Put(
+                        key, image, download.metadata.expiresAt);
                 }
             }
 
@@ -613,7 +594,6 @@ namespace mwg
             std::exception_ptr callbackException;
             std::uint64_t generation = 0;
             std::uint64_t sequence = 0;
-            std::int64_t memoryExpiresAt = 0;
             bool stopping = false;
         };
 

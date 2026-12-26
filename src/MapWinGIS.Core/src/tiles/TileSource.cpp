@@ -12,6 +12,7 @@
 #include <chrono>
 #include <future>
 #include <limits>
+#include <mutex>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -62,6 +63,70 @@ namespace mwg
                                 if (handle != nullptr)
                                     WinHttpCloseHandle(handle);
                             })>;
+
+        class ActiveWinHttpRequest
+        {
+        public:
+            ActiveWinHttpRequest() = default;
+
+            [[nodiscard]] bool Set(HINTERNET request)
+            {
+                {
+                    const std::lock_guard lock(_mutex);
+                    if (!_cancelled)
+                    {
+                        _request = request;
+                        return true;
+                    }
+                }
+                WinHttpCloseHandle(request);
+                return false;
+            }
+
+            [[nodiscard]] HINTERNET Handle() const noexcept
+            {
+                const std::lock_guard lock(_mutex);
+                return _request;
+            }
+
+            void Cancel() noexcept
+            {
+                HINTERNET request = nullptr;
+                {
+                    const std::lock_guard lock(_mutex);
+                    _cancelled = true;
+                    request = _request;
+                    _request = nullptr;
+                }
+                if (request != nullptr)
+                    WinHttpCloseHandle(request);
+            }
+
+            void Close() noexcept
+            {
+                HINTERNET request = nullptr;
+                {
+                    const std::lock_guard lock(_mutex);
+                    request = _request;
+                    _request = nullptr;
+                }
+                if (request != nullptr)
+                    WinHttpCloseHandle(request);
+            }
+
+            ~ActiveWinHttpRequest()
+            {
+                Close();
+            }
+
+            ActiveWinHttpRequest(const ActiveWinHttpRequest&) = delete;
+            ActiveWinHttpRequest& operator=(const ActiveWinHttpRequest&) = delete;
+
+        private:
+            mutable std::mutex _mutex;
+            HINTERNET _request = nullptr;
+            bool _cancelled = false;
+        };
 
         [[nodiscard]] std::wstring ToWide(const std::string_view text)
         {
@@ -374,7 +439,8 @@ namespace mwg
         }
 
         [[nodiscard]] TileHttpResponse DownloadOverWinHttp(
-            const TileHttpRequest& request)
+            const TileHttpRequest& request,
+            const std::shared_ptr<ActiveWinHttpRequest>& activeRequest)
         {
             const std::wstring userAgent = ToWide(request.userAgent);
             const WinHttpHandle session(
@@ -412,11 +478,13 @@ namespace mwg
 
             const DWORD flags =
                 components.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
-            const WinHttpHandle httpRequest(WinHttpOpenRequest(
+            const HINTERNET rawHttpRequest = WinHttpOpenRequest(
                 connection.get(), L"GET", path.c_str(), nullptr,
-                WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
-            if (!httpRequest)
+                WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+            if (rawHttpRequest == nullptr)
                 throw CoreError(WinHttpFailure("Cannot create tile HTTP request"));
+            if (!activeRequest->Set(rawHttpRequest))
+                throw CoreError("Tile request was cancelled");
 
             std::wstring extraHeaders =
                 L"Accept: image/png,image/*;q=0.8\r\nAccept-Encoding: identity\r\n";
@@ -426,24 +494,24 @@ namespace mwg
                 extraHeaders +=
                     L"If-Modified-Since: " + ToWide(request.ifModifiedSince) + L"\r\n";
             if (!WinHttpAddRequestHeaders(
-                    httpRequest.get(), extraHeaders.c_str(),
+                    activeRequest->Handle(), extraHeaders.c_str(),
                     static_cast<DWORD>(extraHeaders.size()), WINHTTP_ADDREQ_FLAG_ADD))
             {
                 throw CoreError(WinHttpFailure("Cannot add tile HTTP headers"));
             }
 
             if (!WinHttpSendRequest(
-                    httpRequest.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                    activeRequest->Handle(), WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                     WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
             {
                 throw CoreError(WinHttpFailure("Cannot send tile HTTP request"));
             }
-            if (!WinHttpReceiveResponse(httpRequest.get(), nullptr))
+            if (!WinHttpReceiveResponse(activeRequest->Handle(), nullptr))
                 throw CoreError(WinHttpFailure("Cannot receive tile HTTP response"));
 
             TileHttpResponse response;
-            response.statusCode = QueryStatusCode(httpRequest.get());
-            const std::string headers = QueryHeaders(httpRequest.get());
+            response.statusCode = QueryStatusCode(activeRequest->Handle());
+            const std::string headers = QueryHeaders(activeRequest->Handle());
             response.cacheControl = HeaderValue(headers, "Cache-Control", true);
             response.expires = HeaderValue(headers, "Expires");
             response.date = HeaderValue(headers, "Date");
@@ -455,7 +523,8 @@ namespace mwg
             for (;;)
             {
                 DWORD available = 0;
-                if (!WinHttpQueryDataAvailable(httpRequest.get(), &available))
+                if (!WinHttpQueryDataAvailable(
+                        activeRequest->Handle(), &available))
                     throw CoreError(WinHttpFailure("Cannot inspect tile HTTP response"));
                 if (available == 0)
                     break;
@@ -463,7 +532,8 @@ namespace mwg
                     available, static_cast<DWORD>(buffer.size()));
                 DWORD read = 0;
                 if (!WinHttpReadData(
-                        httpRequest.get(), buffer.data(), readSize, &read))
+                        activeRequest->Handle(),
+                        buffer.data(), readSize, &read))
                 {
                     throw CoreError(WinHttpFailure("Cannot read tile HTTP response"));
                 }
@@ -496,8 +566,10 @@ namespace mwg
         if (request.url.empty() || request.userAgent.empty())
             throw InvalidArgument("Tile HTTP request requires a URL and User-Agent");
 
+        const auto activeRequest = std::make_shared<ActiveWinHttpRequest>();
         std::packaged_task<TileHttpResponse()> operation(
-            [request] { return DownloadOverWinHttp(request); });
+            [request, activeRequest]
+            { return DownloadOverWinHttp(request, activeRequest); });
         std::future<TileHttpResponse> result = operation.get_future();
         std::thread worker(std::move(operation));
         for (;;)
@@ -510,7 +582,8 @@ namespace mwg
             }
             if (cancellationToken.IsCancellationRequested())
             {
-                worker.detach();
+                activeRequest->Cancel();
+                worker.join();
                 throw CoreError("Tile request was cancelled");
             }
         }
@@ -640,7 +713,15 @@ namespace mwg
         using Dataset =
             std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
         auto* rawDataset = static_cast<GDALDataset*>(
-            GDALOpenEx(path.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY, nullptr, nullptr, nullptr));
+            GDALOpenEx(
+                path.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY,
+                []() -> const char* const*
+                {
+                    static constexpr const char* kImageDrivers[] = {
+                        "PNG", "JPEG", "WEBP", nullptr};
+                    return kImageDrivers;
+                }(),
+                nullptr, nullptr));
         Dataset dataset(rawDataset, GDALClose);
         if (!dataset)
         {
@@ -736,6 +817,28 @@ namespace mwg
                 readBand(4);
                 for (std::size_t pixel = 0; pixel < pixelCount; ++pixel)
                     image->rgba[pixel * 4 + 3] = band[pixel];
+            }
+        }
+
+        const int maskFlags = firstBand->GetMaskFlags();
+        if ((maskFlags & GMF_ALL_VALID) == 0 &&
+            (maskFlags & GMF_ALPHA) == 0)
+        {
+            GDALRasterBand* maskBand = firstBand->GetMaskBand();
+            if (maskBand == nullptr ||
+                maskBand->RasterIO(
+                    GF_Read, 0, 0, width, height, band.data(),
+                    width, height, GDT_Byte, 0, 0) != CE_None)
+            {
+                throw CoreError("Cannot read tile image validity mask");
+            }
+            for (std::size_t pixel = 0; pixel < pixelCount; ++pixel)
+            {
+                image->rgba[pixel * 4 + 3] =
+                    static_cast<std::uint8_t>(
+                        static_cast<unsigned int>(
+                            image->rgba[pixel * 4 + 3]) *
+                        band[pixel] / 255u);
             }
         }
 

@@ -69,7 +69,12 @@ namespace mwg
         TileMemoryCache& operator=(const TileMemoryCache&) = delete;
 
         [[nodiscard]] std::shared_ptr<const TileImage> Get(const TileKey& key);
+        [[nodiscard]] std::shared_ptr<const TileImage> GetFresh(
+            const TileKey& key, std::int64_t now);
         void Put(const TileKey& key, std::shared_ptr<const TileImage> image);
+        void Put(
+            const TileKey& key, std::shared_ptr<const TileImage> image,
+            std::int64_t expiresAt);
         [[nodiscard]] std::size_t SizeBytes() const noexcept;
         [[nodiscard]] std::size_t EntryCount() const noexcept;
         void Clear() noexcept;

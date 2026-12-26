@@ -70,6 +70,7 @@ namespace mwg
             TileKey key;
             std::shared_ptr<const TileImage> image;
             std::size_t bytes = 0;
+            std::int64_t expiresAt = 0;
         };
 
         using List = std::list<Entry>;
@@ -101,8 +102,36 @@ namespace mwg
         return position->second->image;
     }
 
+    std::shared_ptr<const TileImage> TileMemoryCache::GetFresh(
+        const TileKey& key, const std::int64_t now)
+    {
+        const std::lock_guard lock(_impl->mutex);
+        const auto position = _impl->index.find(key);
+        if (position == _impl->index.end())
+            return {};
+        if (position->second->expiresAt <= now)
+        {
+            _impl->sizeBytes -= position->second->bytes;
+            _impl->entries.erase(position->second);
+            _impl->index.erase(position);
+            return {};
+        }
+
+        _impl->entries.splice(
+            _impl->entries.begin(), _impl->entries, position->second);
+        position->second = _impl->entries.begin();
+        return position->second->image;
+    }
+
     void TileMemoryCache::Put(
         const TileKey& key, const std::shared_ptr<const TileImage> image)
+    {
+        Put(key, image, std::numeric_limits<std::int64_t>::max());
+    }
+
+    void TileMemoryCache::Put(
+        const TileKey& key, const std::shared_ptr<const TileImage> image,
+        const std::int64_t expiresAt)
     {
         if (!image)
             throw InvalidArgument("Cannot cache a null tile image");
@@ -120,7 +149,7 @@ namespace mwg
             _impl->index.erase(existing);
         }
 
-        _impl->entries.push_front({key, image, bytes});
+        _impl->entries.push_front({key, image, bytes, expiresAt});
         _impl->index.emplace(key, _impl->entries.begin());
         _impl->sizeBytes += bytes;
         while (_impl->sizeBytes > _impl->maximumBytes && !_impl->entries.empty())
@@ -196,23 +225,18 @@ namespace mwg
                 ");"
                 "CREATE INDEX IF NOT EXISTS tiles_last_access ON tiles(last_access);");
 
-            auto statement = Prepare(
-                "SELECT COALESCE(MAX(last_access), 0), "
-                "COALESCE(SUM(byte_count), 0) FROM tiles;");
-            if (sqlite3_step(statement.get()) != SQLITE_ROW)
-                throw CoreError(SqliteMessage(database.get(), "Cannot initialize tile cache"));
-            lastAccess = std::max<std::int64_t>(
-                sqlite3_column_int64(statement.get(), 0),
-                std::chrono::duration_cast<std::chrono::seconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count());
-            const auto storedBytes = sqlite3_column_int64(statement.get(), 1);
-            if (storedBytes < 0 ||
-                static_cast<std::uint64_t>(storedBytes) >
-                    std::numeric_limits<std::size_t>::max())
+            Execute("BEGIN IMMEDIATE;");
+            try
             {
-                throw CoreError("Tile cache size is out of range");
+                RefreshState();
+                EnforceSizeLimit();
+                Execute("COMMIT;");
             }
-            sizeBytes = static_cast<std::size_t>(storedBytes);
+            catch (...)
+            {
+                Execute("ROLLBACK;");
+                throw;
+            }
         }
 
         void Execute(const char* sql)
@@ -231,6 +255,29 @@ namespace mwg
             if (sqlite3_prepare_v2(database.get(), sql, -1, &raw, nullptr) != SQLITE_OK)
                 throw CoreError(SqliteMessage(database.get(), "Cannot prepare tile cache statement"));
             return {raw, sqlite3_finalize};
+        }
+
+        void RefreshState()
+        {
+            auto statement = Prepare(
+                "SELECT COALESCE(MAX(last_access), 0), "
+                "COALESCE(SUM(byte_count), 0) FROM tiles;");
+            if (sqlite3_step(statement.get()) != SQLITE_ROW)
+                throw CoreError(SqliteMessage(
+                    database.get(), "Cannot refresh tile cache state"));
+            lastAccess = std::max<std::int64_t>({
+                lastAccess,
+                sqlite3_column_int64(statement.get(), 0),
+                std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count()});
+            const auto storedBytes = sqlite3_column_int64(statement.get(), 1);
+            if (storedBytes < 0 ||
+                static_cast<std::uint64_t>(storedBytes) >
+                    std::numeric_limits<std::size_t>::max())
+            {
+                throw CoreError("Tile cache size is out of range");
+            }
+            sizeBytes = static_cast<std::size_t>(storedBytes);
         }
 
         void EnforceSizeLimit()
@@ -281,48 +328,75 @@ namespace mwg
     std::optional<EncodedTile> TileDiskCache::Get(const TileKey& key)
     {
         const std::lock_guard lock(_impl->mutex);
-        auto statement = _impl->Prepare(
-            "SELECT bytes, stored_at, expires_at, etag, last_modified "
-            "FROM tiles WHERE provider=?1 AND matrix_level=?2 "
-            "AND column_index=?3 AND row_index=?4;");
-        sqlite3_bind_text(
-            statement.get(), 1, key.providerId.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int(statement.get(), 2, key.coordinate.matrixLevel);
-        sqlite3_bind_int64(statement.get(), 3, key.coordinate.column);
-        sqlite3_bind_int64(statement.get(), 4, key.coordinate.row);
+        _impl->Execute("BEGIN IMMEDIATE;");
+        try
+        {
+            EncodedTile tile;
+            {
+                auto statement = _impl->Prepare(
+                    "SELECT bytes, stored_at, expires_at, etag, last_modified "
+                    "FROM tiles WHERE provider=?1 AND matrix_level=?2 "
+                    "AND column_index=?3 AND row_index=?4;");
+                sqlite3_bind_text(
+                    statement.get(), 1, key.providerId.c_str(), -1,
+                    SQLITE_TRANSIENT);
+                sqlite3_bind_int(
+                    statement.get(), 2, key.coordinate.matrixLevel);
+                sqlite3_bind_int64(
+                    statement.get(), 3, key.coordinate.column);
+                sqlite3_bind_int64(
+                    statement.get(), 4, key.coordinate.row);
 
-        const int step = sqlite3_step(statement.get());
-        if (step == SQLITE_DONE)
-            return std::nullopt;
-        if (step != SQLITE_ROW)
-            throw CoreError(SqliteMessage(_impl->database.get(), "Cannot read tile cache"));
+                const int step = sqlite3_step(statement.get());
+                if (step == SQLITE_DONE)
+                {
+                    _impl->RefreshState();
+                    _impl->Execute("COMMIT;");
+                    return std::nullopt;
+                }
+                if (step != SQLITE_ROW)
+                    throw CoreError(SqliteMessage(
+                        _impl->database.get(), "Cannot read tile cache"));
 
-        const int byteCount = sqlite3_column_bytes(statement.get(), 0);
-        const auto* bytes = static_cast<const std::uint8_t*>(
-            sqlite3_column_blob(statement.get(), 0));
-        if (byteCount <= 0 || bytes == nullptr)
-            throw CoreError("Tile cache returned invalid image bytes");
+                const int byteCount = sqlite3_column_bytes(statement.get(), 0);
+                const auto* bytes = static_cast<const std::uint8_t*>(
+                    sqlite3_column_blob(statement.get(), 0));
+                if (byteCount <= 0 || bytes == nullptr)
+                    throw CoreError("Tile cache returned invalid image bytes");
 
-        EncodedTile tile;
-        tile.bytes.assign(bytes, bytes + byteCount);
-        tile.metadata.storedAt = sqlite3_column_int64(statement.get(), 1);
-        tile.metadata.expiresAt = sqlite3_column_int64(statement.get(), 2);
-        tile.metadata.etag =
-            reinterpret_cast<const char*>(sqlite3_column_text(statement.get(), 3));
-        tile.metadata.lastModified =
-            reinterpret_cast<const char*>(sqlite3_column_text(statement.get(), 4));
+                tile.bytes.assign(bytes, bytes + byteCount);
+                tile.metadata.storedAt =
+                    sqlite3_column_int64(statement.get(), 1);
+                tile.metadata.expiresAt =
+                    sqlite3_column_int64(statement.get(), 2);
+                tile.metadata.etag = reinterpret_cast<const char*>(
+                    sqlite3_column_text(statement.get(), 3));
+                tile.metadata.lastModified = reinterpret_cast<const char*>(
+                    sqlite3_column_text(statement.get(), 4));
+            }
 
-        auto touch = _impl->Prepare(
-            "UPDATE tiles SET last_access=?1 WHERE provider=?2 AND matrix_level=?3 "
-            "AND column_index=?4 AND row_index=?5;");
-        sqlite3_bind_int64(touch.get(), 1, _impl->NextAccess());
-        sqlite3_bind_text(touch.get(), 2, key.providerId.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int(touch.get(), 3, key.coordinate.matrixLevel);
-        sqlite3_bind_int64(touch.get(), 4, key.coordinate.column);
-        sqlite3_bind_int64(touch.get(), 5, key.coordinate.row);
-        if (sqlite3_step(touch.get()) != SQLITE_DONE)
-            throw CoreError(SqliteMessage(_impl->database.get(), "Cannot update tile cache access"));
-        return tile;
+            _impl->RefreshState();
+            auto touch = _impl->Prepare(
+                "UPDATE tiles SET last_access=?1 WHERE provider=?2 "
+                "AND matrix_level=?3 AND column_index=?4 AND row_index=?5;");
+            sqlite3_bind_int64(touch.get(), 1, _impl->NextAccess());
+            sqlite3_bind_text(
+                touch.get(), 2, key.providerId.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int(touch.get(), 3, key.coordinate.matrixLevel);
+            sqlite3_bind_int64(touch.get(), 4, key.coordinate.column);
+            sqlite3_bind_int64(touch.get(), 5, key.coordinate.row);
+            if (sqlite3_step(touch.get()) != SQLITE_DONE)
+                throw CoreError(SqliteMessage(
+                    _impl->database.get(),
+                    "Cannot update tile cache access"));
+            _impl->Execute("COMMIT;");
+            return tile;
+        }
+        catch (...)
+        {
+            _impl->Execute("ROLLBACK;");
+            throw;
+        }
     }
 
     void TileDiskCache::Put(
@@ -342,6 +416,7 @@ namespace mwg
         _impl->Execute("BEGIN IMMEDIATE;");
         try
         {
+            _impl->RefreshState();
             std::size_t previousBytes = 0;
             {
                 auto existing = _impl->Prepare(
@@ -416,6 +491,7 @@ namespace mwg
         _impl->Execute("BEGIN IMMEDIATE;");
         try
         {
+            _impl->RefreshState();
             auto existing = _impl->Prepare(
                 "SELECT byte_count FROM tiles WHERE provider=?1 "
                 "AND matrix_level=?2 AND column_index=?3 AND row_index=?4;");
@@ -466,6 +542,7 @@ namespace mwg
     std::size_t TileDiskCache::SizeBytes() const
     {
         const std::lock_guard lock(_impl->mutex);
+        _impl->RefreshState();
         return _impl->sizeBytes;
     }
 
@@ -488,6 +565,17 @@ namespace mwg
     void TileDiskCache::EnforceSizeLimit()
     {
         const std::lock_guard lock(_impl->mutex);
-        _impl->EnforceSizeLimit();
+        _impl->Execute("BEGIN IMMEDIATE;");
+        try
+        {
+            _impl->RefreshState();
+            _impl->EnforceSizeLimit();
+            _impl->Execute("COMMIT;");
+        }
+        catch (...)
+        {
+            _impl->Execute("ROLLBACK;");
+            throw;
+        }
     }
 }
