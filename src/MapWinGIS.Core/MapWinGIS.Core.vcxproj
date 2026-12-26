@@ -71,6 +71,10 @@
     <ClInclude Include="include\mapwingis\rendering\MapRenderScene.h" />
     <ClInclude Include="include\mapwingis\rendering\PolygonTriangulation.h" />
     <ClInclude Include="include\mapwingis\rendering\VectorRenderScene.h" />
+    <ClInclude Include="include\mapwingis\tiles\TileCache.h" />
+    <ClInclude Include="include\mapwingis\tiles\TileManager.h" />
+    <ClInclude Include="include\mapwingis\tiles\TileProvider.h" />
+    <ClInclude Include="include\mapwingis\tiles\TileSource.h" />
     <ClInclude Include="src\internal\GdalDiagnosticDispatch.h" />
     <ClInclude Include="src\internal\GdalExecution.h" />
     <ClInclude Include="src\internal\GdalProgressAdapterAccess.h" />
@@ -96,6 +100,10 @@
     <ClCompile Include="src\rendering\MapRenderScene.cpp" />
     <ClCompile Include="src\rendering\PolygonTriangulation.cpp" />
     <ClCompile Include="src\rendering\VectorRenderScene.cpp" />
+    <ClCompile Include="src\tiles\TileCache.cpp" />
+    <ClCompile Include="src\tiles\TileManager.cpp" />
+    <ClCompile Include="src\tiles\TileProvider.cpp" />
+    <ClCompile Include="src\tiles\TileSource.cpp" />
   </ItemGroup>
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

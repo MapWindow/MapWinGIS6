@@ -1,0 +1,614 @@
+// SPDX-License-Identifier: MPL-2.0
+
+/**
+ * @file TileSource.cpp
+ * @brief Implements WinHTTP tile retrieval and background GDAL image decoding.
+ */
+#include "mapwingis/tiles/TileSource.h"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <limits>
+#include <string_view>
+#include <utility>
+
+#include <windows.h>
+#include <wininet.h>
+#include <winhttp.h>
+#include <cpl_conv.h>
+#include <cpl_string.h>
+#include <gdal.h>
+#include <gdal_priv.h>
+
+#include "internal/GdalExecution.h"
+#include "mapwingis/core/Error.h"
+#include "mapwingis/gdal/GdalEnvironment.h"
+
+#pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "wininet.lib")
+
+namespace mwg
+{
+    namespace
+    {
+        constexpr std::int64_t kSecondsPerDay = 24 * 60 * 60;
+        constexpr std::int64_t kMinimumCacheSeconds = 7 * kSecondsPerDay;
+        std::atomic_uint64_t g_imageSequence{0};
+
+        class VirtualFileGuard
+        {
+        public:
+            explicit VirtualFileGuard(std::string path) : _path(std::move(path)) {}
+            ~VirtualFileGuard() { VSIUnlink(_path.c_str()); }
+
+            VirtualFileGuard(const VirtualFileGuard&) = delete;
+            VirtualFileGuard& operator=(const VirtualFileGuard&) = delete;
+
+        private:
+            std::string _path;
+        };
+
+        using WinHttpHandle =
+            std::unique_ptr<std::remove_pointer_t<HINTERNET>,
+                            decltype([](HINTERNET handle)
+                            {
+                                if (handle != nullptr)
+                                    WinHttpCloseHandle(handle);
+                            })>;
+
+        [[nodiscard]] std::wstring ToWide(const std::string_view text)
+        {
+            if (text.empty())
+                return {};
+            if (text.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+                throw InvalidArgument("Tile URL is too long");
+            const int length = MultiByteToWideChar(
+                CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+            if (length <= 0)
+                throw CoreError("Cannot convert tile URL to Unicode");
+            std::wstring result(static_cast<std::size_t>(length), L'\0');
+            if (MultiByteToWideChar(
+                    CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                    result.data(), length) != length)
+            {
+                throw CoreError("Cannot convert tile URL to Unicode");
+            }
+            return result;
+        }
+
+        [[nodiscard]] std::string ToUtf8(const std::wstring_view text)
+        {
+            if (text.empty())
+                return {};
+            if (text.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+                throw CoreError("HTTP header is too long");
+            const int length = WideCharToMultiByte(
+                CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                nullptr, 0, nullptr, nullptr);
+            if (length <= 0)
+                return {};
+            std::string result(static_cast<std::size_t>(length), '\0');
+            if (WideCharToMultiByte(
+                    CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                    result.data(), length, nullptr, nullptr) != length)
+            {
+                throw CoreError("Cannot convert HTTP response to UTF-8");
+            }
+            return result;
+        }
+
+        [[nodiscard]] std::string WinHttpFailure(const std::string_view operation)
+        {
+            return std::string(operation) + " (Windows error " +
+                   std::to_string(GetLastError()) + ")";
+        }
+
+        void ThrowIfCancelled(const TileCancellationToken& token)
+        {
+            if (token.IsCancellationRequested())
+                throw CoreError("Tile request was cancelled");
+        }
+
+        [[nodiscard]] std::string HeaderValue(
+            const std::string_view raw, const std::string_view name)
+        {
+            std::size_t lineStart = 0;
+            while (lineStart < raw.size())
+            {
+                std::size_t lineEnd = raw.find("\r\n", lineStart);
+                if (lineEnd == std::string_view::npos)
+                    lineEnd = raw.size();
+                const std::string_view line = raw.substr(lineStart, lineEnd - lineStart);
+                const std::size_t colon = line.find(':');
+                if (colon != std::string_view::npos &&
+                    colon == name.size() &&
+                    [&]
+                    {
+                        for (std::size_t index = 0; index < name.size(); ++index)
+                        {
+                            if (std::tolower(static_cast<unsigned char>(line[index])) !=
+                                std::tolower(static_cast<unsigned char>(name[index])))
+                            {
+                                return false;
+                            }
+                        }
+                        return true;
+                    }())
+                {
+                    const std::size_t valueStart =
+                        line.find_first_not_of(" \t", colon + 1);
+                    return valueStart == std::string_view::npos
+                               ? std::string{}
+                               : std::string(line.substr(valueStart));
+                }
+                lineStart = lineEnd + 2;
+            }
+            return {};
+        }
+
+        [[nodiscard]] std::string QueryHeaders(HINTERNET request)
+        {
+            DWORD length = 0;
+            if (WinHttpQueryHeaders(
+                    request, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX,
+                    nullptr, &length, WINHTTP_NO_HEADER_INDEX) ||
+                GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+            {
+                return {};
+            }
+
+            std::wstring headers((length + 1) / sizeof(wchar_t), L'\0');
+            if (!WinHttpQueryHeaders(
+                    request, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX,
+                    headers.data(), &length, WINHTTP_NO_HEADER_INDEX))
+            {
+                throw CoreError(WinHttpFailure("Cannot query tile response headers"));
+            }
+            headers.resize(length / sizeof(wchar_t));
+            return ToUtf8(headers);
+        }
+
+        [[nodiscard]] int QueryStatusCode(HINTERNET request)
+        {
+            DWORD status = 0;
+            DWORD size = sizeof(status);
+            if (!WinHttpQueryHeaders(
+                    request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                    WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX))
+            {
+                throw CoreError(WinHttpFailure("Cannot read tile HTTP status"));
+            }
+            return static_cast<int>(status);
+        }
+
+        [[nodiscard]] std::int64_t UnixNow() noexcept
+        {
+            return std::chrono::duration_cast<std::chrono::seconds>(
+                       std::chrono::system_clock::now().time_since_epoch()).count();
+        }
+
+        [[nodiscard]] std::optional<std::int64_t> ParseMaxAge(
+            const std::string_view cacheControl)
+        {
+            std::size_t offset = 0;
+            while (offset < cacheControl.size())
+            {
+                const std::size_t comma = cacheControl.find(',', offset);
+                const std::size_t end =
+                    comma == std::string_view::npos ? cacheControl.size() : comma;
+                const std::string_view directive = cacheControl.substr(offset, end - offset);
+                const std::size_t equal = directive.find('=');
+                if (equal != std::string_view::npos)
+                {
+                    const auto trimmed = directive.substr(0, equal);
+                    const auto nameBegin = trimmed.find_first_not_of(" \t");
+                    const auto nameEnd = trimmed.find_last_not_of(" \t");
+                    if (nameBegin != std::string_view::npos &&
+                        nameEnd != std::string_view::npos &&
+                        nameEnd - nameBegin + 1 == 7 &&
+                        [&]
+                        {
+                            constexpr std::string_view expected = "max-age";
+                            for (std::size_t index = 0; index < expected.size(); ++index)
+                            {
+                                if (std::tolower(static_cast<unsigned char>(
+                                        trimmed[nameBegin + index])) !=
+                                    std::tolower(static_cast<unsigned char>(expected[index])))
+                                {
+                                    return false;
+                                }
+                            }
+                            return true;
+                        }())
+                    {
+                        auto value = directive.substr(equal + 1);
+                        const std::size_t valueBegin =
+                            value.find_first_not_of(" \t");
+                        if (valueBegin == std::string_view::npos)
+                            break;
+                        const std::size_t valueEnd =
+                            value.find_last_not_of(" \t");
+                        value = value.substr(
+                            valueBegin, valueEnd - valueBegin + 1);
+                        if (!value.empty() && value.front() == '"')
+                            value.remove_prefix(1);
+                        if (!value.empty() && value.back() == '"')
+                            value.remove_suffix(1);
+                        std::int64_t seconds = 0;
+                        const auto parsed = std::from_chars(
+                            value.data(), value.data() + value.size(), seconds);
+                        if (parsed.ec == std::errc{} &&
+                            parsed.ptr == value.data() + value.size() &&
+                            seconds >= 0)
+                        {
+                            return seconds;
+                        }
+                    }
+                }
+                offset = comma == std::string_view::npos ? cacheControl.size() : comma + 1;
+            }
+            return std::nullopt;
+        }
+
+        [[nodiscard]] bool HasCacheDirective(
+            const std::string_view cacheControl, const std::string_view wanted)
+        {
+            std::size_t offset = 0;
+            while (offset < cacheControl.size())
+            {
+                const std::size_t comma = cacheControl.find(',', offset);
+                const std::size_t end =
+                    comma == std::string_view::npos ? cacheControl.size() : comma;
+                const std::size_t equal = cacheControl.find('=', offset);
+                const std::size_t directiveEnd =
+                    equal != std::string_view::npos && equal < end ? equal : end;
+                std::size_t begin = offset;
+                while (begin < directiveEnd &&
+                       std::isspace(static_cast<unsigned char>(cacheControl[begin])) != 0)
+                {
+                    ++begin;
+                }
+                std::size_t finish = directiveEnd;
+                while (finish > begin &&
+                       std::isspace(static_cast<unsigned char>(cacheControl[finish - 1])) != 0)
+                {
+                    --finish;
+                }
+                const std::string_view directive = cacheControl.substr(begin, finish - begin);
+                if (directive.size() == wanted.size())
+                {
+                    bool equalText = true;
+                    for (std::size_t index = 0; index < directive.size(); ++index)
+                    {
+                        if (std::tolower(static_cast<unsigned char>(directive[index])) !=
+                            std::tolower(static_cast<unsigned char>(wanted[index])))
+                        {
+                            equalText = false;
+                            break;
+                        }
+                    }
+                    if (equalText)
+                        return true;
+                }
+                offset = comma == std::string_view::npos ? cacheControl.size() : comma + 1;
+            }
+            return false;
+        }
+
+        [[nodiscard]] std::int64_t Expiration(
+            const TileHttpResponse& response, const std::int64_t now)
+        {
+            if (HasCacheDirective(response.cacheControl, "no-cache") ||
+                HasCacheDirective(response.cacheControl, "no-store"))
+            {
+                return now;
+            }
+
+            const auto maxAge = ParseMaxAge(response.cacheControl);
+            if (maxAge)
+            {
+                return now + std::min(
+                    *maxAge, std::numeric_limits<std::int64_t>::max() - now);
+            }
+
+            if (!response.expires.empty())
+            {
+                SYSTEMTIME systemTime{};
+                const std::wstring wideExpires = ToWide(response.expires);
+                if (InternetTimeToSystemTimeW(
+                        wideExpires.c_str(), &systemTime, 0))
+                {
+                    FILETIME utcTime{};
+                    if (SystemTimeToFileTime(&systemTime, &utcTime))
+                    {
+                        ULARGE_INTEGER value{};
+                        value.LowPart = utcTime.dwLowDateTime;
+                        value.HighPart = utcTime.dwHighDateTime;
+                        constexpr std::uint64_t kWindowsEpochOffset = 11644473600ULL;
+                        const std::uint64_t seconds =
+                            value.QuadPart / 10'000'000ULL;
+                        if (seconds >= kWindowsEpochOffset)
+                            return static_cast<std::int64_t>(
+                                seconds - kWindowsEpochOffset);
+                    }
+                }
+            }
+
+            return now + kMinimumCacheSeconds;
+        }
+    }
+
+    void TileCancellationToken::Cancel() noexcept
+    {
+        _cancelled.store(true, std::memory_order_relaxed);
+    }
+
+    bool TileCancellationToken::IsCancellationRequested() const noexcept
+    {
+        return _cancelled.load(std::memory_order_relaxed);
+    }
+
+    TileHttpClient::~TileHttpClient() = default;
+
+    TileHttpResponse WinHttpTileClient::Get(
+        const TileHttpRequest& request,
+        const TileCancellationToken& cancellationToken)
+    {
+        ThrowIfCancelled(cancellationToken);
+        if (request.url.empty() || request.userAgent.empty())
+            throw InvalidArgument("Tile HTTP request requires a URL and User-Agent");
+
+        const std::wstring userAgent = ToWide(request.userAgent);
+        const WinHttpHandle session(
+            WinHttpOpen(
+                userAgent.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+        if (!session)
+            throw CoreError(WinHttpFailure("Cannot create WinHTTP session"));
+
+        const std::wstring url = ToWide(request.url);
+        URL_COMPONENTS components{};
+        components.dwStructSize = sizeof(components);
+        components.dwHostNameLength = static_cast<DWORD>(-1);
+        components.dwUrlPathLength = static_cast<DWORD>(-1);
+        if (!WinHttpCrackUrl(url.c_str(), 0, 0, &components))
+            throw CoreError(WinHttpFailure("Cannot parse tile URL"));
+
+        const std::wstring host(
+            components.lpszHostName, components.dwHostNameLength);
+        const std::wstring path(
+            components.lpszUrlPath, components.dwUrlPathLength);
+        const WinHttpHandle connection(WinHttpConnect(
+            session.get(), host.c_str(), components.nPort, 0));
+        if (!connection)
+            throw CoreError(WinHttpFailure("Cannot connect to tile server"));
+
+        const DWORD flags =
+            components.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
+        const WinHttpHandle httpRequest(WinHttpOpenRequest(
+            connection.get(), L"GET", path.c_str(), nullptr,
+            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
+        if (!httpRequest)
+            throw CoreError(WinHttpFailure("Cannot create tile HTTP request"));
+
+        std::wstring extraHeaders =
+            L"Accept: image/png,image/*;q=0.8\r\nAccept-Encoding: identity\r\n";
+        if (!request.ifNoneMatch.empty())
+            extraHeaders += L"If-None-Match: " + ToWide(request.ifNoneMatch) + L"\r\n";
+        if (!request.ifModifiedSince.empty())
+            extraHeaders += L"If-Modified-Since: " + ToWide(request.ifModifiedSince) + L"\r\n";
+        if (!WinHttpAddRequestHeaders(
+                httpRequest.get(), extraHeaders.c_str(),
+                static_cast<DWORD>(extraHeaders.size()), WINHTTP_ADDREQ_FLAG_ADD))
+        {
+            throw CoreError(WinHttpFailure("Cannot add tile HTTP headers"));
+        }
+
+        if (!WinHttpSendRequest(
+                httpRequest.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
+        {
+            throw CoreError(WinHttpFailure("Cannot send tile HTTP request"));
+        }
+        ThrowIfCancelled(cancellationToken);
+        if (!WinHttpReceiveResponse(httpRequest.get(), nullptr))
+            throw CoreError(WinHttpFailure("Cannot receive tile HTTP response"));
+        ThrowIfCancelled(cancellationToken);
+
+        TileHttpResponse response;
+        response.statusCode = QueryStatusCode(httpRequest.get());
+        const std::string headers = QueryHeaders(httpRequest.get());
+        response.cacheControl = HeaderValue(headers, "Cache-Control");
+        response.expires = HeaderValue(headers, "Expires");
+        response.etag = HeaderValue(headers, "ETag");
+        response.lastModified = HeaderValue(headers, "Last-Modified");
+
+        std::array<std::uint8_t, 64 * 1024> buffer{};
+        for (;;)
+        {
+            DWORD available = 0;
+            if (!WinHttpQueryDataAvailable(httpRequest.get(), &available))
+                throw CoreError(WinHttpFailure("Cannot inspect tile HTTP response"));
+            if (available == 0)
+                break;
+            ThrowIfCancelled(cancellationToken);
+            const DWORD readSize = std::min(
+                available, static_cast<DWORD>(buffer.size()));
+            DWORD read = 0;
+            if (!WinHttpReadData(httpRequest.get(), buffer.data(), readSize, &read))
+                throw CoreError(WinHttpFailure("Cannot read tile HTTP response"));
+            response.bytes.insert(response.bytes.end(), buffer.begin(), buffer.begin() + read);
+        }
+        return response;
+    }
+
+    class TileSource::Impl
+    {
+    public:
+        Impl(TileProvider providerValue, std::shared_ptr<TileHttpClient> clientValue)
+            : provider(std::move(providerValue)),
+              httpClient(std::move(clientValue))
+        {
+        }
+
+        TileProvider provider;
+        std::shared_ptr<TileHttpClient> httpClient;
+    };
+
+    TileSource::TileSource(
+        TileProvider provider, std::shared_ptr<TileHttpClient> httpClient)
+        : _impl(std::make_unique<Impl>(std::move(provider), std::move(httpClient)))
+    {
+        if (!_impl->httpClient)
+            throw InvalidArgument("TileSource requires an HTTP client");
+        GdalEnvironment::Initialize();
+    }
+
+    TileSource::~TileSource() = default;
+
+    TileDownload TileSource::Download(
+        const TileCoordinate& coordinate,
+        const TileCacheMetadata* cachedMetadata,
+        const TileCancellationToken& cancellationToken)
+    {
+        TileHttpRequest request;
+        request.url = _impl->provider.BuildUrl(coordinate);
+        request.userAgent = _impl->provider.UserAgent();
+        if (cachedMetadata != nullptr)
+        {
+            request.ifNoneMatch = cachedMetadata->etag;
+            request.ifModifiedSince = cachedMetadata->lastModified;
+        }
+
+        const TileHttpResponse response =
+            _impl->httpClient->Get(request, cancellationToken);
+        ThrowIfCancelled(cancellationToken);
+        if (response.statusCode == 304)
+        {
+            if (cachedMetadata == nullptr)
+                throw CoreError("Tile server returned 304 without a cached tile");
+            TileDownload download;
+            download.notModified = true;
+            download.shouldCache =
+                !HasCacheDirective(response.cacheControl, "no-store");
+            download.metadata = *cachedMetadata;
+            download.metadata.expiresAt = Expiration(response, UnixNow());
+            return download;
+        }
+        if (response.statusCode < 200 || response.statusCode >= 300)
+        {
+            throw CoreError(
+                "Tile request failed with HTTP status " +
+                std::to_string(response.statusCode));
+        }
+        if (response.bytes.empty())
+            throw CoreError("Tile server returned an empty image");
+
+        const std::int64_t now = UnixNow();
+        TileDownload download;
+        download.shouldCache =
+            !HasCacheDirective(response.cacheControl, "no-store");
+        download.image = Decode(response.bytes);
+        download.encodedBytes = response.bytes;
+        download.metadata.storedAt = now;
+        download.metadata.expiresAt = Expiration(response, now);
+        download.metadata.etag = response.etag;
+        download.metadata.lastModified = response.lastModified;
+        return download;
+    }
+
+    std::shared_ptr<const TileImage> TileSource::Decode(
+        const std::span<const std::uint8_t> encodedBytes) const
+    {
+        if (encodedBytes.empty())
+            throw InvalidArgument("Cannot decode an empty tile image");
+
+        const detail::GdalExecutionLock executionLock;
+        const GdalEnvironment::QuietScope quiet;
+        const std::string path =
+            "/vsimem/mwg-tile-" + std::to_string(g_imageSequence.fetch_add(1)) + ".img";
+        const VirtualFileGuard virtualFile(path);
+        VSILFILE* file = VSIFileFromMemBuffer(
+            path.c_str(), const_cast<std::uint8_t*>(encodedBytes.data()),
+            encodedBytes.size(), FALSE);
+        if (file == nullptr)
+            throw CoreError("Cannot create in-memory tile image");
+
+        const auto closeFile = std::unique_ptr<
+            VSILFILE, decltype([](VSILFILE* value) { if (value) VSIFCloseL(value); })>(file);
+        (void)closeFile;
+
+        using Dataset =
+            std::unique_ptr<GDALDataset, decltype(&GDALClose)>;
+        auto* rawDataset = static_cast<GDALDataset*>(
+            GDALOpenEx(path.c_str(), GDAL_OF_RASTER | GDAL_OF_READONLY, nullptr, nullptr, nullptr));
+        Dataset dataset(rawDataset, GDALClose);
+        if (!dataset)
+        {
+            throw CoreError("Cannot decode tile image");
+        }
+
+        const int width = dataset->GetRasterXSize();
+        const int height = dataset->GetRasterYSize();
+        const int bandCount = dataset->GetRasterCount();
+        if (width <= 0 || height <= 0 || bandCount < 1 ||
+            static_cast<std::uint64_t>(width) *
+                    static_cast<std::uint64_t>(height) >
+                std::numeric_limits<std::uint32_t>::max() / 4ULL)
+        {
+            throw CoreError("Tile image dimensions are invalid");
+        }
+
+        const auto pixelCount =
+            static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+        auto image = std::make_shared<TileImage>();
+        image->width = static_cast<std::uint32_t>(width);
+        image->height = static_cast<std::uint32_t>(height);
+        image->rgba.resize(pixelCount * 4);
+
+        std::vector<std::uint8_t> band(pixelCount);
+        for (int sourceBand = 1; sourceBand <= std::min(bandCount, 3); ++sourceBand)
+        {
+            GDALRasterBand* rasterBand = dataset->GetRasterBand(sourceBand);
+            if (rasterBand == nullptr ||
+                rasterBand->RasterIO(
+                    GF_Read, 0, 0, width, height, band.data(),
+                    width, height, GDT_Byte, 0, 0) != CE_None)
+            {
+                throw CoreError("Cannot read tile image pixels");
+            }
+            for (std::size_t pixel = 0; pixel < pixelCount; ++pixel)
+            {
+                image->rgba[pixel * 4 + static_cast<std::size_t>(sourceBand - 1)] =
+                    band[pixel];
+            }
+        }
+        if (bandCount == 1)
+        {
+            for (std::size_t pixel = 0; pixel < pixelCount; ++pixel)
+            {
+                image->rgba[pixel * 4 + 1] = image->rgba[pixel * 4];
+                image->rgba[pixel * 4 + 2] = image->rgba[pixel * 4];
+            }
+        }
+        for (std::size_t pixel = 0; pixel < pixelCount; ++pixel)
+            image->rgba[pixel * 4 + 3] = 255;
+        if (bandCount >= 4)
+        {
+            GDALRasterBand* alpha = dataset->GetRasterBand(4);
+            if (alpha != nullptr &&
+                alpha->RasterIO(
+                    GF_Read, 0, 0, width, height, band.data(),
+                    width, height, GDT_Byte, 0, 0) == CE_None)
+            {
+                for (std::size_t pixel = 0; pixel < pixelCount; ++pixel)
+                    image->rgba[pixel * 4 + 3] = band[pixel];
+            }
+        }
+
+        dataset.reset();
+        return image;
+    }
+}

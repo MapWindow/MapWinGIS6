@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: MPL-2.0
+
+/**
+ * @file TileCacheTests.cpp
+ * @brief Tests RAM LRU ownership and SQLite persistence, metadata, and
+ *        byte-limit eviction.
+ */
+#include <gtest/gtest.h>
+
+#include <memory>
+#include <vector>
+
+#include "TestData.h"
+#include "mapwingis/tiles/TileCache.h"
+
+using namespace mwg;
+
+namespace
+{
+    [[nodiscard]] std::shared_ptr<const TileImage> Image(const std::size_t bytes)
+    {
+        auto image = std::make_shared<TileImage>();
+        image->rgba.resize(bytes);
+        return image;
+    }
+
+    [[nodiscard]] TileKey Key(const int level, const std::int64_t column)
+    {
+        return {"test", {level, column, 0}};
+    }
+}
+
+TEST(TileMemoryCache, UsesLruEvictionWhileRetainedImagesStayAlive)
+{
+    TileMemoryCache cache(16);
+    const auto retained = Image(8);
+    cache.Put(Key(1, 1), retained);
+    cache.Put(Key(1, 2), Image(8));
+    ASSERT_EQ(cache.EntryCount(), 2);
+
+    EXPECT_NE(cache.Get(Key(1, 1)), nullptr);
+    cache.Put(Key(1, 3), Image(8));
+
+    EXPECT_NE(cache.Get(Key(1, 1)), nullptr);
+    EXPECT_EQ(cache.Get(Key(1, 2)), nullptr);
+    EXPECT_EQ(cache.EntryCount(), 2);
+    EXPECT_EQ(cache.SizeBytes(), 16);
+    EXPECT_EQ(retained->ByteSize(), 8);
+}
+
+TEST(TileMemoryCache, ReplacesEntriesAndRejectsOversizedImages)
+{
+    TileMemoryCache cache(8);
+    cache.Put(Key(1, 1), Image(4));
+    cache.Put(Key(1, 1), Image(8));
+    cache.Put(Key(1, 2), Image(9));
+
+    EXPECT_EQ(cache.EntryCount(), 1);
+    EXPECT_EQ(cache.SizeBytes(), 8);
+    EXPECT_EQ(cache.Get(Key(1, 2)), nullptr);
+}
+
+TEST(TileDiskCache, PersistsEncodedBytesAndHttpMetadata)
+{
+    const test::TempDirectory directory;
+    const auto path = directory.Path() / "tiles.sqlite";
+    {
+        TileDiskCache cache(path, 1024);
+        const std::vector<std::uint8_t> bytes{1, 2, 3, 4};
+        cache.Put(
+            Key(5, 7), bytes,
+            {100, 200, "\"etag\"", "Wed, 01 Jan 2025 00:00:00 GMT"});
+    }
+
+    TileDiskCache reopened(path, 1024);
+    const auto tile = reopened.Get(Key(5, 7));
+    ASSERT_TRUE(tile.has_value());
+    EXPECT_EQ(tile->bytes, (std::vector<std::uint8_t>{1, 2, 3, 4}));
+    EXPECT_EQ(tile->metadata.storedAt, 100);
+    EXPECT_EQ(tile->metadata.expiresAt, 200);
+    EXPECT_EQ(tile->metadata.etag, "\"etag\"");
+    EXPECT_EQ(tile->metadata.lastModified, "Wed, 01 Jan 2025 00:00:00 GMT");
+}
+
+TEST(TileDiskCache, EnforcesSizeLimitByLeastRecentAccess)
+{
+    const test::TempDirectory directory;
+    TileDiskCache cache(directory.Path() / "tiles.sqlite", 8);
+    const std::vector<std::uint8_t> bytes{1, 2, 3, 4};
+
+    cache.Put(Key(1, 1), bytes, {1, 10, "", ""});
+    cache.Put(Key(1, 2), bytes, {2, 10, "", ""});
+    cache.Put(Key(1, 3), bytes, {3, 10, "", ""});
+
+    EXPECT_EQ(cache.EntryCount(), 2);
+    EXPECT_EQ(cache.SizeBytes(), 8);
+    EXPECT_FALSE(cache.Get(Key(1, 1)).has_value());
+    EXPECT_TRUE(cache.Get(Key(1, 2)).has_value());
+    EXPECT_TRUE(cache.Get(Key(1, 3)).has_value());
+}
+
+TEST(TileDiskCache, ClearsAllEntries)
+{
+    const test::TempDirectory directory;
+    TileDiskCache cache(directory.Path() / "tiles.sqlite", 1024);
+    cache.Put(Key(1, 1), std::vector<std::uint8_t>{1}, {1, 10, "", ""});
+
+    cache.Clear();
+
+    EXPECT_EQ(cache.EntryCount(), 0);
+    EXPECT_EQ(cache.SizeBytes(), 0);
+}

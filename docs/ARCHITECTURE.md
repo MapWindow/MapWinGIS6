@@ -57,6 +57,40 @@ stopped as soon as the last slot is ended.
 - Exported classes and functions are marked `MWG_CORE_API`
   (`mapwingis/core/Api.h`).
 
+## Tile infrastructure
+
+The `tiles/` Core area is backend-neutral and owns provider configuration,
+matrix mathematics, HTTP retrieval, decoded images, caching, and asynchronous
+request scheduling. It has no COM or ActiveX dependency.
+
+- `TileProvider` describes an endpoint, attribution, projection EPSG code,
+  addressing scheme, and arbitrary tile matrices. Coordinates use top-origin
+  matrix rows internally; `BuildUrl` converts rows only for providers that use
+  classic TMS addressing. The OpenStreetMap preset adds levels 0-19 in
+  EPSG:3857 and clamps Web Mercator latitude to the standard slippy-map limit.
+- `TileSource` performs GET requests through the injected `TileHttpClient`.
+  `WinHttpTileClient` is the production transport and sends an
+  application-specific User-Agent plus ETag and Last-Modified validators.
+  GDAL decodes encoded responses to shared RGBA `TileImage` values while the
+  shared GDAL execution lock is held.
+- `TileMemoryCache` is an LRU cache of shared decoded images. Returned shared
+  pointers keep image bytes alive after eviction.
+  `TileDiskCache` stores encoded bytes, validators, and expiry metadata in a
+  SQLite database keyed by provider, matrix level, column, and row.
+- `TileManager` owns a bounded worker pool. Its stable tile keys deduplicate
+  requests, a priority queue puts tiles nearest a requested extent center
+  first, and cancellation generations discard obsolete callbacks. HTTP,
+  SQLite, and decoding work must not run on a renderer thread. Callbacks run
+  on worker threads and must not throw; retained callback exceptions can be
+  rethrown with `RethrowCallbackException`.
+- Cache-Control, Expires, conditional responses, and a minimum seven-day
+  fallback lifetime are handled in the tile source. `no-store` responses are
+  not retained by either cache.
+
+This phase deliberately stops before map-layer activation, reprojection,
+GDI/OpenGL texture integration, and attribution rendering. Those consumers
+receive shared decoded images from the manager in a later phase.
+
 ## DLL boundary
 
 Exceptions cross the `MapWinGIS.Core.dll` boundary (`CoreError` and its

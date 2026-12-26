@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: MPL-2.0
+
+/**
+ * @file TileManagerTests.cpp
+ * @brief Tests tile downloading, cache reuse, request deduplication,
+ *        cancellation, HTTP failure handling, and PNG decoding.
+ */
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include <cpl_vsi.h>
+#include <gdal.h>
+#include <gdal_priv.h>
+
+#include "TestData.h"
+#include "mapwingis/core/Error.h"
+#include "mapwingis/gdal/GdalEnvironment.h"
+#include "mapwingis/tiles/TileManager.h"
+
+using namespace mwg;
+
+namespace
+{
+    class ResultWaiter
+    {
+    public:
+        void Receive(const TileRequestResult& result)
+        {
+            const std::lock_guard lock(mutex);
+            results.push_back(result);
+            condition.notify_all();
+        }
+
+        [[nodiscard]] bool Wait(const std::size_t count)
+        {
+            std::unique_lock lock(mutex);
+            return condition.wait_for(
+                lock, std::chrono::seconds(5),
+                [this, count] { return results.size() >= count; });
+        }
+
+        [[nodiscard]] TileRequestResult At(const std::size_t index)
+        {
+            const std::lock_guard lock(mutex);
+            return results.at(index);
+        }
+
+        [[nodiscard]] std::size_t Count()
+        {
+            const std::lock_guard lock(mutex);
+            return results.size();
+        }
+
+    private:
+        std::mutex mutex;
+        std::condition_variable condition;
+        std::vector<TileRequestResult> results;
+    };
+
+    class MockHttpClient final : public TileHttpClient
+    {
+    public:
+        [[nodiscard]] TileHttpResponse Get(
+            const TileHttpRequest& request,
+            const TileCancellationToken& cancellationToken) override
+        {
+            ++calls;
+            lastRequest = request;
+            if (block)
+            {
+                while (!release && !cancellationToken.IsCancellationRequested())
+                    std::this_thread::yield();
+                if (cancellationToken.IsCancellationRequested())
+                    throw CoreError("Mock request cancelled");
+            }
+            if (fail)
+                throw CoreError("Mock download failure");
+
+            TileHttpResponse response = next;
+            if (!notModified)
+                response.bytes = bytes;
+            return response;
+        }
+
+        std::atomic<int> calls{0};
+        std::atomic_bool block{false};
+        std::atomic_bool release{false};
+        std::atomic_bool fail{false};
+        std::atomic_bool notModified{false};
+        TileHttpRequest lastRequest;
+        TileHttpResponse next{
+            200,
+            "max-age=86400",
+            "",
+            "\"server-etag\"",
+            "Wed, 01 Jan 2025 00:00:00 GMT"};
+        std::vector<std::uint8_t> bytes;
+    };
+
+    [[nodiscard]] std::vector<std::uint8_t> PngBytes()
+    {
+        GdalEnvironment::Initialize();
+        static std::atomic_int sequence{0};
+        const std::string path =
+            "/vsimem/mwg-test-tile-" + std::to_string(sequence++) + ".png";
+        const auto dataset = std::unique_ptr<GDALDataset>(
+            GetGDALDriverManager()->GetDriverByName("MEM")->Create(
+                "", 2, 1, 4, GDT_Byte, nullptr));
+        EXPECT_NE(dataset, nullptr);
+        const std::uint8_t pixels[] = {255, 0, 10, 20, 30, 40, 50, 60};
+        for (int band = 1; band <= 4; ++band)
+        {
+            EXPECT_EQ(
+                dataset->GetRasterBand(band)->RasterIO(
+                    GF_Write, 0, 0, 2, 1,
+                    const_cast<std::uint8_t*>(pixels + (band - 1) * 2),
+                    2, 1, GDT_Byte, 0, 0),
+                CE_None);
+        }
+
+        GDALDriver* png = GetGDALDriverManager()->GetDriverByName("PNG");
+        auto copy = std::unique_ptr<GDALDataset>(
+            png->CreateCopy(path.c_str(), dataset.get(), FALSE, nullptr, nullptr, nullptr));
+        EXPECT_NE(copy, nullptr);
+        copy->FlushCache();
+        copy.reset();
+
+        VSILFILE* file = VSIFOpenL(path.c_str(), "rb");
+        EXPECT_NE(file, nullptr);
+        VSIStatBufL stat{};
+        EXPECT_EQ(VSIStatL(path.c_str(), &stat), 0);
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(stat.st_size));
+        EXPECT_EQ(
+            VSIFReadL(bytes.data(), 1, bytes.size(), file),
+            bytes.size());
+        VSIFCloseL(file);
+        VSIUnlink(path.c_str());
+        return bytes;
+    }
+
+    [[nodiscard]] TileManagerOptions Options(
+        const std::filesystem::path& diskCachePath = {})
+    {
+        TileManagerOptions options;
+        options.workerCount = 2;
+        options.memoryCacheBytes = 1024;
+        options.diskCacheBytes = 4096;
+        options.diskCachePath = diskCachePath;
+        options.failedRequestRetrySeconds = 10;
+        return options;
+    }
+}
+
+TEST(TileSource, DecodesPngAndAppliesMinimumCacheLifetime)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->bytes = PngBytes();
+    client->next.cacheControl.clear();
+    client->next.expires.clear();
+    TileSource source(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"), client);
+    TileCancellationToken cancellation;
+
+    const TileDownload download = source.Download({0, 0, 0}, nullptr, cancellation);
+
+    ASSERT_NE(download.image, nullptr);
+    EXPECT_EQ(download.image->width, 2u);
+    EXPECT_EQ(download.image->height, 1u);
+    EXPECT_EQ(download.image->rgba.size(), 8);
+    EXPECT_EQ(download.metadata.expiresAt - download.metadata.storedAt, 7 * 24 * 60 * 60);
+    EXPECT_EQ(client->lastRequest.userAgent, "MapWinGIS6.Tests/1.0");
+}
+
+TEST(TileSource, SendsValidatorsAndHandlesNotModified)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->bytes = PngBytes();
+    TileSource source(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"), client);
+    TileCancellationToken cancellation;
+    const TileCacheMetadata cached{
+        1, 2, "\"cached-etag\"", "Wed, 01 Jan 2025 00:00:00 GMT"};
+    client->next.statusCode = 304;
+    client->notModified = true;
+
+    const TileDownload download = source.Download({0, 0, 0}, &cached, cancellation);
+
+    EXPECT_TRUE(download.notModified);
+    EXPECT_EQ(client->lastRequest.ifNoneMatch, "\"cached-etag\"");
+    EXPECT_EQ(client->lastRequest.ifModifiedSince, cached.lastModified);
+    EXPECT_GT(download.metadata.expiresAt, download.metadata.storedAt);
+}
+
+TEST(TileManager, DownloadsOnceForDuplicateRequests)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->bytes = PngBytes();
+    TileManager manager(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"), Options(), client);
+    ResultWaiter waiter;
+    const TileRequest request{{0, 0, 0}, 0.0};
+
+    manager.RequestTiles(
+        std::span<const TileRequest>(&request, 1),
+        [&waiter](const TileRequestResult& result) { waiter.Receive(result); });
+    manager.RequestTiles(
+        std::span<const TileRequest>(&request, 1),
+        [&waiter](const TileRequestResult& result) { waiter.Receive(result); });
+
+    ASSERT_TRUE(waiter.Wait(2));
+    EXPECT_EQ(client->calls, 1);
+    EXPECT_TRUE(manager.IsIdle());
+    EXPECT_EQ(waiter.At(0).state, TileRequestState::Downloaded);
+}
+
+TEST(TileManager, ReusesMemoryAndPersistentDiskCaches)
+{
+    const test::TempDirectory directory;
+    const auto cachePath = directory.Path() / "tiles.sqlite";
+    auto firstClient = std::make_shared<MockHttpClient>();
+    firstClient->bytes = PngBytes();
+    ResultWaiter firstWaiter;
+    {
+        TileManager manager(
+            TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"),
+            Options(cachePath), firstClient);
+        const TileRequest request{{0, 0, 0}, 0.0};
+        manager.RequestTiles(
+            std::span<const TileRequest>(&request, 1),
+            [&firstWaiter](const TileRequestResult& result) { firstWaiter.Receive(result); });
+        ASSERT_TRUE(firstWaiter.Wait(1));
+    }
+
+    auto secondClient = std::make_shared<MockHttpClient>();
+    TileManager reopened(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"),
+        Options(cachePath), secondClient);
+    ResultWaiter secondWaiter;
+    const TileRequest request{{0, 0, 0}, 0.0};
+    reopened.RequestTiles(
+        std::span<const TileRequest>(&request, 1),
+        [&secondWaiter](const TileRequestResult& result) { secondWaiter.Receive(result); });
+
+    ASSERT_TRUE(secondWaiter.Wait(1));
+    EXPECT_EQ(secondClient->calls, 0);
+    EXPECT_EQ(secondWaiter.At(0).state, TileRequestState::DiskCacheHit);
+}
+
+TEST(TileManager, RefreshesExpiredDiskEntries)
+{
+    const test::TempDirectory directory;
+    const auto cachePath = directory.Path() / "tiles.sqlite";
+    auto png = PngBytes();
+    {
+        TileDiskCache cache(cachePath, 4096);
+        cache.Put(
+            {"openstreetmap", {0, 0, 0}},
+            png,
+            {1, 2, "\"old-etag\"", ""});
+    }
+
+    auto client = std::make_shared<MockHttpClient>();
+    client->bytes = std::move(png);
+    TileManager manager(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"),
+        Options(cachePath), client);
+    ResultWaiter waiter;
+    const TileRequest request{{0, 0, 0}, 0.0};
+    manager.RequestTiles(
+        std::span<const TileRequest>(&request, 1),
+        [&waiter](const TileRequestResult& result) { waiter.Receive(result); });
+
+    ASSERT_TRUE(waiter.Wait(1));
+    EXPECT_EQ(client->calls, 1);
+    EXPECT_EQ(client->lastRequest.ifNoneMatch, "\"old-etag\"");
+    EXPECT_EQ(waiter.At(0).state, TileRequestState::Downloaded);
+}
+
+TEST(TileManager, RequestsVisibleTilesWithCenterPriority)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->bytes = PngBytes();
+    TileManagerOptions options = Options();
+    options.workerCount = 1;
+    TileManager manager(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"),
+        options, client);
+    ResultWaiter waiter;
+
+    manager.RequestVisibleTiles(
+        2, {-10000000.0, -10000000.0, 10000000.0, 10000000.0},
+        [&waiter](const TileRequestResult& result) { waiter.Receive(result); });
+
+    ASSERT_TRUE(waiter.Wait(4));
+    EXPECT_EQ(client->calls, 4);
+    EXPECT_TRUE(manager.IsIdle());
+}
+
+TEST(TileManager, CancellationDiscardsInFlightCompletion)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->block = true;
+    client->bytes = PngBytes();
+    TileManager manager(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"), Options(), client);
+    ResultWaiter waiter;
+    const TileRequest request{{0, 0, 0}, 0.0};
+    manager.RequestTiles(
+        std::span<const TileRequest>(&request, 1),
+        [&waiter](const TileRequestResult& result) { waiter.Receive(result); });
+    while (client->calls == 0)
+        std::this_thread::yield();
+
+    manager.CancelAll();
+    client->release = true;
+
+    EXPECT_TRUE(manager.IsIdle());
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(waiter.Count(), 0);
+}
+
+TEST(TileManager, SuppressesRepeatedRequestsForRecentFailures)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->fail = true;
+    TileManager manager(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"), Options(), client);
+    ResultWaiter waiter;
+    const TileRequest request{{0, 0, 0}, 0.0};
+
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        manager.RequestTiles(
+            std::span<const TileRequest>(&request, 1),
+            [&waiter](const TileRequestResult& result) { waiter.Receive(result); });
+        ASSERT_TRUE(waiter.Wait(static_cast<std::size_t>(attempt + 1)));
+    }
+
+    EXPECT_EQ(client->calls, 1);
+    EXPECT_EQ(waiter.At(0).state, TileRequestState::Failed);
+    EXPECT_EQ(waiter.At(1).state, TileRequestState::Failed);
+}
+
+TEST(TileManager, DoesNotCacheNoStoreResponses)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->bytes = PngBytes();
+    client->next.cacheControl = "no-store";
+    TileManager manager(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"), Options(), client);
+    ResultWaiter waiter;
+    const TileRequest request{{0, 0, 0}, 0.0};
+
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        manager.RequestTiles(
+            std::span<const TileRequest>(&request, 1),
+            [&waiter](const TileRequestResult& result) { waiter.Receive(result); });
+        ASSERT_TRUE(waiter.Wait(static_cast<std::size_t>(attempt + 1)));
+    }
+
+    EXPECT_EQ(client->calls, 2);
+    EXPECT_EQ(waiter.At(0).state, TileRequestState::Downloaded);
+    EXPECT_EQ(waiter.At(1).state, TileRequestState::Downloaded);
+}

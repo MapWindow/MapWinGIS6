@@ -25,7 +25,8 @@
       ]
     },
     "earcut-hpp",
-    "geos"
+    "geos",
+    "sqlite3"
   ],
   "default-features": [],
   "features": {
