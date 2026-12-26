@@ -23,6 +23,7 @@ internal sealed class MainForm : Form
     private const uint MouseEventLeftUp = 0x0004;
     private const uint CursorShowing = 0x0001;
     private static readonly Color MapFillColor = Color.FromArgb(61, 122, 169);
+    private static readonly Color MapOutlineColor = Color.FromArgb(24, 58, 82);
 
 #if MWG_X64
     private const ushort ExpectedMachine = 0x8664;
@@ -58,7 +59,28 @@ internal sealed class MainForm : Form
     private readonly CancellationTokenSource _watchdogCancellation = new();
     private readonly string _testDatasetDirectory =
         Path.Combine(Path.GetTempPath(), $"MapWinGIS.ActiveXTestHost-{Guid.NewGuid():N}");
-    private string TestDatasetPath => Path.Combine(_testDatasetDirectory, "sample.shp");
+    private string TestDatasetPath => Path.Combine(_testDatasetDirectory, "polygons.shp");
+    private string PointDatasetPath => Path.Combine(_testDatasetDirectory, "points.shp");
+    private string MultiPointDatasetPath => Path.Combine(_testDatasetDirectory, "multipoints.shp");
+    private string PolylineDatasetPath => Path.Combine(_testDatasetDirectory, "polylines.shp");
+    private string MultipartPolylineDatasetPath =>
+        Path.Combine(_testDatasetDirectory, "multipart-polylines.shp");
+    private string MediumPointDatasetPath =>
+        Path.Combine(_testDatasetDirectory, "medium-points.shp");
+    private string LargePointDatasetPath =>
+        Path.Combine(_testDatasetDirectory, "large-points.shp");
+    private GeometryDataset[] GeometryDatasets =>
+    [
+        new(PointDatasetPath, "point", 4, HasFill: true),
+        new(MultiPointDatasetPath, "multipoint", 1, HasFill: true),
+        new(PolylineDatasetPath, "polyline", 2, HasFill: false),
+        new(MultipartPolylineDatasetPath, "multipart polyline", 1, HasFill: false),
+        new(TestDatasetPath, "polygon", 2, HasFill: true)
+    ];
+    private string[] GeometryDatasetPaths =>
+        GeometryDatasets.Select(dataset => dataset.Path).ToArray();
+    private long GeometryFeatureCount =>
+        GeometryDatasets.Sum(dataset => dataset.FeatureCount);
     private string TestRasterPath => Path.Combine(_testDatasetDirectory, "sample.asc");
     private string TestRasterOutputPath => Path.Combine(_testDatasetDirectory, "sample.tif");
     private ActiveXHostControl? _host;
@@ -124,6 +146,11 @@ internal sealed class MainForm : Form
         toolbar.Items.Add(new ToolStripSeparator());
         AddToolButton(toolbar, "Recreate", RecreateManually, "Recreate the ActiveX control.");
         AddToolButton(toolbar, "Repaint", RequestManualRepaint, "Request a repaint of the control.");
+        AddToolButton(
+            toolbar,
+            "Backend",
+            CycleRenderingBackend,
+            "Cycle the rendering preference through Automatic, GDI, and OpenGL.");
         toolbar.Items.Add(new ToolStripLabel("Shift-drag: zoom")
         {
             ToolTipText = "Hold Shift and drag a rectangle on the map to zoom to that area."
@@ -244,6 +271,32 @@ internal sealed class MainForm : Form
         }
     }
 
+    private void CycleRenderingBackend()
+    {
+        try
+        {
+            dynamic automation = GetAutomation();
+            string previousPreference = automation.RenderingBackendPreference;
+            automation.RenderingBackendPreference = previousPreference switch
+            {
+                "Automatic" => "GDI",
+                "GDI" => "OpenGL",
+                _ => "Automatic"
+            };
+            RepaintHost();
+            RefreshStatus();
+        }
+        catch (Exception exception)
+        {
+            if (_options.Automated)
+            {
+                throw;
+            }
+
+            ShowOperationError(exception);
+        }
+    }
+
     private void RequestManualRepaint()
     {
         if (_host is null)
@@ -298,7 +351,9 @@ internal sealed class MainForm : Form
             });
             RecordCheck("Reload vector layer", LoadTestLayer);
             await RecordCheckAsync("Recreated repaint", VerifyRepaintAsync);
+            RecordCheck("Point and polyline rendering", VerifyGeometryFamilyRendering);
             RecordCheck("Multiple datasets and stable layer IDs", VerifyMultipleDatasetLoading);
+            RecordCheck("Mixed geometry rendering", VerifyMixedGeometryRendering);
             RecordCheck("Invalid layer ID handling", VerifyInvalidLayerIdHandling);
             RecordCheck("Zoom to individual layers", VerifyZoomToLayers);
             RecordCheck("Zoom in and zoom out", VerifyZoomInAndOut);
@@ -310,6 +365,9 @@ internal sealed class MainForm : Form
                 "Space-key pan, mouse zoom, and cursors",
                 VerifyMouseInteractionAsync);
             RecordCheck("Clear and reload layers", VerifyClearAndReload);
+            RecordMeasurementCheck(
+                "Small, medium, and large point performance",
+                VerifyPointPerformance);
             RecordCheck("Navigation on an empty map", VerifyEmptyMapNavigation);
             await RecordCheckAsync(
                 "Interactive load rendering status",
@@ -364,18 +422,56 @@ internal sealed class MainForm : Form
             }
         }
 
-        if (!File.Exists(TestDatasetPath))
+        foreach (string datasetPath in GeometryDatasetPaths.Concat(
+                     [MediumPointDatasetPath, LargePointDatasetPath]))
         {
-            throw new FileNotFoundException(
-                "The generated vector test dataset is missing.",
-                TestDatasetPath);
+            if (!File.Exists(datasetPath))
+            {
+                throw new FileNotFoundException(
+                    "A generated vector test dataset is missing.",
+                    datasetPath);
+            }
         }
     }
 
     private void CreateTestDataset()
     {
         Directory.CreateDirectory(_testDatasetDirectory);
-        ShapefileFixture.Write(TestDatasetPath);
+        ShapefileFixture.WritePolygons(
+            TestDatasetPath,
+            [
+                [(0, 0), (0, 2), (1.5, 2), (1.5, 0), (0, 0)],
+                [(2.5, 0), (2.5, 2), (4, 2), (4, 0), (2.5, 0)]
+            ]);
+        ShapefileFixture.WritePoints(
+            PointDatasetPath,
+            [(0.25, 0.25), (2, 1), (3.75, 1.75)],
+            includeNullRecord: true);
+        ShapefileFixture.WriteMultiPoints(
+            MultiPointDatasetPath,
+            [
+                [(0.5, 1.5), (1, 0.5), (3, 1.5), (3.5, 0.5)]
+            ]);
+        ShapefileFixture.WritePolylines(
+            PolylineDatasetPath,
+            [
+                [(0.25, 0.5), (1.25, 1.5), (2, 1)],
+                [(2.25, 0.25), (3.75, 0.25)]
+            ]);
+        ShapefileFixture.WriteMultipartPolylines(
+            MultipartPolylineDatasetPath,
+            [
+                [
+                    [(0.25, 1.75), (1.25, 0.25)],
+                    [(2.75, 0.25), (3.75, 1.75)]
+                ]
+            ]);
+        ShapefileFixture.WritePoints(
+            MediumPointDatasetPath,
+            ShapefileFixture.CreatePointGrid(50, 20));
+        ShapefileFixture.WritePoints(
+            LargePointDatasetPath,
+            ShapefileFixture.CreatePointGrid(100, 100));
 
         var raster = new StringBuilder();
         raster.AppendLine("ncols 512");
@@ -924,23 +1020,174 @@ internal sealed class MainForm : Form
     {
         ClearLoadedLayers();
         List<string> warnings = [];
-        LoadedLayer first = AddVectorDataset(TestDatasetPath, warnings);
-        LoadedLayer second = AddVectorDataset(TestDatasetPath, warnings);
+        LoadedLayer[] layers = GeometryDatasetPaths
+            .Select(path => AddVectorDataset(path, warnings))
+            .ToArray();
         if (warnings.Count > 0)
         {
             throw new InvalidOperationException(string.Join(Environment.NewLine, warnings));
         }
 
         dynamic automation = GetAutomation();
-        if (first.Id <= 0 || second.Id <= 0 || first.Id == second.Id ||
-            first.FeatureCount != 2 || second.FeatureCount != 2 ||
-            (int)automation.LayerCount != 2 || (long)automation.FeatureCount != 4 ||
-            (long)automation.GetLayerId(0) != first.Id ||
-            (long)automation.GetLayerId(1) != second.Id ||
-            _layerList.Items.Count != 2)
+        long[] expectedFeatureCounts =
+            GeometryDatasets.Select(dataset => dataset.FeatureCount).ToArray();
+        if (layers.Any(layer => layer.Id <= 0) ||
+            layers.Select(layer => layer.Id).Distinct().Count() != layers.Length ||
+            !layers.Select(layer => layer.FeatureCount).SequenceEqual(
+                expectedFeatureCounts.Select(count => (long?)count)) ||
+            (int)automation.LayerCount != GeometryDatasetPaths.Length ||
+            (long)automation.FeatureCount != expectedFeatureCounts.Sum() ||
+            !layers.Select((layer, index) =>
+                (long)automation.GetLayerId(index) == layer.Id).All(matches => matches) ||
+            _layerList.Items.Count != GeometryDatasetPaths.Length)
         {
-            throw new InvalidOperationException("The two loaded layers have inconsistent IDs or feature counts.");
+            throw new InvalidOperationException(
+                "The geometry-family layers have inconsistent IDs or feature counts.");
         }
+    }
+
+    private void VerifyGeometryFamilyRendering()
+    {
+        dynamic automation = GetAutomation();
+        string previousPreference = automation.RenderingBackendPreference;
+        try
+        {
+            foreach (GeometryDataset dataset in GeometryDatasets)
+            {
+                ClearLoadedLayers();
+                List<string> warnings = [];
+                LoadedLayer layer = AddVectorDataset(dataset.Path, warnings);
+                if (warnings.Count > 0 ||
+                    layer.FeatureCount != dataset.FeatureCount)
+                {
+                    throw new InvalidOperationException(
+                        $"The {dataset.Name} fixture did not load with the expected feature count. " +
+                        string.Join(Environment.NewLine, warnings));
+                }
+
+                foreach (string preference in new[] { "GDI", "OpenGL" })
+                {
+                    automation.RenderingBackendPreference = preference;
+                    automation.FitToMap();
+                    RepaintHost();
+                    RenderColorMetrics metrics = MeasureRenderedColors();
+                    bool missingExpectedColor = dataset.HasFill
+                        ? metrics.FillPixelCount == 0
+                        : metrics.OutlinePixelCount == 0;
+                    if (missingExpectedColor)
+                    {
+                        throw new InvalidOperationException(
+                            $"The {dataset.Name} fixture did not paint with {preference}. " +
+                            $"Fill={metrics.FillPixelCount}, outline={metrics.OutlinePixelCount}.");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            automation.RenderingBackendPreference = previousPreference;
+        }
+    }
+
+    private void VerifyMixedGeometryRendering()
+    {
+        dynamic automation = GetAutomation();
+        string previousPreference = automation.RenderingBackendPreference;
+        try
+        {
+            foreach (string preference in new[] { "GDI", "OpenGL" })
+            {
+                automation.RenderingBackendPreference = preference;
+                automation.FitToMap();
+                RepaintHost();
+                RenderColorMetrics metrics = MeasureRenderedColors();
+                if (metrics.FillPixelCount == 0 || metrics.OutlinePixelCount == 0)
+                {
+                    throw new InvalidOperationException(
+                        $"The mixed point, polyline, and polygon layers did not paint with {preference}.");
+                }
+            }
+
+            VerifyLayerTotals(GeometryDatasets.Length, GeometryFeatureCount);
+        }
+        finally
+        {
+            automation.RenderingBackendPreference = previousPreference;
+            RepaintHost();
+        }
+    }
+
+    private string VerifyPointPerformance()
+    {
+        dynamic automation = GetAutomation();
+        string previousPreference = automation.RenderingBackendPreference;
+        var measurements = new List<string>();
+        try
+        {
+            automation.RenderingBackendPreference = "GDI";
+            foreach (PerformanceDataset dataset in new PerformanceDataset[]
+            {
+                new(PointDatasetPath, "small", 4),
+                new(MediumPointDatasetPath, "medium", 1_000),
+                new(LargePointDatasetPath, "large", 10_000)
+            })
+            {
+                ClearLoadedLayers();
+                List<string> warnings = [];
+                LoadedLayer layer = AddVectorDataset(dataset.Path, warnings);
+                if (warnings.Count > 0 || layer.FeatureCount != dataset.FeatureCount)
+                {
+                    throw new InvalidOperationException(
+                        $"The {dataset.Name} performance fixture did not load.");
+                }
+
+                RepaintHost();
+                double loadMilliseconds = _lastLoadMilliseconds ??
+                    throw new InvalidOperationException("No load timing was recorded.");
+                double firstFrameMilliseconds = _firstPaintMilliseconds ??
+                    throw new InvalidOperationException("No first-frame timing was recorded.");
+                double steadyFrameMilliseconds = MeasureFrame(
+                    () => RepaintHost(),
+                    count: 3);
+                double panMilliseconds = MeasureFrame(() =>
+                {
+                    automation.Pan(0.1, -0.1);
+                    RepaintHost();
+                });
+                double zoomMilliseconds = MeasureFrame(() =>
+                {
+                    automation.ZoomAt(_host!.Width / 2.0, _host.Height / 2.0, ZoomStep);
+                    RepaintHost();
+                });
+                using Process process = Process.GetCurrentProcess();
+                double privateMemoryMiB =
+                    process.PrivateMemorySize64 / 1_048_576.0;
+                measurements.Add(
+                    $"{dataset.Name}={dataset.FeatureCount}: load {loadMilliseconds:0.0} ms, " +
+                    $"first {firstFrameMilliseconds:0.0} ms, steady {steadyFrameMilliseconds:0.0} ms, " +
+                    $"pan {panMilliseconds:0.0} ms, zoom {zoomMilliseconds:0.0} ms, " +
+                    $"private memory {privateMemoryMiB:0.0} MiB");
+            }
+        }
+        finally
+        {
+            automation.RenderingBackendPreference = previousPreference;
+        }
+
+        return string.Join("; ", measurements);
+    }
+
+    private static double MeasureFrame(Action action, int count = 1)
+    {
+        double elapsed = 0;
+        for (int index = 0; index < count; index++)
+        {
+            var watch = Stopwatch.StartNew();
+            action();
+            watch.Stop();
+            elapsed += watch.Elapsed.TotalMilliseconds;
+        }
+        return elapsed / count;
     }
 
     private void VerifyInvalidLayerIdHandling()
@@ -951,7 +1198,7 @@ internal sealed class MainForm : Form
             HResultInvalidArgument,
             "zooming to an unknown layer ID",
             HResultDispatchException);
-        VerifyLayerTotals(2, 4);
+        VerifyLayerTotals(GeometryDatasetPaths.Length, GeometryFeatureCount);
     }
 
     private void VerifyZoomToLayers()
@@ -964,7 +1211,7 @@ internal sealed class MainForm : Form
             RepaintHost();
         }
 
-        VerifyLayerTotals(2, 4);
+        VerifyLayerTotals(GeometryDatasetPaths.Length, GeometryFeatureCount);
     }
 
     private void VerifyZoomInAndOut()
@@ -1336,9 +1583,15 @@ internal sealed class MainForm : Form
 
     private void VerifyNavigation(
         Action<dynamic> operation,
-        int expectedLayerCount = 2,
-        long expectedFeatureCount = 4)
+        int expectedLayerCount = -1,
+        long expectedFeatureCount = -1)
     {
+        expectedLayerCount = expectedLayerCount < 0
+            ? GeometryDatasetPaths.Length
+            : expectedLayerCount;
+        expectedFeatureCount = expectedFeatureCount < 0
+            ? GeometryFeatureCount
+            : expectedFeatureCount;
         dynamic automation = GetAutomation();
         operation(automation);
         RepaintHost();
@@ -1801,6 +2054,44 @@ internal sealed class MainForm : Form
             (double)sumY / pixelCount);
     }
 
+    private RenderColorMetrics MeasureRenderedColors()
+    {
+        ActiveXHostControl host = _host ??
+            throw new InvalidOperationException("The ActiveX control has not been created.");
+        using Bitmap windowImage = CaptureWindowContent();
+        Point captureOrigin = (Point)windowImage.Tag!;
+        Point hostOrigin = host.PointToScreen(Point.Empty);
+        Rectangle hostBounds = new(
+            hostOrigin.X - captureOrigin.X,
+            hostOrigin.Y - captureOrigin.Y,
+            host.ClientSize.Width,
+            host.ClientSize.Height);
+        Rectangle sampleBounds = Rectangle.Intersect(
+            hostBounds,
+            new Rectangle(0, 0, windowImage.Width, windowImage.Height));
+        uint fillColor = ColorToColorRef(MapFillColor);
+        uint outlineColor = ColorToColorRef(MapOutlineColor);
+        long fillPixelCount = 0;
+        long outlinePixelCount = 0;
+        for (int y = sampleBounds.Top; y < sampleBounds.Bottom; y++)
+        {
+            for (int x = sampleBounds.Left; x < sampleBounds.Right; x++)
+            {
+                uint color = ColorToColorRef(windowImage.GetPixel(x, y));
+                if (color == fillColor)
+                {
+                    fillPixelCount++;
+                }
+                if (color == outlineColor)
+                {
+                    outlinePixelCount++;
+                }
+            }
+        }
+
+        return new RenderColorMetrics(fillPixelCount, outlinePixelCount);
+    }
+
     // Sampling the screen DC reads whatever is on top at that position, so another
     // window or a lost foreground race made the check fail although the control had
     // painted correctly. PrintWindow with PW_RENDERFULLCONTENT reads this window's own
@@ -1897,6 +2188,20 @@ internal sealed class MainForm : Form
         {
             action();
             AddResult(name, true, "Passed.");
+        }
+        catch (Exception exception)
+        {
+            AddResult(name, false, ExplainFailure(exception));
+            throw;
+        }
+    }
+
+    private void RecordMeasurementCheck(string name, Func<string> action)
+    {
+        try
+        {
+            string details = action();
+            AddResult(name, true, details);
         }
         catch (Exception exception)
         {
@@ -2052,6 +2357,15 @@ internal sealed class MainForm : Form
     }
 
     private sealed record LoadedLayer(long Id, string Name, long? FeatureCount, string Path);
+    private sealed record GeometryDataset(
+        string Path,
+        string Name,
+        long FeatureCount,
+        bool HasFill);
+    private sealed record PerformanceDataset(
+        string Path,
+        string Name,
+        long FeatureCount);
 
     private const uint PrintWindowRenderFullContent = 0x00000002;
 
@@ -2120,6 +2434,7 @@ internal sealed class MainForm : Form
     private sealed record CheckResult(string Check, bool Passed, string Details);
     private sealed record TestReport(bool Automated, int ExitCode, IReadOnlyList<CheckResult> Checks);
     private sealed record MapFillMetrics(long PixelCount, double CenterX, double CenterY);
+    private sealed record RenderColorMetrics(long FillPixelCount, long OutlinePixelCount);
 
     private static IntPtr GetVisibleCursorHandle()
     {

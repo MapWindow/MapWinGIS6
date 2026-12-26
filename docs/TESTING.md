@@ -159,6 +159,7 @@ Use `Clear` to remove all layers, `Zoom +` and `Zoom -` to change zoom,
 The arrow buttons pan by the `Pan units` value in dataset coordinates.
 The status strip shows core initialization, layer and feature totals,
 the rendering backend, and rendering status or operation errors.
+`Backend` cycles the rendering preference through Automatic, GDI, and OpenGL.
 `Recreate` restores the startup layer, and `Repaint` requests a redraw.
 
 From an interactive Windows desktop session, run:
@@ -168,20 +169,24 @@ pwsh -File samples\CSharp\ActiveXTestHost\Run-ActiveXTestHost.ps1 -Configuration
 ```
 
 The launcher makes no COM registration changes. Automated mode creates a
-visible window and runs the UI message loop, checks the `CoreInitialized`
-automation property, loads a generated two-polygon GeoJSON dataset through the
-control, resizes the host, and samples rendered polygon and background pixels
-for GDI and a requested OpenGL path. The OpenGL request can use GDI when
-OpenGL is unavailable or the scene is unsupported. The host recreates the
-control and reloads the layer. It calls the original `LoadVectorDataset`
-method and reads `LayerLoaded` and the absolute `FeatureCount` on each fresh
-control. It also checks failed dataset loads, loads two layers through
-`LoadVectorDatasetEx`, and checks their IDs, counts, and feature-count deltas.
-It exercises map fitting, per-layer fitting, zoom in and out, pan, cursor
-anchored zoom, navigation after resizing, invalid layer IDs, and navigation
-with no layers. It clears and reloads layers and makes sure that failed loads
-and navigation do not change layer or feature counts. The host writes
-individual outcomes to
+visible window and runs the UI message loop. It generates Point, MultiPoint,
+polyline, multipart polyline, and polygon Shapefiles; the Point dataset also
+contains a null record. It checks the `CoreInitialized` automation property,
+loads each geometry family separately, and samples its rendered color pixels
+for GDI and a requested OpenGL path. It then loads all five families together
+and verifies mixed rendering, stable IDs, feature counts, and navigation. The
+OpenGL request can use GDI when OpenGL is unavailable or the scene is
+unsupported. The host recreates the control and reloads the polygon layer. It
+calls the original `LoadVectorDataset` method and reads `LayerLoaded` and the
+absolute `FeatureCount` on each fresh control.
+
+The run also checks failed dataset loads, per-layer and map fitting, zoom in
+and out, pan, cursor-anchored zoom, navigation after resizing, invalid layer
+IDs, and navigation with no layers. It clears and reloads layers and makes
+sure failed loads and navigation do not change layer or feature counts. The
+report records threshold-free load, first-frame, steady-frame, pan, zoom, and
+process-memory measurements for point datasets containing 4, 1,000, and
+10,000 features. The host writes individual outcomes to
 `bin\Debug\x64\ActiveXTestHost-results.json`. Pixels are sampled from the host
 window's own composed content (`PrintWindow` with `PW_RENDERFULLCONTENT`), not
 from the screen, so another window on top or a lost foreground race does not

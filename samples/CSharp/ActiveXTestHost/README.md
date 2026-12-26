@@ -49,7 +49,9 @@ Choose `Zoom +` or `Zoom -` to change the map scale immediately. Select `Pan`, `
 
 In `Pan` mode, drag with the left mouse button to pan. In `Zoom In` mode, click the map to zoom in and center on that point; in `Zoom Out` mode, click to zoom out around that point. To zoom to a rectangle, hold `Shift` while dragging in `Pan` mode, or drag in `Zoom In` mode. Hold `Space` while dragging to pan temporarily. Ctrl-click keeps its existing Zoom Out override. The mouse wheel zooms at the cursor.
 
-Choose `Repaint` to request a redraw. Choose `Recreate` to dispose of the control and create it again.
+Choose `Backend` to cycle the rendering preference through Automatic, GDI,
+and OpenGL. Choose `Repaint` to request a redraw. Choose `Recreate` to dispose
+of the control and create it again.
 
 ## Test rendering backends
 
@@ -83,12 +85,22 @@ Run automated mode from an interactive Windows desktop session:
 pwsh -File samples\CSharp\ActiveXTestHost\Run-ActiveXTestHost.ps1 -Configuration Debug -Platform x64 -Automated
 ```
 
-The host writes individual results to `bin\Debug\x64\ActiveXTestHost-results.json`. It checks dataset loading, layer IDs and counts, map navigation, clearing and reloading, invalid input, resizing, projection automation, and rendering. Automated mode does not open the projection mismatch dialog. A watchdog stops the run after 30 seconds. Use `-TimeoutSeconds` to set a value from 5 to 300 seconds.
+The host writes individual results to
+`bin\Debug\x64\ActiveXTestHost-results.json`. It generates Point, MultiPoint,
+polyline, multipart polyline, and polygon Shapefiles, including a null Point
+record. It loads each family separately, verifies pixels with GDI and a
+requested OpenGL backend, then loads all families together and exercises
+navigation, resizing, clearing, recreation, stable IDs, and invalid inputs.
+The results also include threshold-free load, first-frame, steady-frame, pan,
+zoom, and private-memory measurements for small (4-feature), medium
+(1,000-feature), and large (10,000-feature) point datasets. Automated mode does
+not open the projection mismatch dialog. A watchdog stops the run after 30
+seconds. Use `-TimeoutSeconds` to set a value from 5 to 300 seconds.
 
 ## Limitations
 
 The host loads only the first layer from each dataset. Reprojection changes
 display coordinates only. It does not edit the source data. The host does not
 implement raster display, vector editing, or tile services. Automated checks
-require Windows and an interactive desktop session. The host does not provide
-a manual rendering-backend selector.
+require Windows and an interactive desktop session. An OpenGL request can fall
+back to GDI when the requested backend cannot draw the scene.
