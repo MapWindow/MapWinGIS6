@@ -15,8 +15,10 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -94,9 +96,39 @@ namespace mwg
         /// Returns the configured provider even before a tile scene exists.
         [[nodiscard]] const TileProvider& GetTileProvider() const noexcept;
 
+        /// Registers a custom provider for SelectTileProvider. Returns false
+        /// when a provider with the same id is already registered.
+        /// \throws CoreError as TileProvider construction does.
+        bool RegisterTileProvider(TileProvider provider);
+
+        /// Reports the number of registered providers (at least one).
+        [[nodiscard]] std::size_t TileProviderCount() const noexcept;
+
+        /// Returns the id of the registered provider at index, or no value
+        /// when index is out of range. Ordering is by id.
+        [[nodiscard]] std::optional<std::string> TileProviderId(
+            std::size_t index) const;
+
+        /// Selects a registered provider as the background tile provider.
+        /// Cancels pending requests and discards the active layer; cached
+        /// tiles stay available through the provider-keyed caches.
+        /// Returns false when no provider with that id is registered.
+        bool SetTileProvider(std::string_view providerId);
+
+        /// Restricts the selectable provider matrix levels, or clears the
+        /// restriction when both values are unset. Discards the active
+        /// layer so the restriction applies to the next Scene call.
+        /// \throws InvalidArgument when both are set and min exceeds max.
+        bool SetTileZoomRange(
+            std::optional<int> minimumLevel, std::optional<int> maximumLevel);
+
         /// Returns the cache options owned by the view. Use
         /// SetTileCacheConfiguration to replace them atomically.
         [[nodiscard]] const TileManagerOptions& GetTileCacheOptions() const noexcept;
+
+        /// Returns the active tile layer options, including the zoom
+        /// restriction configured with SetTileZoomRange.
+        [[nodiscard]] const TileLayerOptions& GetTileLayerOptions() const noexcept;
 
         /// Reports the current selected provider matrix level, or no value
         /// until a valid projected view selects one.

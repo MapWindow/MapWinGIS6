@@ -66,8 +66,15 @@ request scheduling. It has no COM or ActiveX dependency.
 - `TileProvider` describes an endpoint, attribution, projection EPSG code,
   addressing scheme, and arbitrary tile matrices. Coordinates use top-origin
   matrix rows internally; `BuildUrl` converts rows only for providers that use
-  classic TMS addressing. The OpenStreetMap preset adds levels 0-19 in
-  EPSG:3857 and clamps Web Mercator latitude to the standard slippy-map limit.
+  classic TMS addressing. EPSG:3857 uses closed-form Web Mercator lon/lat
+  mapping; other projections use a GDAL geographic-to-provider transform
+  created lazily on first use. The OpenStreetMap preset adds levels 0-19 in
+  EPSG:3857 and clamps Web Mercator latitude to the standard slippy-map
+  limit. `TileProvider::WebMercator` builds a custom square power-of-two
+  EPSG:3857 matrix set for any level range and addressing scheme.
+  `VisibleCoordinates` shifts extents that cross the antimeridian of a global
+  matrix by whole world widths, so wrapped views resolve to their tiles
+  without duplicate copies.
 - `TileSource` performs GET requests through the injected `TileHttpClient`.
   `WinHttpTileClient` is the production transport and sends an
   application-specific User-Agent plus ETag and Last-Modified validators.
@@ -116,6 +123,19 @@ modify the versioned control interfaces. The ActiveX control selects a default
 per-user SQLite path and draws a clickable OSM attribution badge after the
 cached or rendered layer frame. Attribution remains visible when tile images
 are hidden and is not stored in either renderer's cache.
+
+`MapView` owns a registry of `TileProvider` values seeded with the default
+OpenStreetMap preset. Core hosts register custom providers with
+`RegisterTileProvider`, enumerate them through `TileProviderCount` and
+`TileProviderId`, and activate one with `SetTileProvider`, which cancels
+pending requests and discards the active layer while provider-keyed caches
+keep their entries. `SetTileZoomRange` restricts the selectable provider
+matrix levels; `TileLayer` applies the same restriction through
+`TileLayerOptions::minimumLevel` and `maximumLevel`. The ActiveX interface
+exposes these capabilities as `RegisterTileProvider` (URL template,
+addressing scheme, EPSG:3857, zoom range, attribution), `SelectTileProvider`,
+`TileProviderCount`, `TileProviderIds`, and the `TileZoomMin`/`TileZoomMax`
+properties.
 
 ## DLL boundary
 

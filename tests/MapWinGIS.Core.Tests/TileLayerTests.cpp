@@ -394,6 +394,122 @@ TEST(TileLayerTest, RefinesWorldTileAtNonMidpointInteriorPositions)
     EXPECT_NEAR(quarter->y, 66.51326044311186, 0.01);
 }
 
+TEST(TileLayerTest, RestrictsSelectedMatrixLevelToZoomRange)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->bytes = PngBytes();
+    ASSERT_FALSE(client->bytes.empty());
+    TileLayerOptions options;
+    options.minimumLevel = 2;
+    options.maximumLevel = 4;
+    UpdateCounter updates;
+    TileLayer layer(
+        TileProvider::OpenStreetMap("TileLayerTests"),
+        options,
+        client);
+    layer.SetUpdateCallback(&CountUpdate, &updates);
+
+    // A resolution far coarser than level 2 still selects level 2.
+    Viewport coarseViewport(256, 256);
+    coarseViewport.SetView({0.0, 0.0}, 156543.03392804097 * 64.0);
+    (void)layer.Scene(coarseViewport, Projection::FromEpsg(3857));
+    EXPECT_EQ(layer.SelectedMatrixLevel(), 2);
+
+    // A resolution far finer than level 4 selects level 4, not 19.
+    Viewport fineViewport(256, 256);
+    fineViewport.SetView({0.0, 0.0}, 1.0);
+    (void)layer.Scene(fineViewport, Projection::FromEpsg(3857));
+    EXPECT_EQ(layer.SelectedMatrixLevel(), 4);
+}
+
+TEST(TileLayerTest, RejectsInvertedZoomRange)
+{
+    TileLayerOptions options;
+    options.minimumLevel = 5;
+    options.maximumLevel = 3;
+    EXPECT_THROW(
+        TileLayer(
+            TileProvider::OpenStreetMap("TileLayerTests"),
+            options,
+            std::make_shared<MockHttpClient>()),
+        InvalidArgument);
+}
+
+TEST(TileLayerTest, MapViewRegistersAndSwitchesTileProviders)
+{
+    MapView view;
+    EXPECT_EQ(view.TileProviderCount(), 1U);
+    ASSERT_TRUE(view.TileProviderId(0).has_value());
+    EXPECT_EQ(*view.TileProviderId(0), "openstreetmap");
+    EXPECT_FALSE(view.TileProviderId(1).has_value());
+
+    const TileProvider custom = TileProvider::WebMercator(
+        "custom", "Custom", "https://tiles.example.test/{z}/{x}/{y}.png",
+        "MapWinGIS6.Tests/1.0", "Custom attribution", "",
+        TileAddressingScheme::Tms, 0, 15);
+    EXPECT_TRUE(view.RegisterTileProvider(custom));
+    EXPECT_FALSE(view.RegisterTileProvider(custom));
+    EXPECT_EQ(view.TileProviderCount(), 2U);
+
+    EXPECT_FALSE(view.SetTileProvider("missing"));
+    EXPECT_EQ(view.GetTileProvider().Id(), "openstreetmap");
+    EXPECT_FALSE(view.SetTileProvider("openstreetmap"));
+    EXPECT_TRUE(view.SetTileProvider("custom"));
+    EXPECT_EQ(view.GetTileProvider().Id(), "custom");
+    EXPECT_EQ(view.GetTileProvider().AddressingScheme(), TileAddressingScheme::Tms);
+    EXPECT_EQ(view.GetTileProvider().Attribution(), "Custom attribution");
+}
+
+TEST(TileLayerTest, MapViewAppliesZoomRangeAndResetsTileLayer)
+{
+    const test::TempDirectory directory;
+    const auto datasetPath = directory.Path() / "zoom-range.geojson";
+    {
+        std::ofstream output(datasetPath);
+        output <<
+            R"({"type":"FeatureCollection","crs":{"type":"name","properties":
+{"name":"urn:ogc:def:crs:OGC:1.3:CRS84"}},"features":[
+{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":
+[[[-180,-85],[180,-85],[180,85],[-180,85],[-180,-85]]]}}]})";
+    }
+
+    UpdateCounter updates;
+    auto httpClient = std::make_shared<MockHttpClient>();
+    httpClient->bytes = PngBytes();
+    MapView view(std::move(httpClient));
+    view.SetTileCacheConfiguration(
+        view.GetTileCacheOptions().memoryCacheBytes,
+        view.GetTileCacheOptions().diskCacheBytes,
+        directory.Path() / "zoom-range.sqlite");
+    view.SetProjection(Projection::FromEpsg(4326));
+    (void)view.AddLayer(VectorDataset::Open(datasetPath));
+    ASSERT_TRUE(view.Resize(256, 256));
+    ASSERT_TRUE(view.FitToMap());
+    view.EnableTileLayer();
+    view.SetTileUpdateCallback(&CountUpdate, &updates);
+
+    EXPECT_TRUE(view.SetTileZoomRange(3, 5));
+    EXPECT_FALSE(view.SetTileZoomRange(3, 5));
+    ASSERT_TRUE(view.GetTileLayerOptions().minimumLevel.has_value());
+    EXPECT_EQ(*view.GetTileLayerOptions().minimumLevel, 3);
+
+    (void)view.Scene();
+    ASSERT_TRUE(WaitFor(updates));
+    ASSERT_TRUE(view.GetSelectedTileMatrixLevel().has_value());
+    EXPECT_EQ(*view.GetSelectedTileMatrixLevel(), 3);
+
+    // Changing the range discards the active layer and reselects a level.
+    EXPECT_TRUE(view.SetTileZoomRange(6, 8));
+    EXPECT_FALSE(view.GetSelectedTileMatrixLevel().has_value());
+    (void)view.Scene();
+    ASSERT_TRUE(view.GetSelectedTileMatrixLevel().has_value());
+    EXPECT_EQ(*view.GetSelectedTileMatrixLevel(), 6);
+
+    EXPECT_THROW(view.SetTileZoomRange(8, 6), InvalidArgument);
+    EXPECT_TRUE(view.SetTileZoomRange({}, {}));
+    EXPECT_FALSE(view.GetTileLayerOptions().minimumLevel.has_value());
+}
+
 TEST(TileLayerTest, DoesNotRetainNoStoreImageAfterViewportChange)
 {
     auto client = std::make_shared<MockHttpClient>();

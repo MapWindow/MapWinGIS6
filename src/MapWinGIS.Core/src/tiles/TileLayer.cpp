@@ -364,6 +364,13 @@ namespace mwg
                 throw InvalidArgument(
                     "Tile layer visible tile limit must be positive");
             }
+            if (options.minimumLevel.has_value() &&
+                options.maximumLevel.has_value() &&
+                *options.minimumLevel > *options.maximumLevel)
+            {
+                throw InvalidArgument(
+                    "Tile layer minimum level must not exceed the maximum level");
+            }
         }
 
         ~Impl()
@@ -487,7 +494,8 @@ namespace mwg
                              static_cast<double>(viewport.Width()),
                          providerExtent.Height() /
                              static_cast<double>(viewport.Height()));
-            const auto level = provider.BestMatrixLevel(providerResolution);
+            const auto level = provider.BestMatrixLevel(
+                providerResolution, options.minimumLevel, options.maximumLevel);
             if (!level.has_value())
             {
                 ReportTileDiagnostic(

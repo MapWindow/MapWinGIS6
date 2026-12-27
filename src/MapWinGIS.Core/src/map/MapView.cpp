@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -56,6 +57,7 @@ namespace mwg
                   "MapWinGIS6/6.0 (OpenStreetMap interactive map)")),
               _tileHttpClient(std::move(tileHttpClient))
         {
+            _tileProviders.emplace(_tileProvider.Id(), _tileProvider);
             const std::shared_ptr<DiagnosticState> diagnostics = _diagnostics;
             _tileLayerOptions.manager.diagnosticCallback =
                 [diagnostics](const std::string_view message)
@@ -179,6 +181,7 @@ namespace mwg
         Map _map;
         Viewport _viewport;
         TileProvider _tileProvider;
+        std::map<std::string, TileProvider, std::less<>> _tileProviders;
         TileLayerOptions _tileLayerOptions;
         std::shared_ptr<TileHttpClient> _tileHttpClient;
         std::unique_ptr<TileLayer> _tileLayer;
@@ -261,9 +264,92 @@ namespace mwg
         return _impl->_tileProvider;
     }
 
+    bool MapView::RegisterTileProvider(TileProvider provider)
+    {
+        const std::string id(provider.Id());
+        const auto inserted = _impl->_tileProviders.emplace(id, std::move(provider));
+        if (!inserted.second)
+        {
+            return false;
+        }
+        _impl->ReportTileState("provider registered: " + inserted.first->first);
+        return true;
+    }
+
+    std::size_t MapView::TileProviderCount() const noexcept
+    {
+        return _impl->_tileProviders.size();
+    }
+
+    std::optional<std::string> MapView::TileProviderId(const std::size_t index) const
+    {
+        if (index >= _impl->_tileProviders.size())
+        {
+            return std::nullopt;
+        }
+        auto position = _impl->_tileProviders.begin();
+        std::advance(position, static_cast<std::ptrdiff_t>(index));
+        return position->first;
+    }
+
+    bool MapView::SetTileProvider(const std::string_view providerId)
+    {
+        const auto found = _impl->_tileProviders.find(providerId);
+        if (found == _impl->_tileProviders.end())
+        {
+            return false;
+        }
+        if (found->second.Id() == _impl->_tileProvider.Id())
+        {
+            return false;
+        }
+        _impl->_tileProvider = found->second;
+        if (_impl->_tileLayer)
+        {
+            _impl->_tileLayer->CancelPending();
+            _impl->_tileLayer.reset();
+        }
+        _impl->_scene.backgroundTiles.reset();
+        _impl->ReportTileState("provider selected: " + found->first);
+        return true;
+    }
+
+    bool MapView::SetTileZoomRange(
+        const std::optional<int> minimumLevel,
+        const std::optional<int> maximumLevel)
+    {
+        if (minimumLevel.has_value() && maximumLevel.has_value() &&
+            *minimumLevel > *maximumLevel)
+        {
+            throw InvalidArgument(
+                "Minimum tile zoom level must not exceed the maximum level");
+        }
+        TileLayerOptions& options = _impl->_tileLayerOptions;
+        if (options.minimumLevel == minimumLevel &&
+            options.maximumLevel == maximumLevel)
+        {
+            return false;
+        }
+        options.minimumLevel = minimumLevel;
+        options.maximumLevel = maximumLevel;
+        if (_impl->_tileLayer)
+        {
+            _impl->_tileLayer->CancelPending();
+            _impl->_tileLayer.reset();
+        }
+        _impl->_scene.backgroundTiles.reset();
+        _impl->ReportTileState("zoom range changed");
+        return true;
+    }
+
     const TileManagerOptions& MapView::GetTileCacheOptions() const noexcept
     {
         return _impl->_tileLayerOptions.manager;
+    }
+
+    const TileLayerOptions& MapView::GetTileLayerOptions() const noexcept
+    {
+        return _impl->_tileLayerOptions;
     }
 
     std::optional<int> MapView::GetSelectedTileMatrixLevel() const noexcept

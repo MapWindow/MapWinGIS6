@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -30,6 +31,13 @@ namespace mwg
         int projectionEpsg = 0;
         TileAddressingScheme addressingScheme = TileAddressingScheme::Xyz;
         std::vector<TileMatrix> matrices;
+
+        /// Geographic-to-provider transform for non-3857 projections,
+        /// created on first use. mutable: Impl is held as shared_ptr<const>
+        /// and the type stays logically immutable after construction.
+        mutable std::mutex geoTransformMutex;
+        mutable std::optional<ProjectionTransform> geoTransform;
+        mutable bool geoTransformFailed = false;
     };
 
     namespace
@@ -39,23 +47,33 @@ namespace mwg
         constexpr std::uint64_t kMaximumVisibleTiles = 100'000;
         constexpr double kPi = 3.14159265358979323846;
 
-        [[nodiscard]] std::vector<TileMatrix> OpenStreetMapMatrices()
+        [[nodiscard]] std::vector<TileMatrix> WebMercatorMatrices(
+            const int minLevel, const int maxLevel)
         {
+            if (minLevel < 0 || maxLevel < minLevel || maxLevel > 30)
+            {
+                throw InvalidArgument(
+                    "Web Mercator matrix levels must be within 0..30");
+            }
             std::vector<TileMatrix> matrices;
             matrices.reserve(
-                static_cast<std::size_t>(TileProvider::kOpenStreetMapMaxLevel -
-                                          TileProvider::kOpenStreetMapMinLevel + 1));
+                static_cast<std::size_t>(maxLevel - minLevel + 1));
             const Extent world{
                 -kWebMercatorRadius, -kWebMercatorRadius,
                  kWebMercatorRadius,  kWebMercatorRadius};
-            for (int level = TileProvider::kOpenStreetMapMinLevel;
-                 level <= TileProvider::kOpenStreetMapMaxLevel;
-                 ++level)
+            for (int level = minLevel; level <= maxLevel; ++level)
             {
                 const std::int64_t dimension = std::int64_t{1} << level;
                 matrices.push_back({level, 256, 256, dimension, dimension, world});
             }
             return matrices;
+        }
+
+        [[nodiscard]] std::vector<TileMatrix> OpenStreetMapMatrices()
+        {
+            return WebMercatorMatrices(
+                TileProvider::kOpenStreetMapMinLevel,
+                TileProvider::kOpenStreetMapMaxLevel);
         }
 
         [[nodiscard]] bool IsValidMatrix(const TileMatrix& matrix)
@@ -162,6 +180,29 @@ namespace mwg
             OpenStreetMapMatrices());
     }
 
+    TileProvider TileProvider::WebMercator(
+        std::string id,
+        std::string name,
+        std::string urlTemplate,
+        std::string userAgent,
+        std::string attribution,
+        std::string attributionUrl,
+        const TileAddressingScheme addressingScheme,
+        const int minLevel,
+        const int maxLevel)
+    {
+        return TileProvider(
+            std::move(id),
+            std::move(name),
+            std::move(urlTemplate),
+            std::move(userAgent),
+            std::move(attribution),
+            std::move(attributionUrl),
+            3857,
+            addressingScheme,
+            WebMercatorMatrices(minLevel, maxLevel));
+    }
+
     std::string_view TileProvider::Id() const noexcept { return _impl->id; }
     std::string_view TileProvider::Name() const noexcept { return _impl->name; }
     std::string_view TileProvider::UrlTemplate() const noexcept { return _impl->urlTemplate; }
@@ -192,10 +233,18 @@ namespace mwg
         return *position;
     }
 
-    std::optional<int> TileProvider::BestMatrixLevel(const double mapUnitsPerPixel) const
+    std::optional<int> TileProvider::BestMatrixLevel(
+        const double mapUnitsPerPixel,
+        const std::optional<int> minimumLevel,
+        const std::optional<int> maximumLevel) const
     {
         if (!std::isfinite(mapUnitsPerPixel) || mapUnitsPerPixel <= 0.0)
             return std::nullopt;
+        if (minimumLevel.has_value() && maximumLevel.has_value() &&
+            *minimumLevel > *maximumLevel)
+        {
+            return std::nullopt;
+        }
 
         std::optional<int> best;
         double bestResolution = 0.0;
@@ -203,6 +252,10 @@ namespace mwg
         double coarsestResolution = 0.0;
         for (const TileMatrix& matrix : _impl->matrices)
         {
+            if (minimumLevel.has_value() && matrix.level < *minimumLevel)
+                continue;
+            if (maximumLevel.has_value() && matrix.level > *maximumLevel)
+                continue;
             const double matrixResolution =
                 matrix.extent.Width() / static_cast<double>(matrix.columnCount * matrix.tileWidth);
             if (!coarsest || matrixResolution > coarsestResolution)
@@ -245,23 +298,61 @@ namespace mwg
     std::optional<TileMapPoint> TileProvider::LonLatToMap(
         const double longitude, const double latitude) const noexcept
     {
-        if (_impl->projectionEpsg != 3857 ||
-            !std::isfinite(longitude) || !std::isfinite(latitude))
+        if (!std::isfinite(longitude) || !std::isfinite(latitude))
+            return std::nullopt;
+
+        if (_impl->projectionEpsg == 3857)
+        {
+            const double clampedLongitude = std::clamp(longitude, -180.0, 180.0);
+            const double clampedLatitude = std::clamp(
+                latitude, -kMaximumWebMercatorLatitude, kMaximumWebMercatorLatitude);
+            const double x = std::clamp(
+                clampedLongitude * kWebMercatorRadius / 180.0,
+                -kWebMercatorRadius, kWebMercatorRadius);
+            const double latitudeRadians = clampedLatitude * kPi / 180.0;
+            const double projectedY =
+                kWebMercatorRadius / kPi * std::log(std::tan(kPi / 4.0 + latitudeRadians / 2.0));
+            const double y = std::clamp(
+                projectedY, -kWebMercatorRadius, kWebMercatorRadius);
+            return TileMapPoint{x, y};
+        }
+
+        try
+        {
+            {
+                const std::lock_guard lock(_impl->geoTransformMutex);
+                if (!_impl->geoTransform.has_value() &&
+                    !_impl->geoTransformFailed)
+                {
+                    try
+                    {
+                        _impl->geoTransform =
+                            Projection::FromEpsg(4326).TransformTo(
+                                Projection::FromEpsg(_impl->projectionEpsg));
+                    }
+                    catch (...)
+                    {
+                        _impl->geoTransformFailed = true;
+                    }
+                }
+            }
+            const std::optional<ProjectionTransform> transform = [&]
+            {
+                const std::lock_guard lock(_impl->geoTransformMutex);
+                return _impl->geoTransform;
+            }();
+            if (!transform.has_value())
+                return std::nullopt;
+            double x = longitude;
+            double y = latitude;
+            if (!(*transform)(x, y) || !std::isfinite(x) || !std::isfinite(y))
+                return std::nullopt;
+            return TileMapPoint{x, y};
+        }
+        catch (...)
         {
             return std::nullopt;
         }
-        const double clampedLongitude = std::clamp(longitude, -180.0, 180.0);
-        const double clampedLatitude = std::clamp(
-            latitude, -kMaximumWebMercatorLatitude, kMaximumWebMercatorLatitude);
-        const double x = std::clamp(
-            clampedLongitude * kWebMercatorRadius / 180.0,
-            -kWebMercatorRadius, kWebMercatorRadius);
-        const double latitudeRadians = clampedLatitude * kPi / 180.0;
-        const double projectedY =
-            kWebMercatorRadius / kPi * std::log(std::tan(kPi / 4.0 + latitudeRadians / 2.0));
-        const double y = std::clamp(
-            projectedY, -kWebMercatorRadius, kWebMercatorRadius);
-        return TileMapPoint{x, y};
     }
 
     std::optional<TileCoordinate> TileProvider::CoordinateFromLonLat(
@@ -296,18 +387,74 @@ namespace mwg
     }
 
     std::vector<TileCoordinate> TileProvider::VisibleCoordinates(
-        const int level, const Extent& extent) const
+        const int level, const Extent& requestedExtent) const
     {
         const auto matrix = Matrix(level);
-        if (!matrix || !extent.IsValid())
+        if (!matrix || !requestedExtent.IsValid())
             return {};
 
-        const double xMin = std::max(extent.xMin, matrix->extent.xMin);
-        const double yMin = std::max(extent.yMin, matrix->extent.yMin);
-        const double xMax = std::min(extent.xMax, matrix->extent.xMax);
-        const double yMax = std::min(extent.yMax, matrix->extent.yMax);
-        if (xMin >= xMax || yMin >= yMax)
-            return {};
+        // Decompose the requested x-range into windows inside the matrix.
+        // A view crossing the antimeridian of a global matrix produces a
+        // main window and one wrapped window; tiles are reported once.
+        std::vector<std::pair<double, double>> windows;
+        const double width = matrix->extent.Width();
+        Extent extent = requestedExtent;
+        while (extent.xMin >= matrix->extent.xMax && width > 0.0)
+        {
+            extent.xMin -= width;
+            extent.xMax -= width;
+        }
+        while (extent.xMax <= matrix->extent.xMin && width > 0.0)
+        {
+            extent.xMin += width;
+            extent.xMax += width;
+        }
+        const bool crossesWest =
+            extent.xMin < matrix->extent.xMin &&
+            extent.xMax > matrix->extent.xMin;
+        const bool crossesEast =
+            extent.xMax > matrix->extent.xMax &&
+            extent.xMin < matrix->extent.xMax;
+        if (!crossesWest && !crossesEast)
+        {
+            windows.emplace_back(extent.xMin, extent.xMax);
+        }
+        else
+        {
+            if (crossesWest)
+            {
+                windows.emplace_back(
+                    matrix->extent.xMin,
+                    std::min(extent.xMax, matrix->extent.xMax));
+                const double overflow =
+                    std::min(matrix->extent.xMin - extent.xMin, width);
+                windows.emplace_back(matrix->extent.xMax - overflow,
+                                     matrix->extent.xMax);
+            }
+            if (crossesEast)
+            {
+                windows.emplace_back(
+                    std::max(extent.xMin, matrix->extent.xMin),
+                    matrix->extent.xMax);
+                const double overflow =
+                    std::min(extent.xMax - matrix->extent.xMax, width);
+                windows.emplace_back(matrix->extent.xMin,
+                                     matrix->extent.xMin + overflow);
+            }
+        }
+
+        std::vector<TileCoordinate> coordinates;
+        std::set<std::pair<std::int64_t, std::int64_t>> emitted;
+        for (const auto& [requestedXMin, requestedXMax] : windows)
+        {
+            const Extent windowExtent{
+                requestedXMin, extent.yMin, requestedXMax, extent.yMax};
+            const double xMin = std::max(windowExtent.xMin, matrix->extent.xMin);
+            const double yMin = std::max(windowExtent.yMin, matrix->extent.yMin);
+            const double xMax = std::min(windowExtent.xMax, matrix->extent.xMax);
+            const double yMax = std::min(windowExtent.yMax, matrix->extent.yMax);
+            if (xMin >= xMax || yMin >= yMax)
+                continue;
 
         auto topLeft = CoordinateAt(
             level,
@@ -388,16 +535,20 @@ namespace mwg
         if (tileCount > kMaximumVisibleTiles)
             throw InvalidArgument("Visible tile range is too large");
 
-        std::vector<TileCoordinate> coordinates;
-        coordinates.reserve(static_cast<std::size_t>(tileCount));
+        coordinates.reserve(
+            coordinates.size() + static_cast<std::size_t>(tileCount));
         for (std::int64_t row = topLeft->row; row <= bottomRight->row; ++row)
         {
             for (std::int64_t column = topLeft->column;
                  column <= bottomRight->column;
                  ++column)
             {
-                coordinates.push_back({level, column, row});
+                if (emitted.emplace(column, row).second)
+                {
+                    coordinates.push_back({level, column, row});
+                }
             }
+        }
         }
         return coordinates;
     }

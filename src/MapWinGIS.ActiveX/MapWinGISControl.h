@@ -248,6 +248,23 @@ public:
     STDMETHOD(ClearTileCache)() override;
     STDMETHOD(get_TileAttribution)(BSTR* attribution) override;
     STDMETHOD(get_TileAttributionUrl)(BSTR* url) override;
+    STDMETHOD(get_TileProviderCount)(LONG* count) override;
+    STDMETHOD(get_TileProviderIds)(LONG index, BSTR* providerId) override;
+    STDMETHOD(SelectTileProvider)(BSTR providerId) override;
+    STDMETHOD(RegisterTileProvider)(
+        BSTR id,
+        BSTR name,
+        BSTR urlTemplate,
+        LONG epsg,
+        TileAddressingScheme addressingScheme,
+        LONG minZoom,
+        LONG maxZoom,
+        BSTR attribution,
+        BSTR attributionUrl) override;
+    STDMETHOD(get_TileZoomMin)(LONG* zoom) override;
+    STDMETHOD(put_TileZoomMin)(LONG zoom) override;
+    STDMETHOD(get_TileZoomMax)(LONG* zoom) override;
+    STDMETHOD(put_TileZoomMax)(LONG zoom) override;
     STDMETHOD(DrainDiagnosticMessages)(SAFEARRAY** messages) override;
     STDMETHOD(ClearDiagnosticMessages)() override;
     STDMETHOD(LogDiagnostic)(BSTR message) override;
