@@ -262,7 +262,6 @@ namespace mwg
                 }
                 std::unordered_set<TileKey, TileKeyHash> cancelled(
                     keys.begin(), keys.end());
-                const std::lock_guard dispatchLock(dispatchMutex);
                 {
                     const std::lock_guard lock(mutex);
                     for (const TileKey& key : cancelled)
@@ -355,13 +354,6 @@ namespace mwg
                     const auto callbackGeneration = item.generation;
                     {
                         const std::lock_guard lock(mutex);
-                        const auto activePosition =
-                            activeCancellations.find(item.key);
-                        if (activePosition != activeCancellations.end() &&
-                            activePosition->second == cancellation)
-                        {
-                            activeCancellations.erase(activePosition);
-                        }
                         const auto pendingPosition = pending.find(item.key);
                         if (!stopping &&
                             pendingPosition != pending.end() &&
@@ -381,7 +373,9 @@ namespace mwg
                         const std::lock_guard dispatchLock(dispatchMutex);
                         {
                             const std::lock_guard lock(mutex);
-                            if (stopping || callbackGeneration != generation)
+                            if (stopping ||
+                                callbackGeneration != generation ||
+                                cancellation->IsCancellationRequested())
                                 break;
                         }
                         try
@@ -393,6 +387,16 @@ namespace mwg
                             const std::lock_guard lock(mutex);
                             if (!callbackException)
                                 callbackException = std::current_exception();
+                        }
+                    }
+                    {
+                        const std::lock_guard lock(mutex);
+                        const auto activePosition =
+                            activeCancellations.find(item.key);
+                        if (activePosition != activeCancellations.end() &&
+                            activePosition->second == cancellation)
+                        {
+                            activeCancellations.erase(activePosition);
                         }
                     }
                     condition.notify_all();

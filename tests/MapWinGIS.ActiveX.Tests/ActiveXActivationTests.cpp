@@ -2546,6 +2546,10 @@ TEST_F(ActiveXMapTest, ExposesProjectionAutomationAndReprojectsDisplay)
             mwg::LayerId{static_cast<std::uint64_t>(layerId)}));
 
     ASSERT_EQ(projection->put_MapProjection(ATL::CComBSTR(L"")), S_OK);
+    EXPECT_FALSE(
+        mwg::activex::testing::MapWinGISControlTestAccess::CacheValid(
+            mwg::activex::testing::MapWinGISControlTestAccess::Control(
+                _control.Get())));
     ASSERT_EQ(projection->get_MapEpsg(&epsg), S_OK);
     EXPECT_EQ(epsg, -1);
     EXPECT_EQ(projection->LayerEpsg(layerId + 100, &epsg), E_INVALIDARG);

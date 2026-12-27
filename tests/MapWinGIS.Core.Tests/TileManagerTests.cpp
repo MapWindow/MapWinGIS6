@@ -79,6 +79,16 @@ namespace
                 lastRequest = request;
                 requestedUrls.push_back(request.url);
             }
+            if (request.url.find(targetFragment) != std::string::npos)
+            {
+                while (!releaseTarget &&
+                       !cancellationToken.IsCancellationRequested())
+                {
+                    std::this_thread::yield();
+                }
+                if (cancellationToken.IsCancellationRequested())
+                    throw CoreError("Mock request cancelled");
+            }
             if (block)
             {
                 while (!release && !cancellationToken.IsCancellationRequested())
@@ -100,6 +110,8 @@ namespace
         std::atomic_bool release{false};
         std::atomic_bool fail{false};
         std::atomic_bool notModified{false};
+        std::atomic_bool releaseTarget{false};
+        std::string targetFragment{"<never>"};
         mutable std::mutex requestMutex;
         TileHttpRequest lastRequest;
         std::vector<std::string> requestedUrls;
@@ -515,11 +527,11 @@ TEST(TileManager, CancellationPreservesOtherInFlightRequests)
     client->bytes = PngBytes();
     TileManagerOptions options = Options();
     options.workerCount = 2;
+    ResultWaiter waiter;
     TileManager manager(
         TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"),
         options,
         client);
-    ResultWaiter waiter;
     const std::array<TileRequest, 2> requests{
         TileRequest{{0, 0, 0}, 0.0},
         TileRequest{{1, 1, 0}, 0.0}};
@@ -707,7 +719,8 @@ TEST(TileManager, CancellationFromFirstCallbackSuppressesRemainingCallbacks)
         [&](const TileRequestResult&)
         {
             ++firstCallbacks;
-            manager.CancelAll();
+            const TileKey key{"openstreetmap", request.coordinate};
+            manager.CancelTiles(std::span<const TileKey>(&key, 1));
         });
     while (client->calls == 0)
         std::this_thread::yield();
@@ -719,6 +732,63 @@ TEST(TileManager, CancellationFromFirstCallbackSuppressesRemainingCallbacks)
     for (int attempt = 0; attempt < 100 && firstCallbacks == 0; ++attempt)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     EXPECT_EQ(firstCallbacks, 1);
+    EXPECT_EQ(secondCallbacks, 0);
+}
+
+TEST(TileManager, CancellingDuringCallbackDispatchSuppressesExtractedCompletion)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->targetFragment = "/1/1/0.png";
+    client->bytes = PngBytes();
+    TileManagerOptions options = Options();
+    options.workerCount = 2;
+    TileManager manager(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"),
+        options,
+        client);
+    const std::array<TileRequest, 2> requests{
+        TileRequest{{0, 0, 0}, 0.0},
+        TileRequest{{1, 1, 0}, 0.0}};
+    std::atomic_bool firstStarted{false};
+    std::atomic_bool releaseFirst{false};
+    std::atomic_int secondCallbacks{0};
+    manager.RequestTiles(
+        std::span<const TileRequest>(&requests[0], 1),
+        [&](const TileRequestResult&)
+        {
+            firstStarted = true;
+            while (!releaseFirst)
+            {
+                std::this_thread::yield();
+            }
+        });
+    manager.RequestTiles(
+        std::span<const TileRequest>(&requests[1], 1),
+        [&](const TileRequestResult&) { ++secondCallbacks; });
+    while (!firstStarted)
+    {
+        std::this_thread::yield();
+    }
+    client->releaseTarget = true;
+    bool extracted = false;
+    for (int attempt = 0; attempt < 500; ++attempt)
+    {
+        if (manager.PendingCount() == 0)
+        {
+            extracted = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (extracted)
+    {
+        const TileKey secondKey{"openstreetmap", requests[1].coordinate};
+        manager.CancelTiles(std::span<const TileKey>(&secondKey, 1));
+    }
+    releaseFirst = true;
+
+    ASSERT_TRUE(extracted);
+    EXPECT_TRUE(manager.IsIdle());
     EXPECT_EQ(secondCallbacks, 0);
 }
 

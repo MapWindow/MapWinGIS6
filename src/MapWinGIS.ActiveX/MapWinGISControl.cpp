@@ -781,6 +781,8 @@ STDMETHODIMP CMapWinGISControl::put_MapProjection(BSTR wkt)
         {
             _view.SetProjection(mwg::Projection::FromWkt(wktText));
         }
+        InvalidateLayerCache();
+        FireViewChange();
         return S_OK;
     }
     catch (const std::bad_alloc&)
