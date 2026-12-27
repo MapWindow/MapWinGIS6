@@ -740,6 +740,9 @@ TEST(TileManager, CancellingDuringCallbackDispatchSuppressesExtractedCompletion)
     auto client = std::make_shared<MockHttpClient>();
     client->targetFragment = "/1/1/0.png";
     client->bytes = PngBytes();
+    std::atomic_bool firstStarted{false};
+    std::atomic_bool releaseFirst{false};
+    std::atomic_int secondCallbacks{0};
     TileManagerOptions options = Options();
     options.workerCount = 2;
     TileManager manager(
@@ -749,9 +752,6 @@ TEST(TileManager, CancellingDuringCallbackDispatchSuppressesExtractedCompletion)
     const std::array<TileRequest, 2> requests{
         TileRequest{{0, 0, 0}, 0.0},
         TileRequest{{1, 1, 0}, 0.0}};
-    std::atomic_bool firstStarted{false};
-    std::atomic_bool releaseFirst{false};
-    std::atomic_int secondCallbacks{0};
     manager.RequestTiles(
         std::span<const TileRequest>(&requests[0], 1),
         [&](const TileRequestResult&)
@@ -790,6 +790,71 @@ TEST(TileManager, CancellingDuringCallbackDispatchSuppressesExtractedCompletion)
     ASSERT_TRUE(extracted);
     EXPECT_TRUE(manager.IsIdle());
     EXPECT_EQ(secondCallbacks, 0);
+}
+
+TEST(TileManager, CancelsAllLiveRequestsForAReusedKey)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->block = true;
+    client->bytes = PngBytes();
+    std::atomic_bool firstStarted{false};
+    std::atomic_bool releaseFirst{false};
+    std::atomic_int secondOldCallbacks{0};
+    std::atomic_int newRequestCallbacks{0};
+    TileManagerOptions options = Options();
+    options.workerCount = 2;
+    TileManager manager(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"),
+        options,
+        client);
+    const TileRequest request{{0, 0, 0}, 0.0};
+    manager.RequestTiles(
+        std::span<const TileRequest>(&request, 1),
+        [&](const TileRequestResult&)
+        {
+            firstStarted = true;
+            while (!releaseFirst)
+            {
+                std::this_thread::yield();
+            }
+        });
+    manager.RequestTiles(
+        std::span<const TileRequest>(&request, 1),
+        [&](const TileRequestResult&) { ++secondOldCallbacks; });
+    while (client->calls == 0)
+    {
+        std::this_thread::yield();
+    }
+    client->release = true;
+    while (!firstStarted)
+    {
+        std::this_thread::yield();
+    }
+
+    manager.RequestTiles(
+        std::span<const TileRequest>(&request, 1),
+        [&](const TileRequestResult&) { ++newRequestCallbacks; });
+    bool extracted = false;
+    for (int attempt = 0; attempt < 500; ++attempt)
+    {
+        if (manager.PendingCount() == 0)
+        {
+            extracted = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (extracted)
+    {
+        const TileKey key{"openstreetmap", request.coordinate};
+        manager.CancelTiles(std::span<const TileKey>(&key, 1));
+    }
+    releaseFirst = true;
+
+    ASSERT_TRUE(extracted);
+    EXPECT_TRUE(manager.IsIdle());
+    EXPECT_EQ(secondOldCallbacks, 0);
+    EXPECT_EQ(newRequestCallbacks, 0);
 }
 
 TEST(TileManager, CanBeDestroyedFromAWorkerCallback)

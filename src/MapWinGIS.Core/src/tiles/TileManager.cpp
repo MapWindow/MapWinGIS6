@@ -267,8 +267,9 @@ namespace mwg
                     for (const TileKey& key : cancelled)
                     {
                         pending.erase(key);
-                        const auto active = activeCancellations.find(key);
-                        if (active != activeCancellations.end())
+                        const auto [first, last] =
+                            activeCancellations.equal_range(key);
+                        for (auto active = first; active != last; ++active)
                         {
                             active->second->Cancel();
                         }
@@ -345,7 +346,7 @@ namespace mwg
                         {
                             continue;
                         }
-                        activeCancellations[item.key] = cancellation;
+                        activeCancellations.emplace(item.key, cancellation);
                     }
 
                     const TileRequestResult result =
@@ -391,12 +392,15 @@ namespace mwg
                     }
                     {
                         const std::lock_guard lock(mutex);
-                        const auto activePosition =
-                            activeCancellations.find(item.key);
-                        if (activePosition != activeCancellations.end() &&
-                            activePosition->second == cancellation)
+                        const auto [first, last] =
+                            activeCancellations.equal_range(item.key);
+                        for (auto active = first; active != last; ++active)
                         {
-                            activeCancellations.erase(activePosition);
+                            if (active->second == cancellation)
+                            {
+                                activeCancellations.erase(active);
+                                break;
+                            }
                         }
                     }
                     condition.notify_all();
@@ -634,7 +638,7 @@ namespace mwg
             std::condition_variable condition;
             std::priority_queue<QueueItem> queue;
             std::unordered_map<TileKey, Pending, TileKeyHash> pending;
-            std::unordered_map<
+            std::unordered_multimap<
                 TileKey, std::shared_ptr<TileCancellationToken>, TileKeyHash>
                 activeCancellations;
             std::unordered_map<TileKey, std::int64_t, TileKeyHash> failureTimes;
