@@ -47,6 +47,7 @@
 #include <shellapi.h>
 
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "Oleacc.lib")
 
 #include "ComConversion.h"
 #include "InteractionCursors.h"
@@ -61,12 +62,28 @@ OBJECT_ENTRY_AUTO(CLSID_MapWinGISControl, CMapWinGISControl)
 namespace
 {
     constexpr double kMouseWheelZoomFactor = 1.2;
+    constexpr long kTileAttributionChild = 1;
+
+    [[nodiscard]] bool IsAccessibleSelf(const VARIANT& child) noexcept
+    {
+        return child.vt == VT_EMPTY ||
+            (child.vt == VT_I4 && child.lVal == CHILDID_SELF);
+    }
+
+    [[nodiscard]] bool IsAccessibleTileAttribution(
+        const VARIANT& child) noexcept
+    {
+        return child.vt == VT_I4 &&
+            child.lVal == kTileAttributionChild;
+    }
+
     using VectorPreparationHook = void(*)(void*, bool) noexcept;
     std::atomic<VectorPreparationHook> g_vectorPreparationHook{nullptr};
     std::atomic<void*> g_vectorPreparationContext{nullptr};
 #if defined(MWG_ACTIVEX_TEST_HOOKS)
     std::atomic<UINT> g_resultMarshallingFailureCall{0};
     std::atomic<HRESULT> g_resultMarshallingFailureCode{S_OK};
+    std::atomic_bool g_tileAttributionOpenFailure{false};
 #endif
 
     using mwg::activex::ComConversion::BstrToUtf8;
@@ -384,6 +401,13 @@ MapWinGISControlSetResultMarshallingFailureForTesting(
     g_resultMarshallingFailureCode.store(failure, std::memory_order_relaxed);
     g_resultMarshallingFailureCall.store(call, std::memory_order_release);
 }
+
+extern "C" __declspec(dllexport) void __cdecl
+MapWinGISControlSetTileAttributionOpenFailureForTesting(
+    const bool fail) noexcept
+{
+    g_tileAttributionOpenFailure.store(fail, std::memory_order_release);
+}
 #endif
 
 struct CMapWinGISControl::VectorLoadState final
@@ -493,6 +517,33 @@ STDMETHODIMP CMapWinGISControl::TranslateAccelerator(LPMSG message)
     {
         return E_POINTER;
     }
+    if (_tileAttributionBoundsValid &&
+        (message->wParam == VK_RETURN ||
+         (message->wParam == VK_SPACE && _tileAttributionFocused) ||
+         message->wParam == VK_TAB))
+    {
+        BOOL handled = FALSE;
+        if (message->message == WM_KEYDOWN)
+        {
+            (void)OnKeyDown(
+                message->message,
+                message->wParam,
+                message->lParam,
+                handled);
+        }
+        else if (message->message == WM_KEYUP)
+        {
+            (void)OnKeyUp(
+                message->message,
+                message->wParam,
+                message->lParam,
+                handled);
+        }
+        if (handled)
+        {
+            return S_OK;
+        }
+    }
     if (message->wParam == VK_SPACE &&
         (message->message == WM_KEYDOWN || message->message == WM_KEYUP))
     {
@@ -500,6 +551,371 @@ STDMETHODIMP CMapWinGISControl::TranslateAccelerator(LPMSG message)
         return S_OK;
     }
     return ATL::IOleInPlaceActiveObjectImpl<CMapWinGISControl>::TranslateAccelerator(message);
+}
+
+STDMETHODIMP CMapWinGISControl::get_accParent(IDispatch** const parent)
+{
+    if (parent == nullptr)
+    {
+        return E_POINTER;
+    }
+    *parent = nullptr;
+    return E_NOTIMPL;
+}
+
+STDMETHODIMP CMapWinGISControl::get_accChildCount(long* const count)
+{
+    if (count == nullptr)
+    {
+        return E_POINTER;
+    }
+    *count = _tileAttributionBoundsValid ? 1 : 0;
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::get_accChild(
+    const VARIANT,
+    IDispatch** const dispatch)
+{
+    if (dispatch == nullptr)
+    {
+        return E_POINTER;
+    }
+    *dispatch = nullptr;
+    return S_FALSE;
+}
+
+STDMETHODIMP CMapWinGISControl::get_accName(
+    const VARIANT child,
+    BSTR* const name)
+{
+    if (name == nullptr)
+    {
+        return E_POINTER;
+    }
+    if (IsAccessibleSelf(child))
+    {
+        *name = ::SysAllocString(L"MapWinGIS map");
+        return *name != nullptr ? S_OK : E_OUTOFMEMORY;
+    }
+    if (!IsAccessibleTileAttribution(child) ||
+        !_tileAttributionBoundsValid)
+    {
+        return E_INVALIDARG;
+    }
+    return Utf8ToBstr(_view.GetTileProvider().Attribution(), name);
+}
+
+STDMETHODIMP CMapWinGISControl::get_accValue(
+    const VARIANT,
+    BSTR* const value)
+{
+    if (value == nullptr)
+    {
+        return E_POINTER;
+    }
+    *value = nullptr;
+    return S_FALSE;
+}
+
+STDMETHODIMP CMapWinGISControl::get_accDescription(
+    const VARIANT,
+    BSTR* const description)
+{
+    if (description == nullptr)
+    {
+        return E_POINTER;
+    }
+    *description = nullptr;
+    return S_FALSE;
+}
+
+STDMETHODIMP CMapWinGISControl::get_accRole(
+    const VARIANT child,
+    VARIANT* const role)
+{
+    if (role == nullptr)
+    {
+        return E_POINTER;
+    }
+    ::VariantInit(role);
+    role->vt = VT_I4;
+    role->lVal = IsAccessibleSelf(child)
+        ? ROLE_SYSTEM_CLIENT
+        : IsAccessibleTileAttribution(child) ? ROLE_SYSTEM_LINK : 0;
+    return role->lVal != 0 ? S_OK : E_INVALIDARG;
+}
+
+STDMETHODIMP CMapWinGISControl::get_accState(
+    const VARIANT child,
+    VARIANT* const state)
+{
+    if (state == nullptr)
+    {
+        return E_POINTER;
+    }
+    ::VariantInit(state);
+    state->vt = VT_I4;
+    if (IsAccessibleSelf(child))
+    {
+        state->lVal = STATE_SYSTEM_FOCUSABLE;
+        return S_OK;
+    }
+    if (!IsAccessibleTileAttribution(child))
+    {
+        return E_INVALIDARG;
+    }
+    state->lVal = STATE_SYSTEM_FOCUSABLE | STATE_SYSTEM_LINKED;
+    if (_tileAttributionBoundsValid)
+    {
+        if (_tileAttributionFocused)
+        {
+            state->lVal |= STATE_SYSTEM_FOCUSED;
+        }
+    }
+    else
+    {
+        state->lVal |= STATE_SYSTEM_UNAVAILABLE | STATE_SYSTEM_INVISIBLE;
+    }
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::get_accHelp(
+    const VARIANT,
+    BSTR* const help)
+{
+    if (help == nullptr)
+    {
+        return E_POINTER;
+    }
+    *help = nullptr;
+    return S_FALSE;
+}
+
+STDMETHODIMP CMapWinGISControl::get_accHelpTopic(
+    BSTR* const topic,
+    const VARIANT,
+    long* const context)
+{
+    if (topic == nullptr || context == nullptr)
+    {
+        return E_POINTER;
+    }
+    *topic = nullptr;
+    *context = 0;
+    return S_FALSE;
+}
+
+STDMETHODIMP CMapWinGISControl::get_accKeyboardShortcut(
+    const VARIANT child,
+    BSTR* const shortcut)
+{
+    if (shortcut == nullptr)
+    {
+        return E_POINTER;
+    }
+    if (!IsAccessibleTileAttribution(child) ||
+        !_tileAttributionBoundsValid)
+    {
+        *shortcut = nullptr;
+        return S_FALSE;
+    }
+    *shortcut = ::SysAllocString(L"Enter");
+    return *shortcut != nullptr ? S_OK : E_OUTOFMEMORY;
+}
+
+STDMETHODIMP CMapWinGISControl::get_accFocus(VARIANT* const child)
+{
+    if (child == nullptr)
+    {
+        return E_POINTER;
+    }
+    ::VariantInit(child);
+    child->vt = VT_I4;
+    child->lVal = _tileAttributionFocused &&
+            _tileAttributionBoundsValid
+        ? kTileAttributionChild
+        : CHILDID_SELF;
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::get_accSelection(VARIANT* const child)
+{
+    if (child == nullptr)
+    {
+        return E_POINTER;
+    }
+    ::VariantInit(child);
+    child->vt = VT_EMPTY;
+    return S_FALSE;
+}
+
+STDMETHODIMP CMapWinGISControl::get_accDefaultAction(
+    const VARIANT child,
+    BSTR* const action)
+{
+    if (action == nullptr)
+    {
+        return E_POINTER;
+    }
+    if (!IsAccessibleTileAttribution(child) ||
+        !_tileAttributionBoundsValid)
+    {
+        *action = nullptr;
+        return S_FALSE;
+    }
+    *action = ::SysAllocString(L"Open");
+    return *action != nullptr ? S_OK : E_OUTOFMEMORY;
+}
+
+STDMETHODIMP CMapWinGISControl::accSelect(
+    const long flags,
+    const VARIANT child)
+{
+    if (!IsAccessibleTileAttribution(child) ||
+        !_tileAttributionBoundsValid ||
+        (flags & SELFLAG_TAKEFOCUS) == 0)
+    {
+        return E_INVALIDARG;
+    }
+    _tileAttributionFocused = true;
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::accLocation(
+    long* const left,
+    long* const top,
+    long* const width,
+    long* const height,
+    const VARIANT child)
+{
+    if (left == nullptr || top == nullptr ||
+        width == nullptr || height == nullptr)
+    {
+        return E_POINTER;
+    }
+    if (!IsAccessibleTileAttribution(child) ||
+        !_tileAttributionBoundsValid)
+    {
+        return E_INVALIDARG;
+    }
+    RECT screenBounds = _tileAttributionBounds;
+    HWND coordinateWindow = m_hWnd;
+    if (m_bWndLess && m_spInPlaceSite != nullptr)
+    {
+        if (FAILED(m_spInPlaceSite->GetWindow(&coordinateWindow)))
+        {
+            return E_FAIL;
+        }
+        ::OffsetRect(&screenBounds, m_rcPos.left, m_rcPos.top);
+    }
+    if (coordinateWindow == nullptr)
+    {
+        return S_FALSE;
+    }
+    (void)::MapWindowPoints(
+        coordinateWindow,
+        HWND_DESKTOP,
+        reinterpret_cast<POINT*>(&screenBounds),
+        2);
+    *left = screenBounds.left;
+    *top = screenBounds.top;
+    *width = screenBounds.right - screenBounds.left;
+    *height = screenBounds.bottom - screenBounds.top;
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::accNavigate(
+    const long direction,
+    const VARIANT start,
+    VARIANT* const end)
+{
+    if (end == nullptr)
+    {
+        return E_POINTER;
+    }
+    ::VariantInit(end);
+    end->vt = VT_I4;
+    end->lVal = CHILDID_SELF;
+    if (!_tileAttributionBoundsValid)
+    {
+        return S_FALSE;
+    }
+    if (IsAccessibleSelf(start) &&
+        (direction == NAVDIR_FIRSTCHILD ||
+         direction == NAVDIR_DOWN ||
+         direction == NAVDIR_NEXT))
+    {
+        end->lVal = kTileAttributionChild;
+        return S_OK;
+    }
+    if (IsAccessibleTileAttribution(start) &&
+        (direction == NAVDIR_UP ||
+         direction == NAVDIR_PREVIOUS))
+    {
+        return S_OK;
+    }
+    return S_FALSE;
+}
+
+STDMETHODIMP CMapWinGISControl::accHitTest(
+    const long left,
+    const long top,
+    VARIANT* const child)
+{
+    if (child == nullptr)
+    {
+        return E_POINTER;
+    }
+    ::VariantInit(child);
+    child->vt = VT_I4;
+    child->lVal = CHILDID_SELF;
+    if (!_tileAttributionBoundsValid)
+    {
+        return S_OK;
+    }
+    long boundsLeft = 0;
+    long boundsTop = 0;
+    long boundsWidth = 0;
+    long boundsHeight = 0;
+    VARIANT attribution;
+    ::VariantInit(&attribution);
+    attribution.vt = VT_I4;
+    attribution.lVal = kTileAttributionChild;
+    if (SUCCEEDED(accLocation(
+            &boundsLeft,
+            &boundsTop,
+            &boundsWidth,
+            &boundsHeight,
+            attribution)) &&
+        left >= boundsLeft &&
+        top >= boundsTop &&
+        left < boundsLeft + boundsWidth &&
+        top < boundsTop + boundsHeight)
+    {
+        child->lVal = kTileAttributionChild;
+    }
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::accDoDefaultAction(const VARIANT child)
+{
+    if (!IsAccessibleTileAttribution(child) ||
+        !_tileAttributionBoundsValid)
+    {
+        return DISP_E_MEMBERNOTFOUND;
+    }
+    return OpenTileAttribution() ? S_OK : E_FAIL;
+}
+
+STDMETHODIMP CMapWinGISControl::put_accName(const VARIANT, const BSTR)
+{
+    return DISP_E_MEMBERNOTFOUND;
+}
+
+STDMETHODIMP CMapWinGISControl::put_accValue(const VARIANT, const BSTR)
+{
+    return DISP_E_MEMBERNOTFOUND;
 }
 
 STDMETHODIMP CMapWinGISControl::BeginGdalOperation(
@@ -1297,10 +1713,13 @@ STDMETHODIMP CMapWinGISControl::get_TileMemoryCacheBytes(
 STDMETHODIMP CMapWinGISControl::put_TileMemoryCacheBytes(
     const LONGLONG bytes)
 {
-    if (bytes < 0)
+    if (bytes < 0 ||
+        static_cast<unsigned long long>(bytes) >
+            static_cast<unsigned long long>(
+                std::numeric_limits<std::size_t>::max()))
     {
         return SetControlComErrorInfo(
-            "The tile memory cache size cannot be negative.",
+            "The tile memory cache size is outside the supported range.",
             IID_IMapWinGISControlTiles,
             E_INVALIDARG);
     }
@@ -1363,10 +1782,13 @@ STDMETHODIMP CMapWinGISControl::get_TileDiskCacheBytes(
 STDMETHODIMP CMapWinGISControl::put_TileDiskCacheBytes(
     const LONGLONG bytes)
 {
-    if (bytes < 0)
+    if (bytes < 0 ||
+        static_cast<unsigned long long>(bytes) >
+            static_cast<unsigned long long>(
+                std::numeric_limits<std::size_t>::max()))
     {
         return SetControlComErrorInfo(
-            "The tile disk cache size cannot be negative.",
+            "The tile disk cache size is outside the supported range.",
             IID_IMapWinGISControlTiles,
             E_INVALIDARG);
     }
@@ -2742,6 +3164,31 @@ void CMapWinGISControl::UpdateInteractionCursor() noexcept
 
 LRESULT CMapWinGISControl::OnKeyDown(UINT, WPARAM key, LPARAM, BOOL& handled)
 {
+    if (key == VK_TAB && _tileAttributionBoundsValid)
+    {
+        if (_tileAttributionFocused)
+        {
+            if ((::GetKeyState(VK_SHIFT) & 0x8000) != 0)
+            {
+                _tileAttributionFocused = false;
+                handled = TRUE;
+                return 0;
+            }
+            handled = FALSE;
+            return 0;
+        }
+        _tileAttributionFocused = true;
+        handled = TRUE;
+        return 0;
+    }
+    if (_tileAttributionFocused &&
+        _tileAttributionBoundsValid &&
+        (key == VK_RETURN || key == VK_SPACE))
+    {
+        (void)OpenTileAttribution();
+        handled = TRUE;
+        return 0;
+    }
     if (key == VK_CONTROL)
     {
         UpdateInteractionCursor();
@@ -2756,6 +3203,12 @@ LRESULT CMapWinGISControl::OnKeyDown(UINT, WPARAM key, LPARAM, BOOL& handled)
 
 LRESULT CMapWinGISControl::OnKeyUp(UINT, WPARAM key, LPARAM, BOOL& handled)
 {
+    if (_tileAttributionFocused &&
+        (key == VK_RETURN || key == VK_SPACE || key == VK_TAB))
+    {
+        handled = TRUE;
+        return 0;
+    }
     if (key == VK_CONTROL)
     {
         UpdateInteractionCursor();
@@ -2770,6 +3223,7 @@ LRESULT CMapWinGISControl::OnKeyUp(UINT, WPARAM key, LPARAM, BOOL& handled)
 
 LRESULT CMapWinGISControl::OnKillFocus(UINT, WPARAM, LPARAM, BOOL& handled)
 {
+    _tileAttributionFocused = false;
     CancelInteraction();
     (void)_interaction.SetSpaceDown(false);
     UpdateInteractionCursor();
@@ -2785,6 +3239,10 @@ LRESULT CMapWinGISControl::OnGetDlgCode(
 {
     handled = TRUE;
     bool spaceKey = key == VK_SPACE;
+    bool attributionKey =
+        key == VK_TAB ||
+        (_tileAttributionFocused &&
+         (key == VK_RETURN || key == VK_SPACE));
     if (triggeringMessageAddress != 0)
     {
         const auto* const triggeringMessage =
@@ -2796,13 +3254,42 @@ LRESULT CMapWinGISControl::OnGetDlgCode(
             case WM_SYSKEYDOWN:
             case WM_SYSKEYUP:
                 spaceKey = triggeringMessage->wParam == VK_SPACE;
+                attributionKey =
+                    triggeringMessage->wParam == VK_TAB ||
+                    (_tileAttributionFocused &&
+                     (triggeringMessage->wParam == VK_RETURN ||
+                      triggeringMessage->wParam == VK_SPACE));
                 break;
             default:
                 spaceKey = false;
+                attributionKey = false;
                 break;
         }
     }
-    return spaceKey ? DLGC_WANTMESSAGE : 0;
+    if (!_tileAttributionBoundsValid)
+    {
+        attributionKey = false;
+    }
+    return attributionKey ? DLGC_WANTMESSAGE :
+        spaceKey ? DLGC_WANTMESSAGE : 0;
+}
+
+LRESULT CMapWinGISControl::OnGetObject(
+    UINT,
+    const WPARAM reference,
+    const LPARAM objectId,
+    BOOL& handled)
+{
+    if (objectId != OBJID_CLIENT)
+    {
+        handled = FALSE;
+        return 0;
+    }
+    handled = TRUE;
+    return ::LresultFromObject(
+        IID_IAccessible,
+        reference,
+        static_cast<IAccessible*>(this));
 }
 
 LRESULT CMapWinGISControl::OnSetCursor(UINT, WPARAM, LPARAM lParam, BOOL& handled)
@@ -3078,6 +3565,46 @@ void CMapWinGISControl::EndMouseZoom(const bool applyZoom) noexcept
     FireViewChange();
 }
 
+bool CMapWinGISControl::OpenTileAttribution() noexcept
+{
+#if defined(MWG_ACTIVEX_TEST_HOOKS)
+    if (g_tileAttributionOpenFailure.load(std::memory_order_acquire))
+    {
+        ::OutputDebugStringW(
+            L"MapWinGIS: simulated background tile attribution open failure.\n");
+        return false;
+    }
+#endif
+    try
+    {
+        const CA2W url(
+            _view.GetTileProvider().AttributionUrl().data(),
+            CP_UTF8);
+        if (url.m_psz != nullptr &&
+            reinterpret_cast<INT_PTR>(
+                ::ShellExecuteW(
+                    nullptr,
+                    L"open",
+                    url,
+                    nullptr,
+                    nullptr,
+                    SW_SHOWNORMAL)) > 32)
+        {
+            return true;
+        }
+    }
+    catch (const std::exception& exception)
+    {
+        ::OutputDebugStringA(exception.what());
+    }
+    catch (...)
+    {
+    }
+    ::OutputDebugStringW(
+        L"MapWinGIS: unable to open the background tile attribution URL.\n");
+    return false;
+}
+
 void CMapWinGISControl::DrawTileAttribution(
     const HDC dc,
     const RECT& bounds,
@@ -3089,8 +3616,14 @@ void CMapWinGISControl::DrawTileAttribution(
     }
     if (dc == nullptr ||
         !_view.IsTileLayerEnabled() ||
-        !_view.GetMap().Projection().has_value())
+        !_view.GetMap().Projection().has_value() ||
+        bounds.right <= bounds.left ||
+        bounds.bottom <= bounds.top)
     {
+        if (interactive)
+        {
+            _tileAttributionFocused = false;
+        }
         return;
     }
 
@@ -3105,6 +3638,12 @@ void CMapWinGISControl::DrawTileAttribution(
         }
 
         constexpr LONG kMargin = 3;
+        const LONG availableWidth =
+            bounds.right - bounds.left - 2 * kMargin;
+        if (availableWidth <= 0)
+        {
+            return;
+        }
         RECT textBounds{};
         const HFONT baseFont =
             static_cast<HFONT>(::GetStockObject(DEFAULT_GUI_FONT));
@@ -3141,9 +3680,33 @@ void CMapWinGISControl::DrawTileAttribution(
             }
             return;
         }
-
-        const LONG width = textBounds.right - textBounds.left;
-        const LONG height = textBounds.bottom - textBounds.top;
+        LONG width = textBounds.right - textBounds.left;
+        LONG height = textBounds.bottom - textBounds.top;
+        bool wrapped = false;
+        if (width > availableWidth)
+        {
+            textBounds = RECT{0, 0, availableWidth, 0};
+            if (::DrawTextW(
+                    dc,
+                    attribution,
+                    -1,
+                    &textBounds,
+                    DT_CALCRECT | DT_NOPREFIX | DT_WORDBREAK) == 0)
+            {
+                if (previousFont != nullptr && previousFont != HGDI_ERROR)
+                {
+                    (void)::SelectObject(dc, previousFont);
+                }
+                if (font != baseFont)
+                {
+                    (void)::DeleteObject(font);
+                }
+                return;
+            }
+            width = textBounds.right - textBounds.left;
+            height = textBounds.bottom - textBounds.top;
+            wrapped = true;
+        }
         RECT badge{
             bounds.right - width - 2 * kMargin,
             bounds.bottom - height - 2 * kMargin,
@@ -3178,7 +3741,15 @@ void CMapWinGISControl::DrawTileAttribution(
             attribution,
             -1,
             &text,
-            DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER);
+            wrapped
+                ? DT_NOPREFIX | DT_WORDBREAK
+                : DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER);
+        if (interactive && _tileAttributionFocused)
+        {
+            RECT focusBounds = badge;
+            ::InflateRect(&focusBounds, -1, -1);
+            (void)::DrawFocusRect(dc, &focusBounds);
+        }
         (void)::SetTextColor(dc, previousTextColor);
         (void)::SetBkMode(dc, previousBackgroundMode);
         if (previousFont != nullptr && previousFont != HGDI_ERROR)
@@ -3193,6 +3764,10 @@ void CMapWinGISControl::DrawTileAttribution(
         if (interactive)
         {
             _tileAttributionBounds = badge;
+            ::OffsetRect(
+                &_tileAttributionBounds,
+                -bounds.left,
+                -bounds.top);
             _tileAttributionBoundsValid = true;
         }
     }
@@ -3262,34 +3837,9 @@ LRESULT CMapWinGISControl::OnLButtonDown(
     if (_tileAttributionBoundsValid &&
         ::PtInRect(&_tileAttributionBounds, point) != FALSE)
     {
-        try
-        {
-            const CA2W url(
-                _view.GetTileProvider().AttributionUrl().data(),
-                CP_UTF8);
-            if (url.m_psz != nullptr &&
-                reinterpret_cast<INT_PTR>(
-                    ::ShellExecuteW(
-                        nullptr,
-                        L"open",
-                        url,
-                        nullptr,
-                        nullptr,
-                        SW_SHOWNORMAL)) > 32)
-            {
-                handled = TRUE;
-                return 0;
-            }
-        }
-        catch (const std::exception& exception)
-        {
-            ::OutputDebugStringA(exception.what());
-        }
-        catch (...)
-        {
-        }
-        ::OutputDebugStringW(
-            L"MapWinGIS: unable to open the background tile attribution URL.\n");
+        (void)OpenTileAttribution();
+        handled = TRUE;
+        return 0;
     }
 
     const mwg::Viewport& viewport = _view.GetViewport();

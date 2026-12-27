@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <string>
@@ -19,10 +20,12 @@
 #include <gdal.h>
 #include <gdal_priv.h>
 
+#include "TestData.h"
 #include "mapwingis/core/Error.h"
 #include "mapwingis/gdal/GdalEnvironment.h"
 #include "mapwingis/map/MapView.h"
 #include "mapwingis/tiles/TileLayer.h"
+#include "mapwingis/vector/VectorDataset.h"
 
 using namespace mwg;
 
@@ -235,14 +238,14 @@ TEST(TileLayerTest, HiddenLayerDoesNotRequestOrPublishTiles)
 
 TEST(TileLayerTest, MapViewReportsProviderAndReconfiguresCacheOptions)
 {
+    const test::TempDirectory directory;
     MapView view;
     const TileManagerOptions initial = view.GetTileCacheOptions();
     EXPECT_EQ(view.GetTileProvider().Id(), "openstreetmap");
     EXPECT_FALSE(view.GetSelectedTileMatrixLevel().has_value());
 
     const std::filesystem::path cachePath =
-        std::filesystem::temp_directory_path() /
-        "MapWinGIS6-map-view-tile-options.sqlite";
+        directory.Path() / "map-view-tile-options.sqlite";
     EXPECT_TRUE(view.SetTileCacheConfiguration(
         initial.memoryCacheBytes / 2,
         initial.diskCacheBytes / 2,
@@ -271,6 +274,56 @@ TEST(TileLayerTest, MapViewReportsProviderAndReconfiguresCacheOptions)
     view.ClearTileCache();
     TileDiskCache reopened(cachePath, initial.diskCacheBytes / 2);
     EXPECT_EQ(reopened.EntryCount(), 0U);
+}
+
+TEST(TileLayerTest, MapViewRebuildsActiveTileLayerAfterCacheChanges)
+{
+    const test::TempDirectory directory;
+    const auto datasetPath = directory.Path() / "tile-view.geojson";
+    {
+        std::ofstream output(datasetPath);
+        output <<
+            R"({"type":"FeatureCollection","crs":{"type":"name","properties":
+{"name":"urn:ogc:def:crs:OGC:1.3:CRS84"}},"features":[
+{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":
+[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}}]})";
+    }
+
+    MapView view;
+    view.SetProjection(Projection::FromEpsg(4326));
+    (void)view.AddLayer(VectorDataset::Open(datasetPath));
+    ASSERT_TRUE(view.Resize(256, 256));
+    ASSERT_TRUE(view.FitToMap());
+    view.EnableTileLayer();
+    UpdateCounter updates;
+    view.SetTileUpdateCallback(&CountUpdate, &updates);
+
+    (void)view.Scene();
+    ASSERT_TRUE(view.GetSelectedTileMatrixLevel().has_value());
+    ASSERT_TRUE(view.Resize(0, 0));
+    EXPECT_FALSE(view.GetSelectedTileMatrixLevel().has_value());
+    ASSERT_TRUE(view.Resize(256, 256));
+    ASSERT_TRUE(view.GetSelectedTileMatrixLevel().has_value());
+
+    const TileManagerOptions initial = view.GetTileCacheOptions();
+    EXPECT_TRUE(view.SetTileCacheConfiguration(
+        initial.memoryCacheBytes / 2,
+        initial.diskCacheBytes / 2,
+        directory.Path() / "active-tiles.sqlite"));
+    EXPECT_FALSE(view.GetSelectedTileMatrixLevel().has_value());
+    EXPECT_TRUE(view.IsTileLayerVisible());
+
+    (void)view.Scene();
+    EXPECT_TRUE(view.GetSelectedTileMatrixLevel().has_value());
+    EXPECT_TRUE(view.IsTileLayerVisible());
+    EXPECT_TRUE(view.SetTileCacheConfiguration(
+        initial.memoryCacheBytes,
+        initial.diskCacheBytes,
+        {}));
+    EXPECT_FALSE(view.GetSelectedTileMatrixLevel().has_value());
+    (void)view.Scene();
+    EXPECT_TRUE(view.GetSelectedTileMatrixLevel().has_value());
+    EXPECT_TRUE(view.IsTileLayerVisible());
 }
 
 TEST(TileLayerTest, RejectsInvalidReprojectionConfiguration)

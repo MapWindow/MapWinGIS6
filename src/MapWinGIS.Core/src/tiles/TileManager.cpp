@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "mapwingis/core/Error.h"
+#include "mapwingis/gdal/GdalEnvironment.h"
 
 namespace mwg
 {
@@ -234,7 +235,6 @@ namespace mwg
             void CancelAll() noexcept
             {
                 const std::lock_guard dispatchLock(dispatchMutex);
-                const std::lock_guard cacheLock(cacheMutex);
                 {
                     const std::lock_guard lock(mutex);
                     ++generation;
@@ -316,6 +316,72 @@ namespace mwg
                         options.diskCachePath, options.diskCacheBytes);
                 }
                 return diskCache.get();
+            }
+
+            void DisableDiskCache(const std::exception& error)
+            {
+                diskCache.reset();
+                diskCacheUnavailable = true;
+                GdalEnvironment::ReportDiagnostic(
+                    LogLevel::Warning,
+                    std::string(
+                        "Background tile disk cache is unavailable; "
+                        "continuing without persistent caching: ") +
+                        error.what());
+            }
+
+            [[nodiscard]] TileDiskCache* TryEnsureDiskCache()
+            {
+                if (diskCacheUnavailable)
+                {
+                    return nullptr;
+                }
+                try
+                {
+                    return EnsureDiskCache();
+                }
+                catch (const std::exception& error)
+                {
+                    DisableDiskCache(error);
+                    return nullptr;
+                }
+            }
+
+            [[nodiscard]] std::optional<EncodedTile> TryGetDiskCache(
+                const TileKey& key,
+                TileDiskCache* const cache)
+            {
+                if (cache == nullptr)
+                {
+                    return std::nullopt;
+                }
+                try
+                {
+                    return cache->Get(key);
+                }
+                catch (const std::exception& error)
+                {
+                    DisableDiskCache(error);
+                    return std::nullopt;
+                }
+            }
+
+            void TryRemoveDiskCache(
+                const TileKey& key,
+                TileDiskCache* const cache)
+            {
+                if (cache == nullptr)
+                {
+                    return;
+                }
+                try
+                {
+                    cache->Remove(key);
+                }
+                catch (const std::exception& error)
+                {
+                    DisableDiskCache(error);
+                }
             }
 
             [[nodiscard]] std::uint64_t NextSequence()
@@ -431,18 +497,25 @@ namespace mwg
                 if (cancellation.IsCancellationRequested())
                     return;
 
-                TileDiskCache* const cache = EnsureDiskCache();
+                TileDiskCache* const cache = TryEnsureDiskCache();
                 if (cache)
                 {
-                    if (download.shouldCache)
+                    try
                     {
-                        if (!encodedBytes.empty())
-                            cache->Put(
-                                key, encodedBytes, download.metadata);
+                        if (download.shouldCache)
+                        {
+                            if (!encodedBytes.empty())
+                                cache->Put(
+                                    key, encodedBytes, download.metadata);
+                        }
+                        else
+                        {
+                            cache->Remove(key);
+                        }
                     }
-                    else
+                    catch (const std::exception& error)
                     {
-                        cache->Remove(key);
+                        DisableDiskCache(error);
                     }
                 }
 
@@ -530,9 +603,8 @@ namespace mwg
                     TileDiskCache* disk = nullptr;
                     {
                         const std::lock_guard cacheLock(cacheMutex);
-                        disk = EnsureDiskCache();
-                        if (disk)
-                            cached = disk->Get(key);
+                        disk = TryEnsureDiskCache();
+                        cached = TryGetDiskCache(key, disk);
                     }
                     std::shared_ptr<const TileImage> cachedImage;
                     if (cached)
@@ -544,10 +616,9 @@ namespace mwg
                         catch (const std::exception&)
                         {
                             const std::lock_guard cacheLock(cacheMutex);
-                            if (!cancellation.IsCancellationRequested() &&
-                                disk)
+                            if (!cancellation.IsCancellationRequested())
                             {
-                                disk->Remove(key);
+                                TryRemoveDiskCache(key, disk);
                             }
                             cached.reset();
                         }
@@ -658,6 +729,7 @@ namespace mwg
             std::exception_ptr callbackException;
             std::uint64_t generation = 0;
             std::uint64_t sequence = 0;
+            bool diskCacheUnavailable = false;
             bool stopping = false;
         };
 

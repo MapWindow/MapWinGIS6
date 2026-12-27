@@ -1343,6 +1343,14 @@ namespace
             ASSERT_EQ(_control.As(&_window), S_OK);
             ASSERT_EQ(_control.As(&_viewObject), S_OK);
             ASSERT_EQ(_control->put_RenderingBackendPreference(ATL::CComBSTR(L"GDI")), S_OK);
+            ComPtr<IMapWinGISControlTiles> tiles;
+            ASSERT_EQ(_control.As(&tiles), S_OK);
+            const std::filesystem::path cachePath =
+                _directory.Path() / "control-tiles.sqlite";
+            ASSERT_EQ(
+                tiles->put_TileDiskCachePath(
+                    ATL::CComBSTR(cachePath.c_str())),
+                S_OK);
         }
 
         HRESULT LoadRectangles(const std::vector<mwg::Extent>& rectangles)
@@ -2500,6 +2508,13 @@ TEST_F(ActiveXMapTest, ExposesTileAutomationAndAttributionMetadata)
     EXPECT_EQ(bytes, 5678);
     EXPECT_EQ(tiles->put_TileMemoryCacheBytes(-1), E_INVALIDARG);
     EXPECT_EQ(tiles->put_TileDiskCacheBytes(-1), E_INVALIDARG);
+#if SIZE_MAX < LLONG_MAX
+    const LONGLONG overSize =
+        static_cast<LONGLONG>(
+            static_cast<unsigned long long>(SIZE_MAX) + 1U);
+    EXPECT_EQ(tiles->put_TileMemoryCacheBytes(overSize), E_INVALIDARG);
+    EXPECT_EQ(tiles->put_TileDiskCacheBytes(overSize), E_INVALIDARG);
+#endif
 
     const std::filesystem::path cachePath =
         _directory.Path() / "automation-tiles.sqlite";
@@ -2593,9 +2608,81 @@ TEST_F(ActiveXMapTest, ShowsAttributionWhenTheTileLayerIsHidden)
     }
     EXPECT_TRUE(changedPixel);
 
+    ComPtr<IAccessible> accessible;
+    ASSERT_EQ(_control.As(&accessible), S_OK);
+    long childCount = 0;
+    ASSERT_EQ(accessible->get_accChildCount(&childCount), S_OK);
+    EXPECT_EQ(childCount, 1);
+    VARIANT child;
+    ::VariantInit(&child);
+    child.vt = VT_I4;
+    child.lVal = 1;
+    VARIANT role;
+    ::VariantInit(&role);
+    ASSERT_EQ(accessible->get_accRole(child, &role), S_OK);
+    EXPECT_EQ(role.lVal, ROLE_SYSTEM_LINK);
+    ATL::CComBSTR action;
+    ASSERT_EQ(
+        accessible->get_accDefaultAction(child, &action), S_OK);
+    EXPECT_STREQ(action, L"Open");
+    ASSERT_EQ(
+        accessible->accSelect(SELFLAG_TAKEFOCUS, child), S_OK);
+    VARIANT focus;
+    ::VariantInit(&focus);
+    ASSERT_EQ(accessible->get_accFocus(&focus), S_OK);
+    EXPECT_EQ(focus.lVal, 1);
+
+    using SetOpenFailure = void(__cdecl*)(bool) noexcept;
+    const auto setOpenFailure = reinterpret_cast<SetOpenFailure>(
+        GetProcAddress(
+            _module->Get(),
+            "MapWinGISControlSetTileAttributionOpenFailureForTesting"));
+    ASSERT_NE(setOpenFailure, nullptr);
+    setOpenFailure(true);
+    LRESULT result = 0;
+    const POINT badgeCenter{
+        (badge.left + badge.right) / 2,
+        (badge.top + badge.bottom) / 2};
+    const HRESULT messageResult = _window->OnWindowMessage(
+        WM_LBUTTONDOWN,
+        0,
+        MAKELPARAM(badgeCenter.x, badgeCenter.y),
+        &result);
+    setOpenFailure(false);
+    ASSERT_EQ(messageResult, S_OK);
+    EXPECT_EQ(result, 0);
+    EXPECT_FALSE(Access::IsPanning(native));
+    EXPECT_FALSE(Access::IsMouseZooming(native));
+    EXPECT_EQ(::GetCapture(), nullptr);
+
     ASSERT_EQ(projection->put_MapProjection(ATL::CComBSTR(L"")), S_OK);
     ASSERT_EQ(Draw(surface.Get(), 240, 120), S_OK);
     EXPECT_FALSE(Access::TileAttributionVisible(native));
+}
+
+TEST_F(ActiveXMapTest, WrapsAttributionWithinANarrowControl)
+{
+    ComPtr<IMapWinGISControlProjection> projection;
+    ASSERT_EQ(_control.As(&projection), S_OK);
+    ASSERT_EQ(
+        projection->put_MapProjection(
+            ATL::CComBSTR(
+                mwg::Projection::FromEpsg(3857).ExportToWkt().c_str())),
+        S_OK);
+    ASSERT_EQ(Resize(80, 80), S_OK);
+    BitmapSurface surface(80, 80);
+    ASSERT_TRUE(surface.IsValid());
+    ASSERT_EQ(Draw(surface.Get(), 80, 80), S_OK);
+
+    using Access = mwg::activex::testing::MapWinGISControlTestAccess;
+    const CMapWinGISControl& native = Access::Control(_control.Get());
+    ASSERT_TRUE(Access::TileAttributionVisible(native));
+    const RECT badge = Access::TileAttributionBounds(native);
+    EXPECT_GE(badge.left, 0);
+    EXPECT_LE(badge.right, 80);
+    EXPECT_GE(badge.top, 0);
+    EXPECT_LE(badge.bottom, 80);
+    EXPECT_GT(badge.bottom - badge.top, 24);
 }
 
 TEST_F(ActiveXMapTest, ExposesProjectionAutomationAndReprojectsDisplay)

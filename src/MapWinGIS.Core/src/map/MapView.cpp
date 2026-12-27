@@ -209,7 +209,11 @@ namespace mwg
 
     std::optional<int> MapView::GetSelectedTileMatrixLevel() const noexcept
     {
-        return _impl->_tileLayer != nullptr
+        return _impl->_tileLayerEnabled &&
+                _impl->_tileLayerVisible &&
+                _impl->_map.Projection().has_value() &&
+                _impl->_viewport.IsValid() &&
+                _impl->_tileLayer != nullptr
             ? _impl->_tileLayer->SelectedMatrixLevel()
             : std::optional<int>{};
     }
@@ -662,10 +666,6 @@ namespace mwg
                 _impl->_tileLayer = std::make_unique<TileLayer>(
                     _impl->_tileProvider,
                     _impl->_tileLayerOptions);
-                if (!_impl->_tileLayerVisible)
-                {
-                    (void)_impl->_tileLayer->SetVisible(false);
-                }
                 _impl->_tileLayer->SetUpdateCallback(
                     _impl->_tileUpdateCallback,
                     _impl->_tileUpdateContext);

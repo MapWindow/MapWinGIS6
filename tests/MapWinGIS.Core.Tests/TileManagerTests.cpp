@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -445,6 +446,33 @@ TEST(TileManager, ReusesMemoryAndPersistentDiskCaches)
     ASSERT_TRUE(secondWaiter.Wait(1));
     EXPECT_EQ(secondClient->calls, 0);
     EXPECT_EQ(secondWaiter.At(0).state, TileRequestState::DiskCacheHit);
+}
+
+TEST(TileManager, DownloadsWhenAutomaticDiskCacheCannotOpen)
+{
+    const test::TempDirectory directory;
+    const auto cachePath = directory.Path() / "corrupt.sqlite";
+    {
+        std::ofstream output(cachePath, std::ios::binary);
+        output << "not a SQLite database";
+    }
+    auto client = std::make_shared<MockHttpClient>();
+    client->bytes = PngBytes();
+    TileManager manager(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"),
+        Options(cachePath),
+        client);
+    ResultWaiter waiter;
+    const TileRequest request{{0, 0, 0}, 0.0};
+
+    manager.RequestTiles(
+        std::span<const TileRequest>(&request, 1),
+        [&waiter](const TileRequestResult& result) { waiter.Receive(result); });
+
+    ASSERT_TRUE(waiter.Wait(1));
+    EXPECT_EQ(client->calls, 1);
+    EXPECT_EQ(waiter.At(0).state, TileRequestState::Downloaded);
+    ASSERT_NE(waiter.At(0).image, nullptr);
 }
 
 TEST(TileManager, RefreshesExpiredDiskEntries)
