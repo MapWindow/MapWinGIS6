@@ -490,7 +490,8 @@ STDMETHODIMP CMapWinGISControl::InterfaceSupportsErrorInfo(REFIID interfaceId)
         IsEqualIID(interfaceId, IID_IMapWinGISControl6) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlGdal) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlProjection) ||
-        IsEqualIID(interfaceId, IID_IMapWinGISControlTiles) ? S_OK : S_FALSE;
+        IsEqualIID(interfaceId, IID_IMapWinGISControlTiles) ||
+        IsEqualIID(interfaceId, IID_IMapWinGISControlDiagnostics) ? S_OK : S_FALSE;
 }
 
 STDMETHODIMP CMapWinGISControl::get_MouseMode(LONG* const mode)
@@ -1989,6 +1990,94 @@ STDMETHODIMP CMapWinGISControl::get_TileAttributionUrl(BSTR* const url)
     }
     *url = nullptr;
     return Utf8ToBstr(_view.GetTileProvider().AttributionUrl(), url);
+}
+
+STDMETHODIMP CMapWinGISControl::DrainDiagnosticMessages(
+    SAFEARRAY** const messages)
+{
+    if (messages == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The diagnostic messages output pointer is null.",
+            IID_IMapWinGISControlDiagnostics,
+            E_POINTER);
+    }
+    *messages = nullptr;
+    try
+    {
+        return CreateDiagnosticStringArray(
+            _view.DrainDiagnostics(), messages);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return SetControlComErrorInfo(
+            "Out of memory while draining diagnostic messages.",
+            IID_IMapWinGISControlDiagnostics,
+            E_OUTOFMEMORY);
+    }
+    catch (const std::exception& exception)
+    {
+        return SetControlComErrorInfo(
+            exception.what(),
+            IID_IMapWinGISControlDiagnostics,
+            E_FAIL);
+    }
+    catch (...)
+    {
+        return SetControlComErrorInfo(
+            "An unexpected error occurred while draining diagnostic messages.",
+            IID_IMapWinGISControlDiagnostics,
+            E_UNEXPECTED);
+    }
+}
+
+STDMETHODIMP CMapWinGISControl::ClearDiagnosticMessages()
+{
+    _view.ClearDiagnostics();
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::LogDiagnostic(BSTR const message)
+{
+    if (message == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The diagnostic message is null.",
+            IID_IMapWinGISControlDiagnostics,
+            E_INVALIDARG);
+    }
+    try
+    {
+        std::string value;
+        const HRESULT result = BstrToUtf8(message, value);
+        if (FAILED(result))
+        {
+            return result;
+        }
+        _view.LogDiagnostic(value);
+        return S_OK;
+    }
+    catch (const std::bad_alloc&)
+    {
+        return SetControlComErrorInfo(
+            "Out of memory while logging a diagnostic message.",
+            IID_IMapWinGISControlDiagnostics,
+            E_OUTOFMEMORY);
+    }
+    catch (const std::exception& exception)
+    {
+        return SetControlComErrorInfo(
+            exception.what(),
+            IID_IMapWinGISControlDiagnostics,
+            E_FAIL);
+    }
+    catch (...)
+    {
+        return SetControlComErrorInfo(
+            "An unexpected error occurred while logging a diagnostic message.",
+            IID_IMapWinGISControlDiagnostics,
+            E_UNEXPECTED);
+    }
 }
 
 STDMETHODIMP CMapWinGISControl::ReprojectLayer(const LONGLONG layerId)

@@ -12,9 +12,11 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "mapwingis/core/Api.h"
@@ -23,6 +25,8 @@
 
 namespace mwg
 {
+    using TileDiagnosticCallback = std::function<void(std::string_view)>;
+
     class MWG_CORE_API TileCancellationToken
     {
     public:
@@ -90,7 +94,10 @@ namespace mwg
     class MWG_CORE_API TileSource
     {
     public:
-        TileSource(TileProvider provider, std::shared_ptr<TileHttpClient> httpClient);
+        TileSource(
+            TileProvider provider,
+            std::shared_ptr<TileHttpClient> httpClient,
+            TileDiagnosticCallback diagnosticCallback = {});
         ~TileSource();
 
         TileSource(const TileSource&) = delete;

@@ -68,6 +68,21 @@ namespace mwg
             return !transform.has_value() || (*transform)(x, y);
         }
 
+        void ReportTileDiagnostic(
+            const TileLayerOptions& options,
+            const std::string_view message) noexcept
+        {
+            if (!options.manager.diagnosticCallback || message.empty())
+                return;
+            try
+            {
+                options.manager.diagnosticCallback(message);
+            }
+            catch (...)
+            {
+            }
+        }
+
         [[nodiscard]] bool ImagesEqual(
             const TileImage& left,
             const TileImage& right) noexcept
@@ -439,6 +454,10 @@ namespace mwg
                     if (!displayProjection.TransformTo(providerProjection)
                              .TransformBounds(displayExtent, providerExtent))
                     {
+                        ReportTileDiagnostic(
+                            options,
+                            "Tile state: display extent cannot be transformed "
+                            "to the provider projection");
                         return scene;
                     }
                 }
@@ -448,6 +467,11 @@ namespace mwg
                         LogLevel::Warning,
                         std::string(
                             "Cannot transform the display extent for background tiles: ") +
+                            error.what());
+                    ReportTileDiagnostic(
+                        options,
+                        std::string(
+                            "Tile state: cannot transform display extent: ") +
                             error.what());
                     return scene;
                 }
@@ -466,10 +490,18 @@ namespace mwg
             const auto level = provider.BestMatrixLevel(providerResolution);
             if (!level.has_value())
             {
+                ReportTileDiagnostic(
+                    options,
+                    "Tile state: viewport resolution is outside the provider "
+                    "matrix levels");
                 return scene;
             }
+            bool selectedMatrixLevelChanged = false;
             {
                 const std::lock_guard lock(state->mutex);
+                selectedMatrixLevelChanged =
+                    !state->selectedMatrixLevel.has_value() ||
+                    state->selectedMatrixLevel != *level;
                 state->selectedMatrixLevel = *level;
             }
             std::vector<TileCoordinate> coordinates =
@@ -594,6 +626,20 @@ namespace mwg
                     state->meshMapUnitsPerPixel = *resolution;
                 }
             }
+            if (selectedMatrixLevelChanged || visibleSetChanged)
+            {
+                const std::optional<int> displayEpsg =
+                    displayProjection.Epsg();
+                ReportTileDiagnostic(
+                    options,
+                    "Tile scene: display EPSG " +
+                        (displayEpsg.has_value()
+                             ? std::to_string(*displayEpsg)
+                             : std::string{"unknown"}) +
+                        ", zoom " + std::to_string(*level) +
+                        ", viewport uses " +
+                        std::to_string(visibleKeys.size()) + " visible tile(s)");
+            }
             if (!obsoleteKeys.empty())
             {
                 manager.CancelTiles(obsoleteKeys);
@@ -617,6 +663,11 @@ namespace mwg
                         LogLevel::Warning,
                         std::string(
                             "Cannot transform background tiles to the display projection: ") +
+                            error.what());
+                    ReportTileDiagnostic(
+                        options,
+                        std::string(
+                            "Tile state: cannot create display transform: ") +
                             error.what());
                     return scene;
                 }
@@ -716,6 +767,11 @@ namespace mwg
 
             if (!requests.empty())
             {
+                ReportTileDiagnostic(
+                    options,
+                    "Tile scene: requesting " +
+                        std::to_string(requests.size()) +
+                        " missing or stale tile(s)");
                 const std::weak_ptr<State> weak = state;
                 try
                 {

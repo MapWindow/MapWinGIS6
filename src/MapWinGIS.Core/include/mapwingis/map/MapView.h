@@ -17,6 +17,8 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <string_view>
+#include <vector>
 
 #include "mapwingis/core/Api.h"
 #include "mapwingis/map/Map.h"
@@ -119,6 +121,15 @@ namespace mwg
 
         /// Cancels pending delivery without discarding reusable cache entries.
         void CancelTileRequests() noexcept;
+
+        /// Adds a host diagnostic to the bounded, thread-safe diagnostic stream.
+        void LogDiagnostic(std::string_view message) noexcept;
+
+        /// Removes and returns all currently queued diagnostic messages.
+        [[nodiscard]] std::vector<std::string> DrainDiagnostics();
+
+        /// Discards diagnostics that have not been drained yet.
+        void ClearDiagnostics() noexcept;
 
         /// Replaces the map projection without transforming existing layers.
         /// \throws InvalidArgument when projection is empty.

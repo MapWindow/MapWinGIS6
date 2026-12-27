@@ -97,7 +97,8 @@ namespace mwg
                   source(
                       provider,
                       httpClient ? std::move(httpClient) :
-                                   std::make_shared<WinHttpTileClient>()),
+                                   std::make_shared<WinHttpTileClient>(),
+                      options.diagnosticCallback),
                   memoryCache(options.memoryCacheBytes)
             {
                 if (options.workerCount == 0)
@@ -358,8 +359,58 @@ namespace mwg
                 }
                 try
                 {
+                    ReportDiagnostic(message);
                     GdalEnvironment::ReportDiagnostic(
                         LogLevel::Warning, message);
+                }
+                catch (...)
+                {
+                }
+            }
+
+            void ReportDiagnostic(const std::string_view message) const noexcept
+            {
+                if (!options.diagnosticCallback || message.empty())
+                    return;
+                try
+                {
+                    options.diagnosticCallback(message);
+                }
+                catch (...)
+                {
+                }
+            }
+
+            void ReportRequestResult(const TileRequestResult& result) const noexcept
+            {
+                try
+                {
+                    const TileCoordinate& coordinate = result.key.coordinate;
+                    std::string message =
+                        "Tile z=" + std::to_string(coordinate.matrixLevel) +
+                        " x=" + std::to_string(coordinate.column) +
+                        " y=" + std::to_string(coordinate.row) + ": ";
+                    switch (result.state)
+                    {
+                        case TileRequestState::Downloaded:
+                            message += "downloaded";
+                            break;
+                        case TileRequestState::MemoryCacheHit:
+                            message += "memory cache hit";
+                            break;
+                        case TileRequestState::DiskCacheHit:
+                            message += "disk cache hit";
+                            break;
+                        case TileRequestState::Revalidated:
+                            message += "HTTP cache revalidated";
+                            break;
+                        case TileRequestState::Failed:
+                            message += result.error.empty()
+                                ? "failed"
+                                : "failed: " + result.error;
+                            break;
+                    }
+                    ReportDiagnostic(message);
                 }
                 catch (...)
                 {
@@ -463,6 +514,7 @@ namespace mwg
 
                     const TileRequestResult result =
                         Process(item.key, *cancellation);
+                    ReportRequestResult(result);
                     std::vector<TileManager::Callback> callbacks;
                     const auto callbackGeneration = item.generation;
                     {

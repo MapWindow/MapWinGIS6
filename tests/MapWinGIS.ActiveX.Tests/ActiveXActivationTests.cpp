@@ -2466,7 +2466,8 @@ TEST_F(ActiveXMapTest, ReportsAutomationErrorInformation)
                            &__uuidof(IMapWinGISControl3), &__uuidof(IMapWinGISControl4),
                            &__uuidof(IMapWinGISControlGdal),
                            &__uuidof(IMapWinGISControlProjection),
-                           &__uuidof(IMapWinGISControlTiles)})
+                           &__uuidof(IMapWinGISControlTiles),
+                           &__uuidof(IMapWinGISControlDiagnostics)})
     {
         EXPECT_EQ(support->InterfaceSupportsErrorInfo(*iid), S_OK);
     }
@@ -2499,6 +2500,45 @@ TEST_F(ActiveXMapTest, ReportsAutomationErrorInformation)
     ASSERT_EQ(GetErrorInfo(0, &error), S_OK);
     ASSERT_EQ(error->GetGUID(&source), S_OK);
     EXPECT_TRUE(IsEqualIID(source, __uuidof(IMapWinGISControl)));
+}
+
+TEST_F(ActiveXMapTest, ExposesDiagnosticsAutomation)
+{
+    ComPtr<IMapWinGISControlDiagnostics> diagnostics;
+    ASSERT_EQ(_control.As(&diagnostics), S_OK);
+    ASSERT_EQ(diagnostics->ClearDiagnosticMessages(), S_OK);
+    ASSERT_EQ(
+        diagnostics->LogDiagnostic(ATL::CComBSTR(L"host diagnostic")),
+        S_OK);
+
+    SAFEARRAY* rawMessages = nullptr;
+    ASSERT_EQ(
+        diagnostics->DrainDiagnosticMessages(&rawMessages),
+        S_OK);
+    ASSERT_NE(rawMessages, nullptr);
+    using SafeArrayPtr =
+        std::unique_ptr<SAFEARRAY, decltype(&SafeArrayDestroy)>;
+    SafeArrayPtr messages(rawMessages, &SafeArrayDestroy);
+    LONG lower = 0;
+    LONG upper = -1;
+    ASSERT_EQ(SafeArrayGetLBound(messages.get(), 1, &lower), S_OK);
+    ASSERT_EQ(SafeArrayGetUBound(messages.get(), 1, &upper), S_OK);
+    ASSERT_EQ(upper - lower, 0);
+
+    BSTR text = nullptr;
+    ASSERT_EQ(SafeArrayGetElement(messages.get(), &lower, &text), S_OK);
+    ATL::CComBSTR retained(text);
+    SysFreeString(text);
+    EXPECT_STREQ(retained, L"host diagnostic");
+
+    ASSERT_EQ(diagnostics->DrainDiagnosticMessages(&rawMessages), S_OK);
+    EXPECT_EQ(rawMessages, nullptr);
+    ASSERT_EQ(
+        diagnostics->LogDiagnostic(ATL::CComBSTR(L"discarded")),
+        S_OK);
+    ASSERT_EQ(diagnostics->ClearDiagnosticMessages(), S_OK);
+    ASSERT_EQ(diagnostics->DrainDiagnosticMessages(&rawMessages), S_OK);
+    EXPECT_EQ(rawMessages, nullptr);
 }
 
 TEST_F(ActiveXMapTest, ExposesTileAutomationAndAttributionMetadata)

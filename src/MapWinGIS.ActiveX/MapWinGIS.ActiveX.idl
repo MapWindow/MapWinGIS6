@@ -309,6 +309,26 @@ library MapWinGISActiveXLib
         HRESULT TileAttributionUrl([out, retval] BSTR* url);
     };
 
+    [
+        object,
+        dual,
+        oleautomation,
+        uuid(BD5B2E12-2B7D-4D45-A80E-0A3D4F0C7B61),
+        pointer_default(unique)
+    ]
+    interface IMapWinGISControlDiagnostics : IDispatch
+    {
+        [id(1)]
+        HRESULT DrainDiagnosticMessages(
+            [out, retval] SAFEARRAY(BSTR)* messages);
+
+        [id(2)]
+        HRESULT ClearDiagnosticMessages();
+
+        [id(3)]
+        HRESULT LogDiagnostic([in] BSTR message);
+    };
+
     // Keep event notifications separate from the control's automation
     // interfaces.
     [
@@ -338,6 +358,7 @@ library MapWinGISActiveXLib
         interface IMapWinGISControlGdal;
         interface IMapWinGISControlProjection;
         interface IMapWinGISControlTiles;
+        interface IMapWinGISControlDiagnostics;
         [default, source] dispinterface IMapWinGISControlEvents;
     };
 };

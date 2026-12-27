@@ -8,11 +8,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <string>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "mapwingis/core/Error.h"
 #include "mapwingis/diagnostics/PerformanceDiagnostics.h"
@@ -40,12 +44,51 @@ namespace mwg
     class MapView::Impl
     {
     public:
+        struct DiagnosticState
+        {
+            std::mutex mutex;
+            std::deque<std::string> messages;
+        };
+
         explicit Impl(
             std::shared_ptr<TileHttpClient> tileHttpClient = {})
             : _tileProvider(TileProvider::OpenStreetMap(
                   "MapWinGIS6/6.0 (OpenStreetMap interactive map)")),
               _tileHttpClient(std::move(tileHttpClient))
         {
+            const std::shared_ptr<DiagnosticState> diagnostics = _diagnostics;
+            _tileLayerOptions.manager.diagnosticCallback =
+                [diagnostics](const std::string_view message)
+                {
+                    if (message.empty())
+                        return;
+                    const std::lock_guard lock(diagnostics->mutex);
+                    diagnostics->messages.emplace_back(message);
+                    constexpr std::size_t kMaximumDiagnosticMessages = 2048;
+                    if (diagnostics->messages.size() >
+                        kMaximumDiagnosticMessages)
+                    {
+                        diagnostics->messages.pop_front();
+                    }
+                };
+        }
+
+        void ReportTileState(const std::string_view message) noexcept
+        {
+            try
+            {
+                if (message == _lastTileState)
+                    return;
+                _lastTileState.assign(message);
+                if (_tileLayerOptions.manager.diagnosticCallback)
+                {
+                    _tileLayerOptions.manager.diagnosticCallback(
+                        "Tile state: " + _lastTileState);
+                }
+            }
+            catch (...)
+            {
+            }
         }
 
         /// A fit that waits for the viewport to get a size.
@@ -143,9 +186,12 @@ namespace mwg
         void* _tileUpdateContext = nullptr;
         bool _tileLayerVisible = true;
         bool _tileLayerEnabled = false;
+        std::shared_ptr<DiagnosticState> _diagnostics =
+            std::make_shared<DiagnosticState>();
         std::map<LayerId, CachedLayerScene> _layerScenes;
         rendering::MapRenderScene _scene;
         bool _sceneStale = false;
+        std::string _lastTileState;
         std::optional<PendingFit> _pendingFit;
     };
 
@@ -180,6 +226,8 @@ namespace mwg
             return false;
         }
         _impl->_tileLayerVisible = visible;
+        _impl->ReportTileState(
+            visible ? "visible" : "hidden");
         if (_impl->_tileLayer)
         {
             (void)_impl->_tileLayer->SetVisible(visible);
@@ -195,6 +243,7 @@ namespace mwg
     void MapView::EnableTileLayer() noexcept
     {
         _impl->_tileLayerEnabled = true;
+        _impl->ReportTileState("enabled; waiting for a projected view");
     }
 
     bool MapView::IsTileLayerEnabled() const noexcept
@@ -249,6 +298,7 @@ namespace mwg
             _impl->_tileLayer.reset();
         }
         _impl->_scene.backgroundTiles.reset();
+        _impl->ReportTileState("cache configuration changed");
         return true;
     }
 
@@ -278,6 +328,7 @@ namespace mwg
             cache.Clear();
         }
         _impl->_scene.backgroundTiles.reset();
+        _impl->ReportTileState("cache cleared");
     }
 
     void MapView::CancelTileRequests() noexcept
@@ -285,6 +336,54 @@ namespace mwg
         if (_impl->_tileLayer)
         {
             _impl->_tileLayer->CancelPending();
+        }
+        _impl->ReportTileState("pending requests cancelled");
+    }
+
+    void MapView::LogDiagnostic(const std::string_view message) noexcept
+    {
+        try
+        {
+            const std::lock_guard lock(_impl->_diagnostics->mutex);
+            if (!message.empty())
+            {
+                _impl->_diagnostics->messages.emplace_back(message);
+                constexpr std::size_t kMaximumDiagnosticMessages = 2048;
+                if (_impl->_diagnostics->messages.size() >
+                    kMaximumDiagnosticMessages)
+                {
+                    _impl->_diagnostics->messages.pop_front();
+                }
+            }
+        }
+        catch (...)
+        {
+        }
+    }
+
+    std::vector<std::string> MapView::DrainDiagnostics()
+    {
+        std::lock_guard lock(_impl->_diagnostics->mutex);
+        std::vector<std::string> messages;
+        messages.reserve(_impl->_diagnostics->messages.size());
+        while (!_impl->_diagnostics->messages.empty())
+        {
+            messages.push_back(
+                std::move(_impl->_diagnostics->messages.front()));
+            _impl->_diagnostics->messages.pop_front();
+        }
+        return messages;
+    }
+
+    void MapView::ClearDiagnostics() noexcept
+    {
+        try
+        {
+            const std::lock_guard lock(_impl->_diagnostics->mutex);
+            _impl->_diagnostics->messages.clear();
+        }
+        catch (...)
+        {
         }
     }
 
@@ -683,9 +782,33 @@ namespace mwg
             }
             _impl->_scene.backgroundTiles =
                 _impl->_tileLayer->Scene(_impl->_viewport, *projection);
+            const std::optional<int> level =
+                _impl->_tileLayer->SelectedMatrixLevel();
+            _impl->ReportTileState(
+                level.has_value()
+                    ? "active; tile matrix selected"
+                    : "active; no tile matrix level selected");
         }
         else
         {
+            if (!_impl->_tileLayerEnabled)
+            {
+                _impl->ReportTileState("disabled");
+            }
+            else if (!_impl->_tileLayerVisible)
+            {
+                _impl->ReportTileState("hidden");
+            }
+            else if (!projection.has_value())
+            {
+                _impl->ReportTileState(
+                    "inactive: the map projection is unknown");
+            }
+            else if (!_impl->_viewport.IsValid())
+            {
+                _impl->ReportTileState(
+                    "inactive: the viewport has no valid view");
+            }
             _impl->_scene.backgroundTiles.reset();
         }
         return _impl->_scene;

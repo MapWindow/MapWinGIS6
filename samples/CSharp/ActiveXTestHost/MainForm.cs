@@ -38,6 +38,7 @@ internal sealed class MainForm : Form
 
     private readonly HostOptions _options;
     private readonly Panel _surfacePanel;
+    private readonly TextBox _diagnosticLog;
     private readonly ListView _layerList;
     private readonly NumericUpDown _panStep;
     private readonly ToolStripButton _panModeButton;
@@ -54,6 +55,11 @@ internal sealed class MainForm : Form
     private double? _firstPaintMilliseconds;
     private bool _awaitingFirstPaint;
     private bool _loadingDatasets;
+    private bool _diagnosticInterfaceErrorLogged;
+    private readonly System.Windows.Forms.Timer _diagnosticTimer = new()
+    {
+        Interval = 250
+    };
     private readonly List<CheckResult> _results = [];
     private readonly object _resultsLock = new();
     private readonly object _reportLock = new();
@@ -93,8 +99,10 @@ internal sealed class MainForm : Form
         _options = options;
         ExitCode = options.Automated ? 1 : 0;
         Text = "MapWinGIS ActiveX Test Host";
-        ClientSize = new Size(720, 480);
-        MinimumSize = new Size(620, 360);
+        ClientSize = options.Automated
+            ? new Size(720, 480)
+            : new Size(980, 650);
+        MinimumSize = new Size(720, 500);
         StartPosition = FormStartPosition.CenterScreen;
         TopMost = options.Automated;
 
@@ -189,7 +197,73 @@ internal sealed class MainForm : Form
             Dock = DockStyle.Fill,
             BackColor = Color.Magenta
         };
-        layout.Panel2.Controls.Add(_surfacePanel);
+        var mapAndDiagnostics = new SplitContainer
+        {
+            Dock = DockStyle.Fill,
+            Orientation = Orientation.Horizontal,
+            FixedPanel = FixedPanel.Panel2,
+            SplitterDistance = Math.Max(260, ClientSize.Height - 245),
+            Panel1MinSize = 200,
+            Panel2MinSize = 150,
+            Panel2Collapsed = options.Automated
+        };
+        mapAndDiagnostics.Panel1.Controls.Add(_surfacePanel);
+
+        var diagnosticsLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2
+        };
+        diagnosticsLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        diagnosticsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var diagnosticsHeader = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Padding = new Padding(2)
+        };
+        diagnosticsHeader.Controls.Add(new Label
+        {
+            Text = "Debug log",
+            AutoSize = true,
+            Margin = new Padding(2, 6, 8, 2)
+        });
+        var clearDiagnostics = new Button
+        {
+            Text = "Clear",
+            AutoSize = true
+        };
+        clearDiagnostics.Click += (_, _) => ClearDiagnostics();
+        diagnosticsHeader.Controls.Add(clearDiagnostics);
+        var copyDiagnostics = new Button
+        {
+            Text = "Copy all",
+            AutoSize = true
+        };
+        copyDiagnostics.Click += (_, _) =>
+        {
+            if (!string.IsNullOrEmpty(_diagnosticLog!.Text))
+            {
+                Clipboard.SetText(_diagnosticLog!.Text);
+                LogHostDiagnostic("Copied the debug log to the clipboard.");
+            }
+        };
+        diagnosticsHeader.Controls.Add(copyDiagnostics);
+        _diagnosticLog = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Both,
+            WordWrap = false,
+            Font = new Font("Consolas", 9)
+        };
+        diagnosticsLayout.Controls.Add(diagnosticsHeader, 0, 0);
+        diagnosticsLayout.Controls.Add(_diagnosticLog, 0, 1);
+        mapAndDiagnostics.Panel2.Controls.Add(diagnosticsLayout);
+        layout.Panel2.Controls.Add(mapAndDiagnostics);
 
         var statusStrip = new StatusStrip();
         _coreStatusLabel = new ToolStripStatusLabel("Core: starting");
@@ -229,6 +303,11 @@ internal sealed class MainForm : Form
         EnableDatasetDrop(_layerList);
         EnableDatasetDrop(_surfacePanel);
         Shown += OnShown;
+        _diagnosticTimer.Tick += (_, _) => DrainDiagnostics();
+        if (!options.Automated)
+        {
+            _diagnosticTimer.Start();
+        }
         CreateTestDataset();
     }
 
@@ -249,6 +328,7 @@ internal sealed class MainForm : Form
 
     private void RecreateManually()
     {
+        LogHostDiagnostic("Recreating the ActiveX control.");
         try
         {
             VerifyPrerequisites();
@@ -274,6 +354,7 @@ internal sealed class MainForm : Form
 
     private void CycleRenderingBackend()
     {
+        LogHostDiagnostic("Cycling the rendering backend.");
         try
         {
             dynamic automation = GetAutomation();
@@ -308,6 +389,7 @@ internal sealed class MainForm : Form
 
         try
         {
+            LogHostDiagnostic("Requesting a manual repaint.");
             RepaintHost();
             RefreshStatus();
         }
@@ -553,6 +635,8 @@ internal sealed class MainForm : Form
 
         ApplyMouseMode(_selectedMouseMode);
         Application.DoEvents();
+        DrainDiagnostics();
+        LogHostDiagnostic("ActiveX control activated.");
     }
 
     private bool ReadCoreInitialized()
@@ -575,6 +659,7 @@ internal sealed class MainForm : Form
         }
 
         dynamic automation = automationObject;
+        LogHostDiagnostic($"Loading test vector layer '{TestDatasetPath}'.");
         automation.LoadVectorDataset(TestDatasetPath);
         if (!(bool)automation.LayerLoaded || (long)automation.FeatureCount != 2)
         {
@@ -596,6 +681,7 @@ internal sealed class MainForm : Form
         }
 
         dynamic automation = automationObject;
+        LogHostDiagnostic($"Loading vector dataset '{path}'.");
         int previousLayerCount = (int)automation.LayerCount;
         long previousFeatureCount = (long)automation.FeatureCount;
         var loadWatch = Stopwatch.StartNew();
@@ -653,6 +739,7 @@ internal sealed class MainForm : Form
         }
 
         dynamic automation = automationObject;
+        LogHostDiagnostic($"Starting asynchronous vector dataset load '{path}'.");
         int previousLayerCount = (int)automation.LayerCount;
         long previousFeatureCount = (long)automation.FeatureCount;
         var loadWatch = Stopwatch.StartNew();
@@ -795,6 +882,8 @@ internal sealed class MainForm : Form
         };
         if (dialog.ShowDialog(this) == DialogResult.OK)
         {
+            LogHostDiagnostic(
+                $"Opening {dialog.FileNames.Length} selected vector dataset(s).");
             await LoadDatasetsInteractivelyAsync(dialog.FileNames);
         }
     }
@@ -844,13 +933,17 @@ internal sealed class MainForm : Form
                         await AddVectorDatasetAsync(path, warnings);
                     if (choice == ProjectionMismatchChoice.Reproject)
                     {
+                        LogHostDiagnostic(
+                            $"Applying display reprojection to layer {layer.Id}.");
                         projection.ReprojectLayer(layer.Id);
                         RefreshLayerToolTip(layer);
                     }
                 }
                 catch (Exception exception)
                 {
-                    failures.Add($"{path}: {ExplainOperationFailure(exception)}");
+                    string failure = ExplainOperationFailure(exception);
+                    LogHostDiagnostic($"Failed to load '{path}': {failure}");
+                    failures.Add($"{path}: {failure}");
                 }
             }
 
@@ -904,6 +997,10 @@ internal sealed class MainForm : Form
         }
 
         int mapEpsg = projection.MapEpsg;
+        LogHostDiagnostic(
+            $"Probed '{path}': layer EPSG {(layerEpsg >= 0 ? layerEpsg : "-")}, " +
+            $"map EPSG {(mapEpsg >= 0 ? mapEpsg : "-")}, " +
+            $"same projection: {sameProjection}.");
         if (sameProjection)
         {
             return ProjectionMismatchChoice.LoadAsIs;
@@ -968,6 +1065,7 @@ internal sealed class MainForm : Form
         }
 
         dynamic automation = automationObject;
+        LogHostDiagnostic("Clearing all vector layers and the map projection.");
         automation.ClearLayers();
         _layerList.Items.Clear();
         if ((int)automation.LayerCount != 0 || (long)automation.FeatureCount != 0 ||
@@ -1555,6 +1653,7 @@ internal sealed class MainForm : Form
     {
         try
         {
+            LogHostDiagnostic($"Selecting mouse mode '{mode}'.");
             ApplyMouseMode(mode);
         }
         catch (Exception exception)
@@ -1723,6 +1822,7 @@ internal sealed class MainForm : Form
     {
         try
         {
+            LogHostDiagnostic("Running map navigation operation.");
             if (_host?.AutomationObject is not object automationObject)
             {
                 throw new InvalidOperationException("The ActiveX automation object is unavailable.");
@@ -1769,6 +1869,7 @@ internal sealed class MainForm : Form
     private void ShowOperationError(Exception exception)
     {
         string message = ExplainOperationFailure(exception);
+        LogHostDiagnostic($"Operation failed: {message}");
         _renderingStatusLabel.Text = $"Rendering: {message}";
         MessageBox.Show(
             this,
@@ -1789,7 +1890,11 @@ internal sealed class MainForm : Form
             ToolTipText = toolTip ?? text,
             DisplayStyle = ToolStripItemDisplayStyle.Text
         };
-        button.Click += (_, _) => action();
+        button.Click += (_, _) =>
+        {
+            LogHostDiagnostic($"Toolbar action: {text}.");
+            action();
+        };
         toolbar.Items.Add(button);
     }
 
@@ -1822,6 +1927,8 @@ internal sealed class MainForm : Form
             if (eventArgs.Data?.GetData(DataFormats.FileDrop) is string[] paths)
             {
                 string[] droppedPaths = paths.ToArray();
+                LogHostDiagnostic(
+                    $"Dropped {droppedPaths.Length} vector dataset(s) onto the host.");
                 // Return from the OLE drop before loading or showing a modal dialog.
                 BeginInvoke(new Action(
                     async () => await LoadDatasetsInteractivelyAsync(
@@ -1983,7 +2090,9 @@ internal sealed class MainForm : Form
 
         int initialWidth = _host.Width;
         int initialHeight = _host.Height;
-        ClientSize = new Size(840, 560);
+        ClientSize = new Size(
+            ClientSize.Width + 120,
+            ClientSize.Height + 80);
         PerformLayout();
         Application.DoEvents();
 
@@ -2261,6 +2370,8 @@ internal sealed class MainForm : Form
         }
 
         ActiveXHostControl host = _host;
+        DrainDiagnostics();
+        LogHostDiagnostic("Disposing the ActiveX control.");
         _host = null;
         _surfacePanel.Controls.Remove(host);
         host.Dispose();
@@ -2317,6 +2428,84 @@ internal sealed class MainForm : Form
             _results.Add(new CheckResult(name, passed, details));
         }
         SaveResults();
+    }
+
+    private void LogHostDiagnostic(string message)
+    {
+        AppendDiagnostic("Host", message);
+    }
+
+    private void AppendDiagnostic(string source, string message)
+    {
+        if (_diagnosticLog.IsDisposed || string.IsNullOrEmpty(message))
+        {
+            return;
+        }
+        Action append = () =>
+        {
+            if (_diagnosticLog.TextLength > 500_000)
+            {
+                _diagnosticLog.Text =
+                    _diagnosticLog.Text[Math.Max(
+                        0, _diagnosticLog.TextLength - 350_000)..];
+            }
+            _diagnosticLog.AppendText(
+                $"{DateTime.Now:HH:mm:ss.fff} [{source}] {message}{Environment.NewLine}");
+        };
+        if (_diagnosticLog.InvokeRequired)
+        {
+            _diagnosticLog.BeginInvoke(append);
+        }
+        else
+        {
+            append();
+        }
+    }
+
+    private void DrainDiagnostics()
+    {
+        if (_host?.AutomationObject is not object automationObject)
+        {
+            return;
+        }
+        try
+        {
+            var diagnostics =
+                (IMapWinGISControlDiagnostics)automationObject;
+            foreach (string message in diagnostics.DrainDiagnosticMessages() ?? [])
+            {
+                AppendDiagnostic("Native", message);
+            }
+            _diagnosticInterfaceErrorLogged = false;
+        }
+        catch (Exception exception)
+        {
+            if (!_diagnosticInterfaceErrorLogged)
+            {
+                LogHostDiagnostic(
+                    $"Could not read native diagnostics: {ExplainOperationFailure(exception)}");
+                _diagnosticInterfaceErrorLogged = true;
+            }
+        }
+    }
+
+    private void ClearDiagnostics()
+    {
+        _diagnosticLog.Clear();
+        if (_host?.AutomationObject is object automationObject)
+        {
+            try
+            {
+                ((IMapWinGISControlDiagnostics)automationObject)
+                    .ClearDiagnosticMessages();
+            }
+            catch (Exception exception)
+            {
+                LogHostDiagnostic(
+                    $"Could not clear native diagnostics: {ExplainOperationFailure(exception)}");
+            }
+        }
+        LogHostDiagnostic("Cleared the debug log.");
     }
 
     private void SaveResults()
@@ -2420,6 +2609,8 @@ internal sealed class MainForm : Form
     {
         if (disposing)
         {
+            _diagnosticTimer.Stop();
+            _diagnosticTimer.Dispose();
             DisposeHostedControl();
             _watchdogCancellation.Dispose();
             if (Directory.Exists(_testDatasetDirectory))

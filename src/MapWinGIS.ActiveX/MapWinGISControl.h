@@ -85,6 +85,12 @@ class ATL_NO_VTABLE CMapWinGISControl :
         &IID_IMapWinGISControlTiles,
         &LIBID_MapWinGISActiveXLib,
         0xFFFF,
+        0xFFFF>,
+    public ATL::IDispatchImpl<
+        IMapWinGISControlDiagnostics,
+        &IID_IMapWinGISControlDiagnostics,
+        &LIBID_MapWinGISActiveXLib,
+        0xFFFF,
         0xFFFF>
 {
 public:
@@ -104,6 +110,7 @@ public:
         COM_INTERFACE_ENTRY(IMapWinGISControlGdal)
         COM_INTERFACE_ENTRY(IMapWinGISControlProjection)
         COM_INTERFACE_ENTRY(IMapWinGISControlTiles)
+        COM_INTERFACE_ENTRY(IMapWinGISControlDiagnostics)
         COM_INTERFACE_ENTRY(IAccessible)
         COM_INTERFACE_ENTRY(ISupportErrorInfo)
         COM_INTERFACE_ENTRY(IProvideClassInfo)
@@ -241,6 +248,9 @@ public:
     STDMETHOD(ClearTileCache)() override;
     STDMETHOD(get_TileAttribution)(BSTR* attribution) override;
     STDMETHOD(get_TileAttributionUrl)(BSTR* url) override;
+    STDMETHOD(DrainDiagnosticMessages)(SAFEARRAY** messages) override;
+    STDMETHOD(ClearDiagnosticMessages)() override;
+    STDMETHOD(LogDiagnostic)(BSTR message) override;
     STDMETHOD(BeginGdalOperation)(
         BSTR algorithmPath,
         SAFEARRAY* arguments,

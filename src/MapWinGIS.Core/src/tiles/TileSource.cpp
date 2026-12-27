@@ -592,19 +592,42 @@ namespace mwg
     class TileSource::Impl
     {
     public:
-        Impl(TileProvider providerValue, std::shared_ptr<TileHttpClient> clientValue)
+        Impl(
+            TileProvider providerValue,
+            std::shared_ptr<TileHttpClient> clientValue,
+            TileDiagnosticCallback diagnosticCallbackValue)
             : provider(std::move(providerValue)),
-              httpClient(std::move(clientValue))
+              httpClient(std::move(clientValue)),
+              diagnosticCallback(std::move(diagnosticCallbackValue))
         {
+        }
+
+        void ReportDiagnostic(std::string_view message) const noexcept
+        {
+            if (!diagnosticCallback)
+                return;
+            try
+            {
+                diagnosticCallback(message);
+            }
+            catch (...)
+            {
+            }
         }
 
         TileProvider provider;
         std::shared_ptr<TileHttpClient> httpClient;
+        TileDiagnosticCallback diagnosticCallback;
     };
 
     TileSource::TileSource(
-        TileProvider provider, std::shared_ptr<TileHttpClient> httpClient)
-        : _impl(std::make_unique<Impl>(std::move(provider), std::move(httpClient)))
+        TileProvider provider,
+        std::shared_ptr<TileHttpClient> httpClient,
+        TileDiagnosticCallback diagnosticCallback)
+        : _impl(std::make_unique<Impl>(
+              std::move(provider),
+              std::move(httpClient),
+              std::move(diagnosticCallback)))
     {
         if (!_impl->httpClient)
             throw InvalidArgument("TileSource requires an HTTP client");
@@ -627,8 +650,27 @@ namespace mwg
             request.ifModifiedSince = cachedMetadata->lastModified;
         }
 
-        const TileHttpResponse response =
-            _impl->httpClient->Get(request, cancellationToken);
+        _impl->ReportDiagnostic(
+            "Tile HTTP GET " + request.url +
+            (cachedMetadata == nullptr
+                 ? std::string{}
+                 : std::string{" (conditional cache validation)"}));
+        TileHttpResponse response;
+        try
+        {
+            response =
+                _impl->httpClient->Get(request, cancellationToken);
+        }
+        catch (const std::exception& error)
+        {
+            _impl->ReportDiagnostic(
+                "Tile HTTP GET " + request.url + " failed: " + error.what());
+            throw;
+        }
+        _impl->ReportDiagnostic(
+            "Tile HTTP GET " + request.url + " returned HTTP " +
+            std::to_string(response.statusCode) + " with " +
+            std::to_string(response.bytes.size()) + " bytes");
         ThrowIfCancelled(cancellationToken);
         if (response.statusCode == 304)
         {

@@ -29,6 +29,7 @@ namespace mwg
         std::size_t diskCacheBytes = 512 * 1024 * 1024;
         std::filesystem::path diskCachePath;
         std::int64_t failedRequestRetrySeconds = 60;
+        TileDiagnosticCallback diagnosticCallback;
     };
 
     struct TileRequest

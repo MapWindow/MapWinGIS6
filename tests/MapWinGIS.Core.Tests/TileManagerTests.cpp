@@ -297,6 +297,31 @@ TEST(TileSource, DecodesPngAndAppliesMinimumCacheLifetime)
     EXPECT_EQ(download.image->height, 1u);
     EXPECT_EQ(download.image->rgba.size(), 8u);
     EXPECT_EQ(download.metadata.expiresAt - download.metadata.storedAt, 7 * 24 * 60 * 60);
+}
+
+TEST(TileSource, ReportsRequestUrlAndHttpResponse)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->bytes = PngBytes();
+    client->next.statusCode = 200;
+    std::vector<std::string> diagnostics;
+    TileSource source(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"),
+        client,
+        [&diagnostics](const std::string_view message)
+        {
+            diagnostics.emplace_back(message);
+        });
+
+    const TileCancellationToken cancellation;
+    (void)source.Download({3, 4, 2}, nullptr, cancellation);
+
+    ASSERT_EQ(diagnostics.size(), 2U);
+    EXPECT_NE(
+        diagnostics[0].find(
+            "https://tile.openstreetmap.org/3/4/2.png"),
+        std::string::npos);
+    EXPECT_NE(diagnostics[1].find("HTTP 200"), std::string::npos);
     EXPECT_EQ(client->lastRequest.userAgent, "MapWinGIS6.Tests/1.0");
 }
 

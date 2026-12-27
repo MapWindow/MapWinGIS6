@@ -276,6 +276,23 @@ TEST(TileLayerTest, MapViewReportsProviderAndReconfiguresCacheOptions)
     EXPECT_EQ(reopened.EntryCount(), 0U);
 }
 
+TEST(TileLayerTest, MapViewQueuesAndClearsDiagnostics)
+{
+    MapView view;
+    view.LogDiagnostic("first message");
+    view.LogDiagnostic("second message");
+
+    const std::vector<std::string> first = view.DrainDiagnostics();
+    EXPECT_EQ(
+        first,
+        (std::vector<std::string>{"first message", "second message"}));
+    EXPECT_TRUE(view.DrainDiagnostics().empty());
+
+    view.LogDiagnostic("discarded");
+    view.ClearDiagnostics();
+    EXPECT_TRUE(view.DrainDiagnostics().empty());
+}
+
 TEST(TileLayerTest, MapViewRebuildsActiveTileLayerAfterCacheChanges)
 {
     const test::TempDirectory directory;
