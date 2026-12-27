@@ -78,6 +78,10 @@ request scheduling. It has no COM or ActiveX dependency.
 - `TileSource` performs GET requests through the injected `TileHttpClient`.
   `WinHttpTileClient` is the production transport and sends an
   application-specific User-Agent plus ETag and Last-Modified validators.
+  Provider templates and expanded URLs must use HTTP(S), must not contain
+  credentials, and must match standard HTTP/HTTPS ports to their scheme. If a
+  custom endpoint returns WinHTTP error 12152, check that its URL scheme and
+  port match the server's TLS configuration.
   GDAL decodes encoded responses to shared RGBA `TileImage` values while the
   shared GDAL execution lock is held.
 - `TileMemoryCache` is an LRU cache of shared decoded images. Returned shared

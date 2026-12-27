@@ -49,6 +49,10 @@ adaptive reprojection meshes, and OpenGL reuses uploaded RGBA textures for the
 same mesh data. Custom XYZ and classic-TMS template providers can be
 registered and selected at run time, with an optional minimum and maximum zoom
 restriction, and views crossing the antimeridian resolve to wrapped tiles.
+Custom templates must use valid HTTP(S) URLs without embedded credentials, and
+standard HTTP and HTTPS ports must match the URL scheme. If a custom endpoint
+returns WinHTTP error 12152, check that its URL scheme matches the server's TLS
+configuration and port.
 The `IMapWinGISControlTiles` automation interface exposes tile visibility,
 active-provider information, the selected zoom, cache limits and path, cache
 clearing, and attribution metadata. `IMapWinGISControlTiles2` adds provider
