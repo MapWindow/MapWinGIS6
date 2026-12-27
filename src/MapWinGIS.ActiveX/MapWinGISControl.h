@@ -5,7 +5,7 @@
  * @brief Declares the COM-creatable MapWinGIS ActiveX control.
  *
  * Provides automation for vector loading, map navigation, GDAL operations,
- * rendering preferences, and painting polygon and polyline layers. The control owns one
+ * rendering preferences, background tiles, and visible attribution. The control owns one
  * Core MapView, the only map and view state; it forwards host events to it
  * and draws its render scene through its viewport. Fill meshes for loaded
  * scenes are prepared in the background and completed on the control thread.
@@ -77,6 +77,12 @@ class ATL_NO_VTABLE CMapWinGISControl :
         &IID_IMapWinGISControlProjection,
         &LIBID_MapWinGISActiveXLib,
         0xFFFF,
+        0xFFFF>,
+    public ATL::IDispatchImpl<
+        IMapWinGISControlTiles,
+        &IID_IMapWinGISControlTiles,
+        &LIBID_MapWinGISActiveXLib,
+        0xFFFF,
         0xFFFF>
 {
 public:
@@ -95,6 +101,7 @@ public:
         COM_INTERFACE_ENTRY(IMapWinGISControl)
         COM_INTERFACE_ENTRY(IMapWinGISControlGdal)
         COM_INTERFACE_ENTRY(IMapWinGISControlProjection)
+        COM_INTERFACE_ENTRY(IMapWinGISControlTiles)
         COM_INTERFACE_ENTRY(ISupportErrorInfo)
         COM_INTERFACE_ENTRY(IProvideClassInfo)
         COM_INTERFACE_ENTRY(IProvideClassInfo2)
@@ -189,6 +196,20 @@ public:
     STDMETHOD(ClearLayerReprojection)(LONGLONG layerId) override;
     STDMETHOD(LayerDisplayProjection)(LONGLONG layerId, BSTR* wkt) override;
     STDMETHOD(LayerDisplayEpsg)(LONGLONG layerId, LONG* epsg) override;
+    STDMETHOD(get_TileLayerVisible)(VARIANT_BOOL* visible) override;
+    STDMETHOD(put_TileLayerVisible)(VARIANT_BOOL visible) override;
+    STDMETHOD(get_TileProviderId)(BSTR* providerId) override;
+    STDMETHOD(get_TileProviderName)(BSTR* providerName) override;
+    STDMETHOD(get_TileZoom)(LONG* zoom) override;
+    STDMETHOD(get_TileMemoryCacheBytes)(LONGLONG* bytes) override;
+    STDMETHOD(put_TileMemoryCacheBytes)(LONGLONG bytes) override;
+    STDMETHOD(get_TileDiskCacheBytes)(LONGLONG* bytes) override;
+    STDMETHOD(put_TileDiskCacheBytes)(LONGLONG bytes) override;
+    STDMETHOD(get_TileDiskCachePath)(BSTR* path) override;
+    STDMETHOD(put_TileDiskCachePath)(BSTR path) override;
+    STDMETHOD(ClearTileCache)() override;
+    STDMETHOD(get_TileAttribution)(BSTR* attribution) override;
+    STDMETHOD(get_TileAttributionUrl)(BSTR* url) override;
     STDMETHOD(BeginGdalOperation)(
         BSTR algorithmPath,
         SAFEARRAY* arguments,
@@ -256,6 +277,7 @@ private:
     [[nodiscard]] POINT ClampMousePointToViewport(POINT point) const noexcept;
     /// Draws the active drag rectangle relative to the supplied frame bounds.
     void DrawMouseZoomRectangle(HDC dc, const RECT& bounds) const noexcept;
+    void DrawTileAttribution(HDC dc, const RECT& bounds, bool interactive) noexcept;
 
     /// Ends an active drag pan through every termination path (button-up,
     /// capture loss, cancel mode, button released): stops panning,
@@ -329,4 +351,6 @@ private:
     POINT _mouseZoomStart{};
     POINT _mouseZoomEnd{};
     bool _isMouseZooming = false;
+    RECT _tileAttributionBounds{};
+    bool _tileAttributionBoundsValid = false;
 };

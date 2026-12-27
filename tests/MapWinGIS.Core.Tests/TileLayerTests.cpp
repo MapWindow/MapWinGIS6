@@ -21,6 +21,7 @@
 
 #include "mapwingis/core/Error.h"
 #include "mapwingis/gdal/GdalEnvironment.h"
+#include "mapwingis/map/MapView.h"
 #include "mapwingis/tiles/TileLayer.h"
 
 using namespace mwg;
@@ -162,12 +163,21 @@ TEST(TileLayerTest, RequestsAndPublishesDirectProjectionTiles)
     UpdateCounter updates;
     TileLayer layer(TileProvider::OpenStreetMap("TileLayerTests"), {}, client);
     layer.SetUpdateCallback(&CountUpdate, &updates);
+    EXPECT_EQ(layer.Provider().Id(), "openstreetmap");
+    EXPECT_EQ(
+        layer.Provider().Attribution(),
+        "\u00A9 OpenStreetMap contributors");
+    EXPECT_EQ(
+        layer.Provider().AttributionUrl(),
+        "https://www.openstreetmap.org/copyright");
+    EXPECT_FALSE(layer.SelectedMatrixLevel().has_value());
 
     Viewport viewport(256, 256);
     viewport.SetView({0.0, 0.0}, 156543.03392804097);
     const Projection mercator = Projection::FromEpsg(3857);
     const auto pending = layer.Scene(viewport, mercator);
     EXPECT_TRUE(pending->Empty());
+    EXPECT_EQ(layer.SelectedMatrixLevel(), 0);
     ASSERT_TRUE(WaitFor(updates));
     EXPECT_GE(client->calls.load(), 1);
 
@@ -219,7 +229,48 @@ TEST(TileLayerTest, HiddenLayerDoesNotRequestOrPublishTiles)
     const auto scene = layer.Scene(viewport, Projection::FromEpsg(3857));
     EXPECT_TRUE(scene->Empty());
     EXPECT_EQ(client->calls.load(), 0);
+    EXPECT_FALSE(layer.SelectedMatrixLevel().has_value());
     EXPECT_TRUE(layer.SetVisible(true));
+}
+
+TEST(TileLayerTest, MapViewReportsProviderAndReconfiguresCacheOptions)
+{
+    MapView view;
+    const TileManagerOptions initial = view.GetTileCacheOptions();
+    EXPECT_EQ(view.GetTileProvider().Id(), "openstreetmap");
+    EXPECT_FALSE(view.GetSelectedTileMatrixLevel().has_value());
+
+    const std::filesystem::path cachePath =
+        std::filesystem::temp_directory_path() /
+        "MapWinGIS6-map-view-tile-options.sqlite";
+    EXPECT_TRUE(view.SetTileCacheConfiguration(
+        initial.memoryCacheBytes / 2,
+        initial.diskCacheBytes / 2,
+        cachePath));
+    EXPECT_FALSE(view.SetTileCacheConfiguration(
+        initial.memoryCacheBytes / 2,
+        initial.diskCacheBytes / 2,
+        cachePath));
+    EXPECT_EQ(
+        view.GetTileCacheOptions().memoryCacheBytes,
+        initial.memoryCacheBytes / 2);
+    EXPECT_EQ(
+        view.GetTileCacheOptions().diskCacheBytes,
+        initial.diskCacheBytes / 2);
+    EXPECT_EQ(view.GetTileCacheOptions().diskCachePath, cachePath);
+
+    {
+        TileDiskCache cache(cachePath, initial.diskCacheBytes / 2);
+        const std::uint8_t bytes[]{1, 2, 3, 4};
+        cache.Put(
+            {"openstreetmap", {0, 0, 0}},
+            bytes,
+            TileCacheMetadata{.storedAt = 1, .expiresAt = 2});
+        EXPECT_EQ(cache.EntryCount(), 1U);
+    }
+    view.ClearTileCache();
+    TileDiskCache reopened(cachePath, initial.diskCacheBytes / 2);
+    EXPECT_EQ(reopened.EntryCount(), 0U);
 }
 
 TEST(TileLayerTest, RejectsInvalidReprojectionConfiguration)

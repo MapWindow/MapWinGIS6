@@ -21,6 +21,12 @@ remain in Core.
   `IMapWinGISControlProjection` dispatch interface. It maps WKT and EPSG values
   between COM and Core. Hosts own mismatch prompts. The OCX never owns that
   user-policy decision.
+- `IMapWinGISControlTiles` is a separate dispatch interface for tile visibility,
+  provider and selected zoom information, cache configuration and clearing,
+  and attribution metadata. The control configures a per-user SQLite path and
+  forwards tile state to the one Core `MapView`; it does not duplicate the tile
+  manager. The OSM attribution badge is drawn after backend/cached frame
+  composition and remains visible when tiles are hidden.
 - These are new v6 interfaces, not the MapWinGIS 5 type-library contracts.
   The current control does not claim v5 binary compatibility.
 - Keep COM conversions and COM error translation at this boundary. Core

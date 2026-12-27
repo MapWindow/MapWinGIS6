@@ -102,11 +102,6 @@ namespace mwg
                     throw InvalidArgument("Tile manager requires at least one worker");
                 if (options.failedRequestRetrySeconds < 0)
                     throw InvalidArgument("Tile failure retry interval cannot be negative");
-                if (!options.diskCachePath.empty())
-                {
-                    diskCache = std::make_unique<TileDiskCache>(
-                        options.diskCachePath, options.diskCacheBytes);
-                }
             }
 
             void Start(const std::shared_ptr<State>& owner)
@@ -294,8 +289,9 @@ namespace mwg
                 CancelAll();
                 const std::lock_guard cacheLock(cacheMutex);
                 memoryCache.Clear();
-                if (diskCache)
-                    diskCache->Clear();
+                TileDiskCache* const cache = EnsureDiskCache();
+                if (cache)
+                    cache->Clear();
             }
 
             [[nodiscard]] std::size_t PendingCount() const noexcept
@@ -312,6 +308,16 @@ namespace mwg
             }
 
         private:
+            [[nodiscard]] TileDiskCache* EnsureDiskCache()
+            {
+                if (diskCache == nullptr && !options.diskCachePath.empty())
+                {
+                    diskCache = std::make_unique<TileDiskCache>(
+                        options.diskCachePath, options.diskCacheBytes);
+                }
+                return diskCache.get();
+            }
+
             [[nodiscard]] std::uint64_t NextSequence()
             {
                 if (sequence == std::numeric_limits<std::uint64_t>::max())
@@ -425,17 +431,18 @@ namespace mwg
                 if (cancellation.IsCancellationRequested())
                     return;
 
-                if (diskCache)
+                TileDiskCache* const cache = EnsureDiskCache();
+                if (cache)
                 {
                     if (download.shouldCache)
                     {
                         if (!encodedBytes.empty())
-                            diskCache->Put(
+                            cache->Put(
                                 key, encodedBytes, download.metadata);
                     }
                     else
                     {
-                        diskCache->Remove(key);
+                        cache->Remove(key);
                     }
                 }
 
@@ -520,8 +527,13 @@ namespace mwg
                     }
 
                     std::optional<EncodedTile> cached;
-                    if (diskCache)
-                        cached = diskCache->Get(key);
+                    TileDiskCache* disk = nullptr;
+                    {
+                        const std::lock_guard cacheLock(cacheMutex);
+                        disk = EnsureDiskCache();
+                        if (disk)
+                            cached = disk->Get(key);
+                    }
                     std::shared_ptr<const TileImage> cachedImage;
                     if (cached)
                     {
@@ -533,9 +545,9 @@ namespace mwg
                         {
                             const std::lock_guard cacheLock(cacheMutex);
                             if (!cancellation.IsCancellationRequested() &&
-                                diskCache)
+                                disk)
                             {
-                                diskCache->Remove(key);
+                                disk->Remove(key);
                             }
                             cached.reset();
                         }

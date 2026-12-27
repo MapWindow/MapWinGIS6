@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 
 #include "mapwingis/core/Api.h"
 #include "mapwingis/map/Viewport.h"
@@ -51,6 +52,16 @@ namespace mwg
 
         [[nodiscard]] bool IsVisible() const noexcept;
         bool SetVisible(bool visible) noexcept;
+
+        /// Returns the immutable provider used by this layer.
+        [[nodiscard]] const TileProvider& Provider() const noexcept;
+
+        /// Returns the active request, cache, and reprojection configuration.
+        [[nodiscard]] const TileLayerOptions& Options() const noexcept;
+
+        /// Reports the matrix level selected by the latest valid Scene call,
+        /// or no value while the layer has no drawable viewport selection.
+        [[nodiscard]] std::optional<int> SelectedMatrixLevel() const noexcept;
 
         /// Configures a host wake invoked after a downloaded or decoded image
         /// becomes available. The callback must return promptly and not throw.

@@ -313,6 +313,7 @@ namespace mwg
             std::size_t maximumBytes = 0;
             std::size_t cachedBytes = 0;
             std::int64_t retrySeconds = 60;
+            std::optional<int> selectedMatrixLevel;
             bool visible = true;
             bool updateWakePending = false;
             UpdateCallback updateCallback = nullptr;
@@ -377,8 +378,25 @@ namespace mwg
                 const std::lock_guard lock(state->mutex);
                 state->requested.clear();
                 state->visibleKeys.clear();
+                state->selectedMatrixLevel.reset();
             }
             return true;
+        }
+
+        [[nodiscard]] const TileProvider& Provider() const noexcept
+        {
+            return provider;
+        }
+
+        [[nodiscard]] const TileLayerOptions& Options() const noexcept
+        {
+            return options;
+        }
+
+        [[nodiscard]] std::optional<int> SelectedMatrixLevel() const noexcept
+        {
+            const std::lock_guard lock(state->mutex);
+            return state->selectedMatrixLevel;
         }
 
         void SetUpdateCallback(
@@ -397,6 +415,7 @@ namespace mwg
             auto scene = std::make_shared<rendering::TileRenderScene>();
             {
                 const std::lock_guard lock(state->mutex);
+                state->selectedMatrixLevel.reset();
                 if (!state->visible || !viewport.IsValid() ||
                     displayProjection.IsEmpty())
                 {
@@ -448,6 +467,10 @@ namespace mwg
             if (!level.has_value())
             {
                 return scene;
+            }
+            {
+                const std::lock_guard lock(state->mutex);
+                state->selectedMatrixLevel = *level;
             }
             std::vector<TileCoordinate> coordinates =
                 provider.VisibleCoordinates(*level, providerExtent);
@@ -823,6 +846,7 @@ namespace mwg
             const std::lock_guard lock(state->mutex);
             state->requested.clear();
             state->retryAfter.clear();
+            state->selectedMatrixLevel.reset();
         }
 
         void ClearCache()
@@ -864,6 +888,21 @@ namespace mwg
     bool TileLayer::SetVisible(const bool visible) noexcept
     {
         return _impl->SetVisible(visible);
+    }
+
+    const TileProvider& TileLayer::Provider() const noexcept
+    {
+        return _impl->Provider();
+    }
+
+    const TileLayerOptions& TileLayer::Options() const noexcept
+    {
+        return _impl->Options();
+    }
+
+    std::optional<int> TileLayer::SelectedMatrixLevel() const noexcept
+    {
+        return _impl->SelectedMatrixLevel();
     }
 
     void TileLayer::SetUpdateCallback(

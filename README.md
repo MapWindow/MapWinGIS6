@@ -46,8 +46,11 @@ uses the official HTTPS endpoint, an application-specific User-Agent, HTTP
 validators, and documented attribution metadata. The ActiveX control
 automatically activates the OSM background for projected views. GDI rasterizes
 adaptive reprojection meshes, and OpenGL reuses uploaded RGBA textures for the
-same mesh data. Visible attribution and the ActiveX tile interface are not
-implemented yet.
+same mesh data. The separate `IMapWinGISControlTiles` automation interface
+exposes visibility, provider and zoom information, cache limits and path,
+cache clearing, and attribution metadata. A clickable attribution badge is
+drawn independently of tile visibility. The default persistent cache is stored
+under `%LOCALAPPDATA%\MapWinGIS6`.
 
 Cached drag frames are reused only for whole-pixel shifts.
 Scaled and print draws use temporary rendering buffers and keep the screen

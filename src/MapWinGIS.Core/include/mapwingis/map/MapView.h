@@ -13,7 +13,10 @@
  */
 #pragma once
 
+#include <cstddef>
+#include <filesystem>
 #include <memory>
+#include <optional>
 
 #include "mapwingis/core/Api.h"
 #include "mapwingis/map/Map.h"
@@ -81,6 +84,25 @@ namespace mwg
         /// Shows or hides the independent background tile layer.
         bool SetTileLayerVisible(bool visible) noexcept;
         [[nodiscard]] bool IsTileLayerVisible() const noexcept;
+
+        /// Returns the configured provider even before a tile scene exists.
+        [[nodiscard]] const TileProvider& GetTileProvider() const noexcept;
+
+        /// Returns the cache options owned by the view. Use
+        /// SetTileCacheConfiguration to replace them atomically.
+        [[nodiscard]] const TileManagerOptions& GetTileCacheOptions() const noexcept;
+
+        /// Reports the current selected provider matrix level, or no value
+        /// until a valid projected view selects one.
+        [[nodiscard]] std::optional<int> GetSelectedTileMatrixLevel() const noexcept;
+
+        /// Reconfigures cache limits and persistence. Existing tile workers
+        /// are discarded and the active cache is recreated on the next Scene.
+        /// Returns false when the supplied configuration was already active.
+        bool SetTileCacheConfiguration(
+            std::size_t memoryCacheBytes,
+            std::size_t diskCacheBytes,
+            std::filesystem::path diskCachePath);
 
         /// Configures the owner-thread wake used after asynchronous tiles
         /// become ready. The callback may run on a worker thread.

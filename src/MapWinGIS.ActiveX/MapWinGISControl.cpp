@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <limits>
@@ -43,6 +44,9 @@
 
 #include <wingdi.h>
 #include <windowsx.h>
+#include <shellapi.h>
+
+#pragma comment(lib, "shell32.lib")
 
 #include "ComConversion.h"
 #include "InteractionCursors.h"
@@ -71,6 +75,28 @@ namespace
     using mwg::activex::ComConversion::CreateDiagnosticStringArray;
     using mwg::activex::ComConversion::DiagnosticToBstr;
     using mwg::activex::ComConversion::Utf8ToBstr;
+
+    [[nodiscard]] std::filesystem::path DefaultTileDiskCachePath()
+    {
+        std::size_t length = 0;
+        if (_wgetenv_s(&length, nullptr, 0, L"LOCALAPPDATA") != 0 ||
+            length <= 1)
+        {
+            return {};
+        }
+        std::wstring localAppData(length, L'\0');
+        if (_wgetenv_s(&length, localAppData.data(), localAppData.size(), L"LOCALAPPDATA") != 0)
+        {
+            return {};
+        }
+        localAppData.resize(length == 0 ? 0 : length - 1);
+        if (localAppData.empty())
+        {
+            return {};
+        }
+        return std::filesystem::path(localAppData) /
+            L"MapWinGIS6" / L"OpenStreetMapTiles.sqlite";
+    }
 
     [[nodiscard]] HRESULT ResultMarshallingTestFailure(
         const UINT call) noexcept
@@ -377,6 +403,23 @@ CMapWinGISControl::CMapWinGISControl()
           &CMapWinGISControl::DispatchGdalNotifications,
           this)
 {
+    try
+    {
+        const mwg::TileManagerOptions& options = _view.GetTileCacheOptions();
+        (void)_view.SetTileCacheConfiguration(
+            options.memoryCacheBytes,
+            options.diskCacheBytes,
+            DefaultTileDiskCachePath());
+    }
+    catch (const std::exception& exception)
+    {
+        ::OutputDebugStringA(exception.what());
+    }
+    catch (...)
+    {
+        ::OutputDebugStringW(
+            L"MapWinGIS: unable to configure the background tile cache.\n");
+    }
     _interaction.SetDragThreshold(
         ::GetSystemMetrics(SM_CXDRAG), ::GetSystemMetrics(SM_CYDRAG));
     _gdalEvents.SetCompletionCallback(
@@ -414,7 +457,8 @@ STDMETHODIMP CMapWinGISControl::InterfaceSupportsErrorInfo(REFIID interfaceId)
         IsEqualIID(interfaceId, IID_IMapWinGISControl5) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControl6) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlGdal) ||
-        IsEqualIID(interfaceId, IID_IMapWinGISControlProjection) ? S_OK : S_FALSE;
+        IsEqualIID(interfaceId, IID_IMapWinGISControlProjection) ||
+        IsEqualIID(interfaceId, IID_IMapWinGISControlTiles) ? S_OK : S_FALSE;
 }
 
 STDMETHODIMP CMapWinGISControl::get_MouseMode(LONG* const mode)
@@ -1163,6 +1207,331 @@ STDMETHODIMP CMapWinGISControl::LayerDisplayEpsg(
             IID_IMapWinGISControlProjection,
             E_UNEXPECTED);
     }
+}
+
+STDMETHODIMP CMapWinGISControl::get_TileLayerVisible(
+    VARIANT_BOOL* const visible)
+{
+    if (visible == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The tile visibility output pointer is null.",
+            IID_IMapWinGISControlTiles,
+            E_POINTER);
+    }
+    *visible = _view.IsTileLayerVisible() ? VARIANT_TRUE : VARIANT_FALSE;
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::put_TileLayerVisible(
+    const VARIANT_BOOL visible)
+{
+    if (_view.SetTileLayerVisible(visible != VARIANT_FALSE))
+    {
+        InvalidateLayerCache();
+        FireViewChange();
+    }
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::get_TileProviderId(BSTR* const providerId)
+{
+    if (providerId == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The tile provider ID output pointer is null.",
+            IID_IMapWinGISControlTiles,
+            E_POINTER);
+    }
+    *providerId = nullptr;
+    return Utf8ToBstr(_view.GetTileProvider().Id(), providerId);
+}
+
+STDMETHODIMP CMapWinGISControl::get_TileProviderName(BSTR* const providerName)
+{
+    if (providerName == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The tile provider name output pointer is null.",
+            IID_IMapWinGISControlTiles,
+            E_POINTER);
+    }
+    *providerName = nullptr;
+    return Utf8ToBstr(_view.GetTileProvider().Name(), providerName);
+}
+
+STDMETHODIMP CMapWinGISControl::get_TileZoom(LONG* const zoom)
+{
+    if (zoom == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The tile zoom output pointer is null.",
+            IID_IMapWinGISControlTiles,
+            E_POINTER);
+    }
+    const std::optional<int> level = _view.GetSelectedTileMatrixLevel();
+    *zoom = level.has_value() ? static_cast<LONG>(*level) : -1;
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::get_TileMemoryCacheBytes(
+    LONGLONG* const bytes)
+{
+    if (bytes == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The tile memory cache size output pointer is null.",
+            IID_IMapWinGISControlTiles,
+            E_POINTER);
+    }
+    const std::size_t value =
+        _view.GetTileCacheOptions().memoryCacheBytes;
+    *bytes = static_cast<LONGLONG>(
+        std::min<std::size_t>(
+            value,
+            static_cast<std::size_t>(
+                std::numeric_limits<LONGLONG>::max())));
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::put_TileMemoryCacheBytes(
+    const LONGLONG bytes)
+{
+    if (bytes < 0)
+    {
+        return SetControlComErrorInfo(
+            "The tile memory cache size cannot be negative.",
+            IID_IMapWinGISControlTiles,
+            E_INVALIDARG);
+    }
+    try
+    {
+        const mwg::TileManagerOptions& options =
+            _view.GetTileCacheOptions();
+        if (_view.SetTileCacheConfiguration(
+                static_cast<std::size_t>(bytes),
+                options.diskCacheBytes,
+                options.diskCachePath))
+        {
+            InvalidateLayerCache();
+            FireViewChange();
+        }
+        return S_OK;
+    }
+    catch (const std::bad_alloc&)
+    {
+        return SetControlComErrorInfo(
+            "Out of memory while setting the tile cache configuration.",
+            IID_IMapWinGISControlTiles,
+            E_OUTOFMEMORY);
+    }
+    catch (const std::exception& exception)
+    {
+        return SetControlComErrorInfo(
+            exception.what(),
+            IID_IMapWinGISControlTiles,
+            E_FAIL);
+    }
+    catch (...)
+    {
+        return SetControlComErrorInfo(
+            "An unexpected error occurred while setting the tile cache configuration.",
+            IID_IMapWinGISControlTiles,
+            E_UNEXPECTED);
+    }
+}
+
+STDMETHODIMP CMapWinGISControl::get_TileDiskCacheBytes(
+    LONGLONG* const bytes)
+{
+    if (bytes == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The tile disk cache size output pointer is null.",
+            IID_IMapWinGISControlTiles,
+            E_POINTER);
+    }
+    const std::size_t value = _view.GetTileCacheOptions().diskCacheBytes;
+    *bytes = static_cast<LONGLONG>(
+        std::min<std::size_t>(
+            value,
+            static_cast<std::size_t>(
+                std::numeric_limits<LONGLONG>::max())));
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::put_TileDiskCacheBytes(
+    const LONGLONG bytes)
+{
+    if (bytes < 0)
+    {
+        return SetControlComErrorInfo(
+            "The tile disk cache size cannot be negative.",
+            IID_IMapWinGISControlTiles,
+            E_INVALIDARG);
+    }
+    try
+    {
+        const mwg::TileManagerOptions& options =
+            _view.GetTileCacheOptions();
+        if (_view.SetTileCacheConfiguration(
+                options.memoryCacheBytes,
+                static_cast<std::size_t>(bytes),
+                options.diskCachePath))
+        {
+            InvalidateLayerCache();
+            FireViewChange();
+        }
+        return S_OK;
+    }
+    catch (const std::bad_alloc&)
+    {
+        return SetControlComErrorInfo(
+            "Out of memory while setting the tile cache configuration.",
+            IID_IMapWinGISControlTiles,
+            E_OUTOFMEMORY);
+    }
+    catch (const std::exception& exception)
+    {
+        return SetControlComErrorInfo(
+            exception.what(),
+            IID_IMapWinGISControlTiles,
+            E_FAIL);
+    }
+    catch (...)
+    {
+        return SetControlComErrorInfo(
+            "An unexpected error occurred while setting the tile cache configuration.",
+            IID_IMapWinGISControlTiles,
+            E_UNEXPECTED);
+    }
+}
+
+STDMETHODIMP CMapWinGISControl::get_TileDiskCachePath(BSTR* const path)
+{
+    if (path == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The tile disk cache path output pointer is null.",
+            IID_IMapWinGISControlTiles,
+            E_POINTER);
+    }
+    *path = nullptr;
+    return CopyToBstr(
+        _view.GetTileCacheOptions().diskCachePath.native(),
+        path);
+}
+
+STDMETHODIMP CMapWinGISControl::put_TileDiskCachePath(BSTR path)
+{
+    if (path == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The tile disk cache path is null.",
+            IID_IMapWinGISControlTiles,
+            E_INVALIDARG);
+    }
+    try
+    {
+        std::wstring value(path, static_cast<std::size_t>(::SysStringLen(path)));
+        if (value.find(L'\0') != std::wstring::npos)
+        {
+            return SetControlComErrorInfo(
+                "The tile disk cache path contains an embedded NUL character.",
+                IID_IMapWinGISControlTiles,
+                E_INVALIDARG);
+        }
+        const mwg::TileManagerOptions& options =
+            _view.GetTileCacheOptions();
+        if (_view.SetTileCacheConfiguration(
+                options.memoryCacheBytes,
+                options.diskCacheBytes,
+                std::filesystem::path(std::move(value))))
+        {
+            InvalidateLayerCache();
+            FireViewChange();
+        }
+        return S_OK;
+    }
+    catch (const std::bad_alloc&)
+    {
+        return SetControlComErrorInfo(
+            "Out of memory while setting the tile cache path.",
+            IID_IMapWinGISControlTiles,
+            E_OUTOFMEMORY);
+    }
+    catch (const std::exception& exception)
+    {
+        return SetControlComErrorInfo(
+            exception.what(),
+            IID_IMapWinGISControlTiles,
+            E_FAIL);
+    }
+    catch (...)
+    {
+        return SetControlComErrorInfo(
+            "An unexpected error occurred while setting the tile cache path.",
+            IID_IMapWinGISControlTiles,
+            E_UNEXPECTED);
+    }
+}
+
+STDMETHODIMP CMapWinGISControl::ClearTileCache()
+{
+    try
+    {
+        _view.ClearTileCache();
+        InvalidateLayerCache();
+        FireViewChange();
+        return S_OK;
+    }
+    catch (const std::bad_alloc&)
+    {
+        return SetControlComErrorInfo(
+            "Out of memory while clearing the tile cache.",
+            IID_IMapWinGISControlTiles,
+            E_OUTOFMEMORY);
+    }
+    catch (const std::exception& exception)
+    {
+        return SetControlComErrorInfo(
+            exception.what(),
+            IID_IMapWinGISControlTiles,
+            E_FAIL);
+    }
+    catch (...)
+    {
+        return SetControlComErrorInfo(
+            "An unexpected error occurred while clearing the tile cache.",
+            IID_IMapWinGISControlTiles,
+            E_UNEXPECTED);
+    }
+}
+
+STDMETHODIMP CMapWinGISControl::get_TileAttribution(BSTR* const attribution)
+{
+    if (attribution == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The tile attribution output pointer is null.",
+            IID_IMapWinGISControlTiles,
+            E_POINTER);
+    }
+    *attribution = nullptr;
+    return Utf8ToBstr(_view.GetTileProvider().Attribution(), attribution);
+}
+
+STDMETHODIMP CMapWinGISControl::get_TileAttributionUrl(BSTR* const url)
+{
+    if (url == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The tile attribution URL output pointer is null.",
+            IID_IMapWinGISControlTiles,
+            E_POINTER);
+    }
+    *url = nullptr;
+    return Utf8ToBstr(_view.GetTileProvider().AttributionUrl(), url);
 }
 
 STDMETHODIMP CMapWinGISControl::ReprojectLayer(const LONGLONG layerId)
@@ -2709,6 +3078,135 @@ void CMapWinGISControl::EndMouseZoom(const bool applyZoom) noexcept
     FireViewChange();
 }
 
+void CMapWinGISControl::DrawTileAttribution(
+    const HDC dc,
+    const RECT& bounds,
+    const bool interactive) noexcept
+{
+    if (interactive)
+    {
+        _tileAttributionBoundsValid = false;
+    }
+    if (dc == nullptr ||
+        !_view.IsTileLayerEnabled() ||
+        !_view.GetMap().Projection().has_value())
+    {
+        return;
+    }
+
+    try
+    {
+        const CA2W attribution(
+            _view.GetTileProvider().Attribution().data(),
+            CP_UTF8);
+        if (attribution.m_psz == nullptr)
+        {
+            return;
+        }
+
+        constexpr LONG kMargin = 3;
+        RECT textBounds{};
+        const HFONT baseFont =
+            static_cast<HFONT>(::GetStockObject(DEFAULT_GUI_FONT));
+        LOGFONTW fontDescription{};
+        HFONT font = baseFont;
+        if (baseFont != nullptr &&
+            ::GetObjectW(
+                baseFont,
+                sizeof(fontDescription),
+                &fontDescription) != 0)
+        {
+            fontDescription.lfUnderline = TRUE;
+            font = ::CreateFontIndirectW(&fontDescription);
+            if (font == nullptr)
+            {
+                font = baseFont;
+            }
+        }
+        const HGDIOBJ previousFont = ::SelectObject(dc, font);
+        if (::DrawTextW(
+                dc,
+                attribution,
+                -1,
+                &textBounds,
+                DT_CALCRECT | DT_NOPREFIX | DT_SINGLELINE) == 0)
+        {
+            if (previousFont != nullptr && previousFont != HGDI_ERROR)
+            {
+                (void)::SelectObject(dc, previousFont);
+            }
+            if (font != baseFont)
+            {
+                (void)::DeleteObject(font);
+            }
+            return;
+        }
+
+        const LONG width = textBounds.right - textBounds.left;
+        const LONG height = textBounds.bottom - textBounds.top;
+        RECT badge{
+            bounds.right - width - 2 * kMargin,
+            bounds.bottom - height - 2 * kMargin,
+            bounds.right,
+            bounds.bottom};
+        if (badge.left < bounds.left)
+        {
+            badge.left = bounds.left;
+        }
+        if (badge.top < bounds.top)
+        {
+            badge.top = bounds.top;
+        }
+        const HBRUSH background = ::CreateSolidBrush(RGB(255, 255, 255));
+        if (background != nullptr)
+        {
+            (void)::FillRect(dc, &badge, background);
+            (void)::DeleteObject(background);
+        }
+        const int previousBackgroundMode = ::SetBkMode(dc, TRANSPARENT);
+        const COLORREF previousTextColor =
+            ::SetTextColor(dc, RGB(0, 70, 170));
+        const LONG textLeft = badge.left + kMargin;
+        const LONG textTop = badge.top + kMargin;
+        RECT text{
+            textLeft,
+            textTop,
+            badge.right - kMargin,
+            badge.bottom - kMargin};
+        (void)::DrawTextW(
+            dc,
+            attribution,
+            -1,
+            &text,
+            DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER);
+        (void)::SetTextColor(dc, previousTextColor);
+        (void)::SetBkMode(dc, previousBackgroundMode);
+        if (previousFont != nullptr && previousFont != HGDI_ERROR)
+        {
+            (void)::SelectObject(dc, previousFont);
+        }
+        if (font != baseFont)
+        {
+            (void)::DeleteObject(font);
+        }
+
+        if (interactive)
+        {
+            _tileAttributionBounds = badge;
+            _tileAttributionBoundsValid = true;
+        }
+    }
+    catch (const std::exception& exception)
+    {
+        ::OutputDebugStringA(exception.what());
+    }
+    catch (...)
+    {
+        ::OutputDebugStringW(
+            L"MapWinGIS: unable to draw background tile attribution.\n");
+    }
+}
+
 bool CMapWinGISControl::GetMousePoint(
     const LPARAM lParam,
     const bool screenCoordinates,
@@ -2759,6 +3257,39 @@ LRESULT CMapWinGISControl::OnLButtonDown(
     {
         handled = FALSE;
         return 0;
+    }
+
+    if (_tileAttributionBoundsValid &&
+        ::PtInRect(&_tileAttributionBounds, point) != FALSE)
+    {
+        try
+        {
+            const CA2W url(
+                _view.GetTileProvider().AttributionUrl().data(),
+                CP_UTF8);
+            if (url.m_psz != nullptr &&
+                reinterpret_cast<INT_PTR>(
+                    ::ShellExecuteW(
+                        nullptr,
+                        L"open",
+                        url,
+                        nullptr,
+                        nullptr,
+                        SW_SHOWNORMAL)) > 32)
+            {
+                handled = TRUE;
+                return 0;
+            }
+        }
+        catch (const std::exception& exception)
+        {
+            ::OutputDebugStringA(exception.what());
+        }
+        catch (...)
+        {
+        }
+        ::OutputDebugStringW(
+            L"MapWinGIS: unable to open the background tile attribution URL.\n");
     }
 
     const mwg::Viewport& viewport = _view.GetViewport();
@@ -3636,6 +4167,10 @@ HRESULT CMapWinGISControl::OnDraw(ATL_DRAWINFO& drawInfo)
     const mwg::Viewport& clientViewport = _view.GetViewport();
     const bool alternateSize =
         width != clientViewport.Width() || height != clientViewport.Height();
+    if (!alternateSize)
+    {
+        _tileAttributionBoundsValid = false;
+    }
 
     // Only a successful, drawable, client-sized draw presents the pending
     // layer frame; failed, prints, and scaled draws leave deferred mesh
@@ -3729,17 +4264,24 @@ HRESULT CMapWinGISControl::OnDraw(ATL_DRAWINFO& drawInfo)
             if ((!scene->layers.empty() || hasBackgroundTiles) &&
                 viewport.IsValid())
             {
+                HRESULT drawResult = S_OK;
                 if (useLayerCache && TryBlitCachedLayers(frameDc, viewport))
                 {
-                    return S_OK;
+                    DrawTileAttribution(frameDc, frameBounds, !alternateSize);
+                    return drawResult;
                 }
-                return DrawLayersAndUpdateCache(
+                drawResult = DrawLayersAndUpdateCache(
                     frameDc,
                     frameBounds,
                     *scene,
                     viewport,
                     useLayerCache,
                     !alternateSize);
+                if (SUCCEEDED(drawResult))
+                {
+                    DrawTileAttribution(frameDc, frameBounds, !alternateSize);
+                }
+                return drawResult;
             }
             if (!alternateSize)
             {
@@ -3748,6 +4290,7 @@ HRESULT CMapWinGISControl::OnDraw(ATL_DRAWINFO& drawInfo)
                         ? EmptySceneDiagnostic(*scene)
                         : L"The view is not valid for rendering.");
             }
+            DrawTileAttribution(frameDc, frameBounds, !alternateSize);
             return S_OK;
         }
         catch (const std::bad_alloc&)
