@@ -533,3 +533,10 @@ the OpenGL driver and context.
 - Wrap expected GDAL noise in `GdalEnvironment::QuietScope`.
 - Tests use local generated data and do not require network access by default.
   Set `MWG_RUN_NETWORK_GDAL_TESTS=1` to enable the public `/vsicurl/` COG test.
+  Set `MWG_RUN_NETWORK_TILE_TESTS=1` to enable
+  `TileManager.DownloadsAndCachesALiveOpenStreetMapTile`. It downloads one
+  zoom-0 tile from `tile.openstreetmap.org` with the real WinHTTP client, then
+  checks a memory-cache hit and, after reopening the SQLite cache, a disk-cache
+  hit without network access. Network tests are opt-in so that offline
+  machines, firewalled CI runners, and OpenStreetMap rate limiting or outages
+  cannot fail the default run.

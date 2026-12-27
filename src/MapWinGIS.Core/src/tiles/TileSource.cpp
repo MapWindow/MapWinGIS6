@@ -20,7 +20,10 @@
 #include <utility>
 
 #include <windows.h>
-#include <wininet.h>
+// Do not include <wininet.h> here: winhttp.h then keeps WinINet's
+// INTERNET_SCHEME values (HTTPS = 4), which do not match the WinHTTP values
+// returned by WinHttpCrackUrl (HTTPS = 2), so HTTPS URLs would be sent as
+// plain HTTP.
 #include <winhttp.h>
 #include <cpl_conv.h>
 #include <cpl_string.h>
@@ -32,7 +35,6 @@
 #include "mapwingis/gdal/GdalEnvironment.h"
 
 #pragma comment(lib, "winhttp.lib")
-#pragma comment(lib, "wininet.lib")
 
 namespace mwg
 {
@@ -382,7 +384,7 @@ namespace mwg
                 return std::nullopt;
             SYSTEMTIME systemTime{};
             const std::wstring wide = ToWide(text);
-            if (!InternetTimeToSystemTimeW(wide.c_str(), &systemTime, 0))
+            if (!WinHttpTimeToSystemTime(wide.c_str(), &systemTime))
                 return std::nullopt;
 
             FILETIME utc{};

@@ -3,7 +3,8 @@
 /**
  * @file TileManagerTests.cpp
  * @brief Tests tile downloading, cache reuse, request deduplication,
- *        cancellation, HTTP failure handling, and PNG decoding.
+ *        cancellation, HTTP failure handling, and PNG decoding. An opt-in live
+ *        test downloads and caches a real OpenStreetMap tile.
  */
 #include <gtest/gtest.h>
 
@@ -15,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -180,11 +182,13 @@ namespace
             condition.notify_all();
         }
 
-        [[nodiscard]] bool Wait(const std::size_t count)
+        [[nodiscard]] bool Wait(
+            const std::size_t count,
+            const std::chrono::seconds timeout = std::chrono::seconds(5))
         {
             std::unique_lock lock(mutex);
             return condition.wait_for(
-                lock, std::chrono::seconds(5),
+                lock, timeout,
                 [this, count] { return results.size() >= count; });
         }
 
@@ -647,6 +651,64 @@ TEST(WinHttpTileClient, RetriesMalformedServerResponseOnANewRequest)
     EXPECT_GE(acceptedRequests.load(), 2);
 }
 
+TEST(WinHttpTileClient, UsesTlsForHttpsUrls)
+{
+    ScopedWinsock winsock;
+    ASSERT_TRUE(winsock.IsValid());
+    LoopbackListener listener;
+    ASSERT_TRUE(listener.IsValid());
+    const SOCKET listenerSocket = listener.Handle();
+    std::atomic_int firstByte{-1};
+    TileCancellationToken cancellation;
+    std::atomic_bool clientReturned{false};
+    std::thread server([&]
+    {
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(listenerSocket, &readable);
+        timeval timeout{5, 0};
+        if (select(0, &readable, nullptr, nullptr, &timeout) <= 0)
+        {
+            cancellation.Cancel();
+            return;
+        }
+        const SOCKET peer = accept(listenerSocket, nullptr, nullptr);
+        if (peer == INVALID_SOCKET)
+        {
+            cancellation.Cancel();
+            return;
+        }
+        unsigned char received = 0;
+        if (recv(peer, reinterpret_cast<char*>(&received), 1, 0) == 1)
+            firstByte = received;
+        // Cancel while the connection is still open so the client does not
+        // spend time retrying against a closed port.
+        cancellation.Cancel();
+        while (!clientReturned)
+            std::this_thread::yield();
+        shutdown(peer, SD_BOTH);
+        closesocket(peer);
+    });
+
+    try
+    {
+        WinHttpTileClient client;
+        (void)client.Get(
+            {"https://127.0.0.1:" + std::to_string(listener.Port()) + "/0/0/0.png",
+             "MapWinGIS6.Tests/1.0", {}, {}},
+            cancellation);
+    }
+    catch (const CoreError&)
+    {
+    }
+    clientReturned = true;
+    listener.Close();
+    server.join();
+
+    // 0x16 starts a TLS handshake record; 'G' would mean a plain-text GET.
+    EXPECT_EQ(firstByte.load(), 0x16);
+}
+
 TEST(TileSource, SendsValidatorsAndHandlesNotModified)
 {
     auto client = std::make_shared<MockHttpClient>();
@@ -864,6 +926,103 @@ TEST(TileManager, ReusesMemoryAndPersistentDiskCaches)
     ASSERT_TRUE(secondWaiter.Wait(1));
     EXPECT_EQ(secondClient->calls, 0);
     EXPECT_EQ(secondWaiter.At(0).state, TileRequestState::DiskCacheHit);
+}
+
+namespace
+{
+    class CountingHttpClient final : public TileHttpClient
+    {
+    public:
+        explicit CountingHttpClient(std::shared_ptr<TileHttpClient> inner)
+            : _inner(std::move(inner))
+        {
+        }
+
+        [[nodiscard]] TileHttpResponse Get(
+            const TileHttpRequest& request,
+            const TileCancellationToken& cancellationToken) override
+        {
+            ++calls;
+            if (!_inner)
+                throw CoreError("Unexpected network request: " + request.url);
+            TileHttpResponse response = _inner->Get(request, cancellationToken);
+            lastStatusCode = response.statusCode;
+            return response;
+        }
+
+        std::atomic<int> calls{0};
+        std::atomic<int> lastStatusCode{0};
+
+    private:
+        std::shared_ptr<TileHttpClient> _inner;
+    };
+}
+
+// Contacts tile.openstreetmap.org, so it is opt-in: offline machines, CI
+// firewalls, and OSM rate limiting must not fail the default test run.
+TEST(TileManager, DownloadsAndCachesALiveOpenStreetMapTile)
+{
+    const char* enabled = std::getenv("MWG_RUN_NETWORK_TILE_TESTS");
+    if (enabled == nullptr || std::string(enabled) != "1")
+        GTEST_SKIP() << "Set MWG_RUN_NETWORK_TILE_TESTS=1 to enable live tile tests.";
+
+    GdalEnvironment::Initialize();
+    const test::TempDirectory directory;
+    const auto cachePath = directory.Path() / "osm-live.sqlite";
+    TileManagerOptions options;
+    options.workerCount = 1;
+    options.diskCachePath = cachePath;
+    constexpr auto kNetworkTimeout = std::chrono::seconds(30);
+    constexpr char kUserAgent[] =
+        "MapWinGIS6.Tests/1.0 (+https://github.com/MapWindow/MapWinGIS6)";
+    const TileRequest request{{0, 0, 0}, 0.0};
+    std::vector<std::uint8_t> downloadedRgba;
+
+    {
+        auto client = std::make_shared<CountingHttpClient>(
+            std::make_shared<WinHttpTileClient>());
+        TileManager manager(
+            TileProvider::OpenStreetMap(kUserAgent), options, client);
+
+        ResultWaiter download;
+        manager.RequestTiles(
+            std::span<const TileRequest>(&request, 1),
+            [&download](const TileRequestResult& result) { download.Receive(result); });
+        ASSERT_TRUE(download.Wait(1, kNetworkTimeout));
+        const TileRequestResult downloaded = download.At(0);
+        ASSERT_EQ(downloaded.state, TileRequestState::Downloaded)
+            << "HTTP " << client->lastStatusCode << ": " << downloaded.error;
+        EXPECT_EQ(client->calls, 1);
+        EXPECT_EQ(client->lastStatusCode, 200);
+        EXPECT_TRUE(downloaded.cacheable);
+        ASSERT_NE(downloaded.image, nullptr);
+        EXPECT_EQ(downloaded.image->width, 256U);
+        EXPECT_EQ(downloaded.image->height, 256U);
+        EXPECT_EQ(downloaded.image->rgba.size(), 256U * 256U * 4U);
+        downloadedRgba = downloaded.image->rgba;
+
+        ResultWaiter memory;
+        manager.RequestTiles(
+            std::span<const TileRequest>(&request, 1),
+            [&memory](const TileRequestResult& result) { memory.Receive(result); });
+        ASSERT_TRUE(memory.Wait(1));
+        EXPECT_EQ(memory.At(0).state, TileRequestState::MemoryCacheHit);
+        EXPECT_EQ(client->calls, 1);
+    }
+
+    ASSERT_TRUE(std::filesystem::exists(cachePath));
+    auto offline = std::make_shared<CountingHttpClient>(nullptr);
+    TileManager reopened(
+        TileProvider::OpenStreetMap(kUserAgent), options, offline);
+    ResultWaiter disk;
+    reopened.RequestTiles(
+        std::span<const TileRequest>(&request, 1),
+        [&disk](const TileRequestResult& result) { disk.Receive(result); });
+    ASSERT_TRUE(disk.Wait(1));
+    EXPECT_EQ(disk.At(0).state, TileRequestState::DiskCacheHit) << disk.At(0).error;
+    EXPECT_EQ(offline->calls, 0);
+    ASSERT_NE(disk.At(0).image, nullptr);
+    EXPECT_EQ(disk.At(0).image->rgba, downloadedRgba);
 }
 
 TEST(TileManager, DownloadsWhenAutomaticDiskCacheCannotOpen)
