@@ -2353,8 +2353,16 @@ STDMETHODIMP CMapWinGISControl::DrainDiagnosticMessages(
     *messages = nullptr;
     try
     {
-        return CreateDiagnosticStringArray(
+        const HRESULT result = CreateDiagnosticStringArray(
             _view.DrainDiagnostics(), messages);
+        if (FAILED(result))
+        {
+            return SetControlComErrorInfo(
+                "The diagnostic messages could not be marshalled to COM.",
+                IID_IMapWinGISControlDiagnostics,
+                result);
+        }
+        return S_OK;
     }
     catch (const std::bad_alloc&)
     {
@@ -2400,7 +2408,10 @@ STDMETHODIMP CMapWinGISControl::LogDiagnostic(BSTR const message)
         const HRESULT result = BstrToUtf8(message, value);
         if (FAILED(result))
         {
-            return result;
+            return SetControlComErrorInfo(
+                "The diagnostic message is not valid UTF-8.",
+                IID_IMapWinGISControlDiagnostics,
+                result);
         }
         _view.LogDiagnostic(value);
         return S_OK;

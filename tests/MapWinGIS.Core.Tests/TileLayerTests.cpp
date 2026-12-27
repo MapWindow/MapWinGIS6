@@ -211,15 +211,15 @@ TEST(TileLayerTest, PlacesWrappedTilesOnTheVisibleSideOfTheWorld)
 
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::seconds(5);
-    while ((client->calls.load() < 4 || updates.calls.load() == 0) &&
+    auto scene = layer.Scene(viewport, mercator);
+    while (scene->tiles.size() < 4U &&
            std::chrono::steady_clock::now() < deadline)
     {
         std::this_thread::yield();
+        scene = layer.Scene(viewport, mercator);
     }
     ASSERT_GE(client->calls.load(), 4);
     ASSERT_GE(updates.calls.load(), 1);
-
-    const auto scene = layer.Scene(viewport, mercator);
     ASSERT_EQ(scene->tiles.size(), 4U);
     EXPECT_TRUE(std::any_of(
         scene->tiles.begin(), scene->tiles.end(),
@@ -543,12 +543,14 @@ TEST(TileLayerTest, MapViewRegistersAndSwitchesTileProviders)
     EXPECT_EQ(view.GetTileProvider().Attribution(), "Custom attribution");
 }
 
-TEST(TileLayerTest, ClampsMapViewZoomBoundsToAvailableProviderLevels)
+TEST(TileLayerTest, PreservesMapViewZoomBoundsAcrossProviderChanges)
 {
     MapView view;
     EXPECT_TRUE(view.SetTileZoomRange(25, 30));
-    EXPECT_EQ(view.GetTileLayerOptions().minimumLevel, 19);
-    EXPECT_EQ(view.GetTileLayerOptions().maximumLevel, 19);
+    EXPECT_EQ(view.GetTileLayerOptions().minimumLevel, 25);
+    EXPECT_EQ(view.GetTileLayerOptions().maximumLevel, 30);
+    const std::shared_ptr<TileMemoryCache> memoryCache =
+        view.GetTileCacheOptions().memoryCache;
 
     const double radius = 20'037'508.342789244;
     const TileProvider custom(
@@ -559,10 +561,13 @@ TEST(TileLayerTest, ClampsMapViewZoomBoundsToAvailableProviderLevels)
          {7, 256, 256, 128, 128, {-radius, -radius, radius, radius}}});
     ASSERT_TRUE(view.RegisterTileProvider(custom));
     ASSERT_TRUE(view.SetTileProvider("custom"));
-    EXPECT_EQ(view.GetTileLayerOptions().minimumLevel, 7);
-    EXPECT_EQ(view.GetTileLayerOptions().maximumLevel, 7);
+    EXPECT_EQ(view.GetTileLayerOptions().minimumLevel, 25);
+    EXPECT_EQ(view.GetTileLayerOptions().maximumLevel, 30);
+    EXPECT_EQ(view.GetTileCacheOptions().memoryCache, memoryCache);
 
-    EXPECT_THROW(view.SetTileZoomRange(4, 5), InvalidArgument);
+    EXPECT_TRUE(view.SetTileZoomRange(4, 5));
+    EXPECT_EQ(view.GetTileLayerOptions().minimumLevel, 4);
+    EXPECT_EQ(view.GetTileLayerOptions().maximumLevel, 5);
 }
 
 TEST(TileLayerTest, MapViewAppliesZoomRangeAndResetsTileLayer)

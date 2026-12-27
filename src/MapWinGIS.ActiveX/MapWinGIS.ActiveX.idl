@@ -323,7 +323,7 @@ library MapWinGISActiveXLib
         uuid(8B4F46D9-FD52-4C6C-A5C1-3B6C5A0E2D17),
         pointer_default(unique)
     ]
-    interface IMapWinGISControlTiles2 : IDispatch
+    interface IMapWinGISControlTiles2 : IMapWinGISControlTiles
     {
         // Registered background tile providers, ordered by id.
         [propget, id(11)]

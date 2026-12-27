@@ -661,8 +661,26 @@ namespace mwg
                 const std::lock_guard lock(state->mutex);
                 state->selectedMatrixLevel = *level;
             }
-            std::vector<TilePlacement> placements =
-                VisibleTilePlacements(provider, *level, providerExtent);
+            std::vector<TilePlacement> placements;
+            try
+            {
+                placements =
+                    VisibleTilePlacements(provider, *level, providerExtent);
+            }
+            catch (const std::exception& error)
+            {
+                GdalEnvironment::ReportDiagnostic(
+                    LogLevel::Warning,
+                    std::string(
+                        "Cannot enumerate visible background tiles: ") +
+                        error.what());
+                ReportTileDiagnostic(
+                    options,
+                    std::string(
+                        "Tile state: cannot enumerate visible tiles: ") +
+                        error.what());
+                return scene;
+            }
             if (placements.size() > options.maximumVisibleTiles)
             {
                 const std::pair<double, double> providerExtentCenter{

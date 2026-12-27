@@ -81,12 +81,6 @@ class ATL_NO_VTABLE CMapWinGISControl :
         0xFFFF,
         0xFFFF>,
     public ATL::IDispatchImpl<
-        IMapWinGISControlTiles,
-        &IID_IMapWinGISControlTiles,
-        &LIBID_MapWinGISActiveXLib,
-        0xFFFF,
-        0xFFFF>,
-    public ATL::IDispatchImpl<
         IMapWinGISControlTiles2,
         &IID_IMapWinGISControlTiles2,
         &LIBID_MapWinGISActiveXLib,

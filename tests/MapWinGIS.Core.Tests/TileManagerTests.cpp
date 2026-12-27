@@ -508,6 +508,16 @@ TEST(WinHttpTileClient, TraceSettingDoesNotDisableInFlightCancellation)
         const SOCKET listenerSocket = listener.Handle();
         std::thread server([&]
         {
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(listenerSocket, &readable);
+            timeval timeout{5, 0};
+            if (select(0, &readable, nullptr, nullptr, &timeout) <= 0)
+            {
+                acceptedPromise.set_value(false);
+                requestPromise.set_value(false);
+                return;
+            }
             sockaddr_in peerAddress{};
             int addressLength = sizeof(peerAddress);
             const SOCKET peer = accept(
@@ -608,6 +618,11 @@ TEST(WinHttpTileClient, RetriesMalformedServerResponseOnANewRequest)
             if (peer == INVALID_SOCKET)
                 return;
             ++acceptedRequests;
+            DWORD receiveTimeout = 1000;
+            setsockopt(
+                peer, SOL_SOCKET, SO_RCVTIMEO,
+                reinterpret_cast<const char*>(&receiveTimeout),
+                sizeof(receiveTimeout));
             char request[4096]{};
             (void)recv(peer, request, static_cast<int>(sizeof(request)), 0);
             if (attempt == 0)
@@ -1143,27 +1158,28 @@ TEST(TileManager, CancellationDiscardsInFlightCompletion)
     client->block = true;
     client->bytes = PngBytes();
     std::vector<std::string> diagnostics;
+    ResultWaiter waiter;
     TileManagerOptions options = Options();
     options.diagnosticCallback =
         [&diagnostics](const std::string_view message)
         {
             diagnostics.emplace_back(message);
         };
-    TileManager manager(
-        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"), options, client);
-    ResultWaiter waiter;
-    const TileRequest request{{0, 0, 0}, 0.0};
-    manager.RequestTiles(
-        std::span<const TileRequest>(&request, 1),
-        [&waiter](const TileRequestResult& result) { waiter.Receive(result); });
-    while (client->calls == 0)
-        std::this_thread::yield();
+    {
+        TileManager manager(
+            TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"), options, client);
+        const TileRequest request{{0, 0, 0}, 0.0};
+        manager.RequestTiles(
+            std::span<const TileRequest>(&request, 1),
+            [&waiter](const TileRequestResult& result) { waiter.Receive(result); });
+        while (client->calls == 0)
+            std::this_thread::yield();
 
-    manager.CancelAll();
-    client->release = true;
+        manager.CancelAll();
+        client->release = true;
 
-    EXPECT_TRUE(manager.IsIdle());
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        EXPECT_TRUE(manager.IsIdle());
+    }
     EXPECT_EQ(waiter.Count(), 0u);
     EXPECT_TRUE(std::none_of(
         diagnostics.begin(), diagnostics.end(),

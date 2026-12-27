@@ -227,14 +227,28 @@ namespace mwg
             line.append(
                 buffer,
                 std::min(static_cast<std::size_t>(length), sizeof(buffer) - 1));
-            GdalEnvironment::ReportDiagnostic(LogLevel::Debug, line);
+            try
+            {
+                GdalEnvironment::ReportDiagnostic(LogLevel::Debug, line);
+            }
+            catch (const std::exception& error)
+            {
+                ::OutputDebugStringA(
+                    ("Tile HTTP trace handler failed: " + std::string(error.what()) + "\n")
+                        .c_str());
+            }
+            catch (...)
+            {
+                ::OutputDebugStringA(
+                    "Tile HTTP trace handler failed with a non-standard exception.\n");
+            }
         }
 
         [[nodiscard]] bool IsRetryableWinHttpError(const DWORD error) noexcept
         {
             return error == ERROR_WINHTTP_INVALID_SERVER_RESPONSE ||
                    error == ERROR_WINHTTP_CONNECTION_ERROR ||
-                   error == 12032;
+                   error == ERROR_WINHTTP_RESEND_REQUEST;
         }
 
         [[nodiscard]] std::string RedactedUrl(const std::string_view url)
@@ -273,6 +287,16 @@ namespace mwg
                 return "unknown";
             }
             const DWORD accessType = proxyInfo.dwAccessType;
+            std::string proxyAddress;
+            if (proxyInfo.lpszProxy != nullptr)
+            {
+                proxyAddress = ToUtf8(proxyInfo.lpszProxy);
+                if (const std::size_t userInfo = proxyAddress.find('@');
+                    userInfo != std::string::npos)
+                {
+                    proxyAddress.erase(0, userInfo + 1);
+                }
+            }
             if (proxyInfo.lpszProxy != nullptr)
                 ::GlobalFree(proxyInfo.lpszProxy);
             if (proxyInfo.lpszProxyBypass != nullptr)
@@ -280,7 +304,11 @@ namespace mwg
             if (accessType == WINHTTP_ACCESS_TYPE_NO_PROXY)
                 return "direct";
             if (accessType == WINHTTP_ACCESS_TYPE_NAMED_PROXY)
-                return "proxy";
+                return proxyAddress.empty()
+                    ? "proxy"
+                    : "proxy=" + proxyAddress;
+            if (!proxyAddress.empty())
+                return "proxy=" + proxyAddress;
             return "automatic";
         }
 
@@ -632,10 +660,6 @@ namespace mwg
             }
             if (!activeRequest->Set(rawHttpRequest))
                 throw CoreError("Tile request was cancelled");
-            const std::string proxyStatus =
-                QueryProxyStatus(activeRequest->Handle());
-            TraceHttp("proxy=%s", proxyStatus.c_str());
-
             std::wstring extraHeaders =
                 L"Accept: image/png,image/*;q=0.8\r\nAccept-Encoding: identity\r\n";
             if (!request.ifNoneMatch.empty())
@@ -664,6 +688,9 @@ namespace mwg
                     WinHttpFailure("Cannot send tile HTTP request", error),
                     error);
             }
+            const std::string proxyStatus =
+                QueryProxyStatus(activeRequest->Handle());
+            TraceHttp("proxy=%s", proxyStatus.c_str());
             TraceHttp("request sent");
             if (!WinHttpReceiveResponse(activeRequest->Handle(), nullptr))
             {

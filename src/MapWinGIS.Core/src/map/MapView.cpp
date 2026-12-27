@@ -130,6 +130,9 @@ namespace mwg
               _tileHttpClient(std::move(tileHttpClient))
         {
             _tileProviders.emplace(_tileProvider.Id(), _tileProvider);
+            _tileLayerOptions.manager.memoryCache =
+                std::make_shared<TileMemoryCache>(
+                    _tileLayerOptions.manager.memoryCacheBytes);
             const std::shared_ptr<DiagnosticState> diagnostics = _diagnostics;
             _tileLayerOptions.manager.diagnosticCallback =
                 [diagnostics](const std::string_view message)
@@ -387,8 +390,6 @@ namespace mwg
             _impl->_tileLayerOptions.maximumLevel,
             true);
         _impl->_tileProvider = found->second;
-        _impl->_tileLayerOptions.minimumLevel = minimumLevel;
-        _impl->_tileLayerOptions.maximumLevel = maximumLevel;
         if (_impl->_tileLayer)
         {
             _impl->_tileLayer->CancelPending();
@@ -418,19 +419,14 @@ namespace mwg
             throw InvalidArgument(
                 "Minimum tile zoom level must not exceed the maximum level");
         }
-        const auto [clampedMinimum, clampedMaximum] = ClampTileZoomRange(
-            _impl->_tileProvider,
-            minimumLevel,
-            maximumLevel,
-            false);
         TileLayerOptions& options = _impl->_tileLayerOptions;
-        if (options.minimumLevel == clampedMinimum &&
-            options.maximumLevel == clampedMaximum)
+        if (options.minimumLevel == minimumLevel &&
+            options.maximumLevel == maximumLevel)
         {
             return false;
         }
-        options.minimumLevel = clampedMinimum;
-        options.maximumLevel = clampedMaximum;
+        options.minimumLevel = minimumLevel;
+        options.maximumLevel = maximumLevel;
         if (_impl->_tileLayer)
         {
             _impl->_tileLayer->CancelPending();
@@ -439,12 +435,12 @@ namespace mwg
         _impl->_scene.backgroundTiles.reset();
         _impl->ReportTileState(
             "zoom range changed: minimum=" +
-            (clampedMinimum.has_value()
-                 ? std::to_string(*clampedMinimum)
+            (minimumLevel.has_value()
+                 ? std::to_string(*minimumLevel)
                  : std::string{"unrestricted"}) +
             ", maximum=" +
-            (clampedMaximum.has_value()
-                 ? std::to_string(*clampedMaximum)
+            (maximumLevel.has_value()
+                 ? std::to_string(*maximumLevel)
                  : std::string{"unrestricted"}));
         return true;
     }
@@ -476,6 +472,8 @@ namespace mwg
         std::filesystem::path diskCachePath)
     {
         TileManagerOptions& options = _impl->_tileLayerOptions.manager;
+        const bool memoryCacheChanged =
+            options.memoryCacheBytes != memoryCacheBytes;
         if (options.memoryCacheBytes == memoryCacheBytes &&
             options.diskCacheBytes == diskCacheBytes &&
             options.diskCachePath == diskCachePath)
@@ -485,6 +483,11 @@ namespace mwg
         options.memoryCacheBytes = memoryCacheBytes;
         options.diskCacheBytes = diskCacheBytes;
         options.diskCachePath = std::move(diskCachePath);
+        if (memoryCacheChanged)
+        {
+            options.memoryCache =
+                std::make_shared<TileMemoryCache>(memoryCacheBytes);
+        }
         if (_impl->_tileLayer)
         {
             _impl->_tileLayer->CancelPending();
@@ -977,9 +980,17 @@ namespace mwg
         {
             if (!_impl->_tileLayer)
             {
+                TileLayerOptions layerOptions = _impl->_tileLayerOptions;
+                const auto [minimumLevel, maximumLevel] = ClampTileZoomRange(
+                    _impl->_tileProvider,
+                    layerOptions.minimumLevel,
+                    layerOptions.maximumLevel,
+                    true);
+                layerOptions.minimumLevel = minimumLevel;
+                layerOptions.maximumLevel = maximumLevel;
                 _impl->_tileLayer = std::make_unique<TileLayer>(
                     _impl->_tileProvider,
-                    _impl->_tileLayerOptions,
+                    layerOptions,
                     _impl->_tileHttpClient);
                 _impl->_tileLayer->SetUpdateCallback(
                     _impl->_tileUpdateCallback,

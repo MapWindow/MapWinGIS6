@@ -20,6 +20,7 @@
 #include <winhttp.h>
 
 #include "mapwingis/core/Error.h"
+#include "mapwingis/gdal/GdalEnvironment.h"
 
 namespace mwg
 {
@@ -418,9 +419,37 @@ namespace mwg
                         Projection::FromEpsg(4326).TransformTo(
                             Projection::FromEpsg(_impl->projectionEpsg));
                 }
+                catch (const std::exception& error)
+                {
+                    _impl->geoTransformFailed = true;
+                    try
+                    {
+                        GdalEnvironment::ReportDiagnostic(
+                            LogLevel::Warning,
+                            std::string(
+                                "Cannot create tile longitude/latitude transform: ") +
+                                error.what());
+                    }
+                    catch (...)
+                    {
+                        ::OutputDebugStringA(
+                            "The tile transform diagnostic handler failed.\n");
+                    }
+                }
                 catch (...)
                 {
                     _impl->geoTransformFailed = true;
+                    try
+                    {
+                        GdalEnvironment::ReportDiagnostic(
+                            LogLevel::Warning,
+                            "Cannot create tile longitude/latitude transform");
+                    }
+                    catch (...)
+                    {
+                        ::OutputDebugStringA(
+                            "The tile transform diagnostic handler failed.\n");
+                    }
                 }
             }
             if (!_impl->geoTransform.has_value())
@@ -434,6 +463,17 @@ namespace mwg
         }
         catch (...)
         {
+            try
+            {
+                GdalEnvironment::ReportDiagnostic(
+                    LogLevel::Warning,
+                    "Cannot create tile longitude/latitude transform");
+            }
+            catch (...)
+            {
+                ::OutputDebugStringA(
+                    "The tile transform diagnostic handler failed.\n");
+            }
             return std::nullopt;
         }
     }
@@ -525,10 +565,14 @@ namespace mwg
                 extent.xMax = extent.xMin + requestedWidth;
             }
         }
+        const bool globalMercator =
+            IsGlobalWebMercatorMatrix(_impl->projectionEpsg, *matrix);
         const bool crossesWest =
+            globalMercator &&
             extent.xMin < matrix->extent.xMin &&
             extent.xMax > matrix->extent.xMin;
         const bool crossesEast =
+            globalMercator &&
             extent.xMax > matrix->extent.xMax &&
             extent.xMin < matrix->extent.xMax;
         if (!crossesWest && !crossesEast)
@@ -662,6 +706,12 @@ namespace mwg
                 if (emitted.emplace(column, row).second)
                 {
                     coordinates.push_back({level, column, row});
+                    if (coordinates.size() >
+                        kMaximumVisibleTiles)
+                    {
+                        throw InvalidArgument(
+                            "Visible tile range is too large");
+                    }
                 }
             }
         }

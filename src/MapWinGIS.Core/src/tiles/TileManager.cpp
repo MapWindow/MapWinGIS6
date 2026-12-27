@@ -114,7 +114,11 @@ namespace mwg
                       httpClient ? std::move(httpClient) :
                                    std::make_shared<WinHttpTileClient>(),
                       options.diagnosticCallback),
-                  memoryCache(options.memoryCacheBytes)
+                  memoryCache(
+                      options.memoryCache
+                          ? options.memoryCache
+                          : std::make_shared<TileMemoryCache>(
+                                options.memoryCacheBytes))
             {
                 if (options.workerCount == 0)
                     throw InvalidArgument("Tile manager requires at least one worker");
@@ -304,7 +308,7 @@ namespace mwg
             {
                 CancelAll();
                 const std::unique_lock commitLock(cacheCommitMutex);
-                memoryCache.Clear();
+                memoryCache->Clear();
                 std::shared_ptr<TileDiskCache> cache;
                 {
                     const std::lock_guard cacheLock(cacheMutex);
@@ -616,7 +620,7 @@ namespace mwg
             [[nodiscard]] std::optional<TileMemoryCacheEntry> GetMemory(
                 const TileKey& key, const std::int64_t now)
             {
-                return memoryCache.GetFreshEntry(key, now);
+                return memoryCache->GetFreshEntry(key, now);
             }
 
             void Commit(
@@ -661,7 +665,7 @@ namespace mwg
                         download.metadata.expiresAt > UnixNow() &&
                         image->ByteSize() <= options.memoryCacheBytes)
                     {
-                        memoryCache.Put(
+                        memoryCache->Put(
                             key, image, download.metadata.expiresAt);
                     }
                 }
@@ -850,7 +854,7 @@ namespace mwg
             TileProvider provider;
             TileManagerOptions options;
             TileSource source;
-            TileMemoryCache memoryCache;
+            std::shared_ptr<TileMemoryCache> memoryCache;
             std::shared_ptr<TileDiskCache> diskCache;
 
             mutable std::mutex mutex;

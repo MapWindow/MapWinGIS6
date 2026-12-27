@@ -2699,11 +2699,11 @@ TEST_F(ActiveXMapTest, ExposesVersionedTileProviderAutomation)
     LONG zoom = -1;
     ASSERT_EQ(tiles->put_TileZoomMin(30), S_OK);
     ASSERT_EQ(tiles->get_TileZoomMin(&zoom), S_OK);
-    EXPECT_EQ(zoom, 7);
+    EXPECT_EQ(zoom, 30);
     ASSERT_EQ(tiles->put_TileZoomMin(-1), S_OK);
     ASSERT_EQ(tiles->put_TileZoomMax(1), S_OK);
     ASSERT_EQ(tiles->get_TileZoomMax(&zoom), S_OK);
-    EXPECT_EQ(zoom, 3);
+    EXPECT_EQ(zoom, 1);
     EXPECT_EQ(tiles->put_TileZoomMin(-2), E_INVALIDARG);
     EXPECT_EQ(tiles->put_TileZoomMax(-2), E_INVALIDARG);
     ASSERT_EQ(tiles->put_TileZoomMax(-1), S_OK);
