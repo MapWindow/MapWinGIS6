@@ -442,17 +442,32 @@ namespace mwg
             const TileHttpRequest& request,
             const std::shared_ptr<ActiveWinHttpRequest>& activeRequest)
         {
+            const bool trace = ::GetEnvironmentVariableW(L"MWG_TILE_HTTP_TRACE", nullptr, 0) > 1;
+            auto tracef = [&](const char* fmt, auto... args)
+            {
+                if (!trace) return;
+                std::string line = "[tile-trace] ";
+                char buffer[512];
+                if (std::snprintf(buffer, sizeof(buffer), fmt, args...) > 0)
+                    line += buffer;
+                line += '\n';
+                ::OutputDebugStringA(line.c_str());
+                std::fprintf(stderr, "%s", line.c_str());
+                std::fflush(stderr);
+            };
             const std::wstring userAgent = ToWide(request.userAgent);
             const WinHttpHandle session(
                 WinHttpOpen(
                     userAgent.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+            tracef("WinHttpOpen -> %p lastError=%lu", static_cast<void*>(session.get()), ::GetLastError());
             if (!session)
                 throw CoreError(WinHttpFailure("Cannot create WinHTTP session"));
             if (!WinHttpSetTimeouts(session.get(), 5000, 5000, 10000, 10000))
                 throw CoreError(WinHttpFailure("Cannot configure tile HTTP timeouts"));
 
             const std::wstring url = ToWide(request.url);
+            tracef("url=%ls ua=%ls", url.c_str(), userAgent.c_str());
             URL_COMPONENTS components{};
             components.dwStructSize = sizeof(components);
             components.dwHostNameLength = static_cast<DWORD>(-1);
@@ -471,8 +486,11 @@ namespace mwg
                 path.append(
                     components.lpszExtraInfo, components.dwExtraInfoLength);
             }
+            tracef("host=%ls port=%u scheme=%u path=%ls",
+                   host.c_str(), components.nPort, components.nScheme, path.c_str());
             const WinHttpHandle connection(WinHttpConnect(
                 session.get(), host.c_str(), components.nPort, 0));
+            tracef("WinHttpConnect -> %p lastError=%lu", static_cast<void*>(connection.get()), ::GetLastError());
             if (!connection)
                 throw CoreError(WinHttpFailure("Cannot connect to tile server"));
 
@@ -481,6 +499,7 @@ namespace mwg
             const HINTERNET rawHttpRequest = WinHttpOpenRequest(
                 connection.get(), L"GET", path.c_str(), nullptr,
                 WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+            tracef("WinHttpOpenRequest -> %p lastError=%lu", static_cast<void*>(rawHttpRequest), ::GetLastError());
             if (rawHttpRequest == nullptr)
                 throw CoreError(WinHttpFailure("Cannot create tile HTTP request"));
             if (!activeRequest->Set(rawHttpRequest))
@@ -499,6 +518,7 @@ namespace mwg
             {
                 throw CoreError(WinHttpFailure("Cannot add tile HTTP headers"));
             }
+            tracef("headers added: %ls", extraHeaders.c_str());
 
             if (!WinHttpSendRequest(
                     activeRequest->Handle(), WINHTTP_NO_ADDITIONAL_HEADERS, 0,
@@ -506,8 +526,15 @@ namespace mwg
             {
                 throw CoreError(WinHttpFailure("Cannot send tile HTTP request"));
             }
+            tracef("sent");
             if (!WinHttpReceiveResponse(activeRequest->Handle(), nullptr))
+            {
+                const DWORD receiveError = ::GetLastError();
+                tracef("receive failed error=%lu", receiveError);
+                ::SetLastError(receiveError);
                 throw CoreError(WinHttpFailure("Cannot receive tile HTTP response"));
+            }
+            tracef("received");
 
             TileHttpResponse response;
             response.statusCode = QueryStatusCode(activeRequest->Handle());
@@ -570,6 +597,12 @@ namespace mwg
         std::packaged_task<TileHttpResponse()> operation(
             [request, activeRequest]
             { return DownloadOverWinHttp(request, activeRequest); });
+        if (::GetEnvironmentVariableW(L"MWG_TILE_HTTP_TRACE", nullptr, 0) > 1)
+        {
+            // Trace-mode bisect: run synchronously on the calling thread.
+            operation();
+            return operation.get_future().get();
+        }
         std::future<TileHttpResponse> result = operation.get_future();
         std::thread worker(std::move(operation));
         for (;;)
