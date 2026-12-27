@@ -524,6 +524,10 @@ namespace mwg
             cache.Clear();
         }
         _impl->_scene.backgroundTiles.reset();
+        if (!_impl->_tileLayer)
+        {
+            _impl->_tileLayerOptions.manager.memoryCache->Clear();
+        }
         _impl->ReportTileState("cache cleared");
     }
 
