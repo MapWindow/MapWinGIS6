@@ -289,13 +289,13 @@ TEST(TileLayerTest, MapViewRebuildsActiveTileLayerAfterCacheChanges)
 [[[0,0],[1,0],[1,1],[0,1],[0,0]]]}}]})";
     }
 
+    UpdateCounter updates;
     MapView view;
     view.SetProjection(Projection::FromEpsg(4326));
     (void)view.AddLayer(VectorDataset::Open(datasetPath));
     ASSERT_TRUE(view.Resize(256, 256));
     ASSERT_TRUE(view.FitToMap());
     view.EnableTileLayer();
-    UpdateCounter updates;
     view.SetTileUpdateCallback(&CountUpdate, &updates);
 
     (void)view.Scene();

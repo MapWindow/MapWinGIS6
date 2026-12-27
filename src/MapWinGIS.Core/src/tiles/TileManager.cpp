@@ -618,7 +618,7 @@ namespace mwg
                             const std::lock_guard cacheLock(cacheMutex);
                             if (!cancellation.IsCancellationRequested())
                             {
-                                TryRemoveDiskCache(key, disk);
+                                TryRemoveDiskCache(key, diskCache.get());
                             }
                             cached.reset();
                         }

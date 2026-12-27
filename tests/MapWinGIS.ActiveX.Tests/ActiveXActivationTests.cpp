@@ -2634,10 +2634,14 @@ TEST_F(ActiveXMapTest, ShowsAttributionWhenTheTileLayerIsHidden)
 
     using SetOpenFailure = void(__cdecl*)(bool) noexcept;
     const auto setOpenFailure = reinterpret_cast<SetOpenFailure>(
-        GetProcAddress(
+        GetTestHookAddress(
             _module->Get(),
             "MapWinGISControlSetTileAttributionOpenFailureForTesting"));
-    ASSERT_NE(setOpenFailure, nullptr);
+    if (setOpenFailure == nullptr)
+    {
+        GTEST_SKIP() <<
+            "MapWinGIS.ocx was built without MWG_ENABLE_ACTIVEX_TEST_HOOKS.";
+    }
     setOpenFailure(true);
     LRESULT result = 0;
     const POINT badgeCenter{
@@ -2654,6 +2658,34 @@ TEST_F(ActiveXMapTest, ShowsAttributionWhenTheTileLayerIsHidden)
     EXPECT_FALSE(Access::IsPanning(native));
     EXPECT_FALSE(Access::IsMouseZooming(native));
     EXPECT_EQ(::GetCapture(), nullptr);
+
+    ComPtr<IOleInPlaceActiveObject> active;
+    ASSERT_EQ(_control.As(&active), S_OK);
+    MSG key{};
+    key.message = WM_KEYDOWN;
+    key.wParam = VK_TAB;
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_FALSE);
+    EXPECT_TRUE(Access::TileAttributionFocused(native));
+    MSG dialogKey{};
+    dialogKey.message = WM_KEYDOWN;
+    dialogKey.wParam = VK_TAB;
+    ASSERT_EQ(
+        _window->OnWindowMessage(
+            WM_GETDLGCODE,
+            0,
+            reinterpret_cast<LPARAM>(&dialogKey),
+            &result),
+        S_OK);
+    EXPECT_EQ(result, 0);
+
+    ASSERT_EQ(
+        _window->OnWindowMessage(
+            WM_GETOBJECT,
+            0,
+            static_cast<LPARAM>(static_cast<DWORD>(OBJID_CLIENT)),
+            &result),
+        S_OK);
+    EXPECT_NE(result, 0);
 
     ASSERT_EQ(projection->put_MapProjection(ATL::CComBSTR(L"")), S_OK);
     ASSERT_EQ(Draw(surface.Get(), 240, 120), S_OK);

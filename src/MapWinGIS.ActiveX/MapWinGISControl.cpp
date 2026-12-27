@@ -77,6 +77,13 @@ namespace
             child.lVal == kTileAttributionChild;
     }
 
+    [[nodiscard]] bool IsInternalTileAttributionTabTransition(
+        const bool focused,
+        const bool reverse) noexcept
+    {
+        return reverse ? focused : !focused;
+    }
+
     using VectorPreparationHook = void(*)(void*, bool) noexcept;
     std::atomic<VectorPreparationHook> g_vectorPreparationHook{nullptr};
     std::atomic<void*> g_vectorPreparationContext{nullptr};
@@ -517,10 +524,16 @@ STDMETHODIMP CMapWinGISControl::TranslateAccelerator(LPMSG message)
     {
         return E_POINTER;
     }
+    const bool reverse =
+        (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool handlesTab =
+        message->wParam == VK_TAB &&
+        IsInternalTileAttributionTabTransition(
+            _tileAttributionFocused, reverse);
     if (_tileAttributionBoundsValid &&
         (message->wParam == VK_RETURN ||
          (message->wParam == VK_SPACE && _tileAttributionFocused) ||
-         message->wParam == VK_TAB))
+         handlesTab))
     {
         BOOL handled = FALSE;
         if (message->message == WM_KEYDOWN)
@@ -778,7 +791,24 @@ STDMETHODIMP CMapWinGISControl::accSelect(
     {
         return E_INVALIDARG;
     }
+    if (m_bWndLess && m_spInPlaceSite != nullptr)
+    {
+        const HRESULT result = m_spInPlaceSite->SetFocus(TRUE);
+        if (FAILED(result))
+        {
+            return result;
+        }
+    }
+    else if (m_hWnd != nullptr)
+    {
+        (void)::SetFocus(m_hWnd);
+        if (::GetFocus() != m_hWnd)
+        {
+            return E_FAIL;
+        }
+    }
     _tileAttributionFocused = true;
+    FireViewChange();
     return S_OK;
 }
 
@@ -3166,19 +3196,19 @@ LRESULT CMapWinGISControl::OnKeyDown(UINT, WPARAM key, LPARAM, BOOL& handled)
 {
     if (key == VK_TAB && _tileAttributionBoundsValid)
     {
-        if (_tileAttributionFocused)
+        const bool reverse =
+            (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        if (IsInternalTileAttributionTabTransition(
+                _tileAttributionFocused, reverse))
         {
-            if ((::GetKeyState(VK_SHIFT) & 0x8000) != 0)
-            {
-                _tileAttributionFocused = false;
-                handled = TRUE;
-                return 0;
-            }
-            handled = FALSE;
-            return 0;
+            _tileAttributionFocused = !reverse;
+            FireViewChange();
+            handled = TRUE;
         }
-        _tileAttributionFocused = true;
-        handled = TRUE;
+        else
+        {
+            handled = FALSE;
+        }
         return 0;
     }
     if (_tileAttributionFocused &&
@@ -3204,7 +3234,7 @@ LRESULT CMapWinGISControl::OnKeyDown(UINT, WPARAM key, LPARAM, BOOL& handled)
 LRESULT CMapWinGISControl::OnKeyUp(UINT, WPARAM key, LPARAM, BOOL& handled)
 {
     if (_tileAttributionFocused &&
-        (key == VK_RETURN || key == VK_SPACE || key == VK_TAB))
+        (key == VK_RETURN || key == VK_SPACE))
     {
         handled = TRUE;
         return 0;
@@ -3223,7 +3253,12 @@ LRESULT CMapWinGISControl::OnKeyUp(UINT, WPARAM key, LPARAM, BOOL& handled)
 
 LRESULT CMapWinGISControl::OnKillFocus(UINT, WPARAM, LPARAM, BOOL& handled)
 {
+    const bool attributionFocused = _tileAttributionFocused;
     _tileAttributionFocused = false;
+    if (attributionFocused)
+    {
+        FireViewChange();
+    }
     CancelInteraction();
     (void)_interaction.SetSpaceDown(false);
     UpdateInteractionCursor();
@@ -3239,8 +3274,12 @@ LRESULT CMapWinGISControl::OnGetDlgCode(
 {
     handled = TRUE;
     bool spaceKey = key == VK_SPACE;
+    const bool reverse =
+        (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
     bool attributionKey =
-        key == VK_TAB ||
+        (key == VK_TAB &&
+         IsInternalTileAttributionTabTransition(
+             _tileAttributionFocused, reverse)) ||
         (_tileAttributionFocused &&
          (key == VK_RETURN || key == VK_SPACE));
     if (triggeringMessageAddress != 0)
@@ -3255,7 +3294,9 @@ LRESULT CMapWinGISControl::OnGetDlgCode(
             case WM_SYSKEYUP:
                 spaceKey = triggeringMessage->wParam == VK_SPACE;
                 attributionKey =
-                    triggeringMessage->wParam == VK_TAB ||
+                    (triggeringMessage->wParam == VK_TAB &&
+                     IsInternalTileAttributionTabTransition(
+                         _tileAttributionFocused, reverse)) ||
                     (_tileAttributionFocused &&
                      (triggeringMessage->wParam == VK_RETURN ||
                       triggeringMessage->wParam == VK_SPACE));
@@ -3280,7 +3321,8 @@ LRESULT CMapWinGISControl::OnGetObject(
     const LPARAM objectId,
     BOOL& handled)
 {
-    if (objectId != OBJID_CLIENT)
+    if (static_cast<DWORD>(objectId) !=
+        static_cast<DWORD>(OBJID_CLIENT))
     {
         handled = FALSE;
         return 0;
