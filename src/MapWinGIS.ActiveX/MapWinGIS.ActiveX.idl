@@ -255,6 +255,60 @@ library MapWinGISActiveXLib
             [out, retval] LONG* epsg);
     };
 
+    [
+        object,
+        dual,
+        oleautomation,
+        uuid(269A47AB-AE37-418C-A14D-7FC8BC001560),
+        pointer_default(unique)
+    ]
+    interface IMapWinGISControlTiles : IDispatch
+    {
+        [propget, id(1)]
+        HRESULT TileLayerVisible([out, retval] VARIANT_BOOL* visible);
+
+        [propput, id(1)]
+        HRESULT TileLayerVisible([in] VARIANT_BOOL visible);
+
+        [propget, id(2)]
+        HRESULT TileProviderId([out, retval] BSTR* providerId);
+
+        [propget, id(3)]
+        HRESULT TileProviderName([out, retval] BSTR* providerName);
+
+        // Returns -1 until a valid view selects a provider matrix level.
+        [propget, id(4)]
+        HRESULT TileZoom([out, retval] LONG* zoom);
+
+        [propget, id(5)]
+        HRESULT TileMemoryCacheBytes([out, retval] hyper* bytes);
+
+        [propput, id(5)]
+        HRESULT TileMemoryCacheBytes([in] hyper bytes);
+
+        [propget, id(6)]
+        HRESULT TileDiskCacheBytes([out, retval] hyper* bytes);
+
+        [propput, id(6)]
+        HRESULT TileDiskCacheBytes([in] hyper bytes);
+
+        // An empty path disables persistent caching.
+        [propget, id(7)]
+        HRESULT TileDiskCachePath([out, retval] BSTR* path);
+
+        [propput, id(7)]
+        HRESULT TileDiskCachePath([in] BSTR path);
+
+        [id(8)]
+        HRESULT ClearTileCache();
+
+        [propget, id(9)]
+        HRESULT TileAttribution([out, retval] BSTR* attribution);
+
+        [propget, id(10)]
+        HRESULT TileAttributionUrl([out, retval] BSTR* url);
+    };
+
     // Keep event notifications separate from the control's automation
     // interfaces.
     [
@@ -283,6 +337,7 @@ library MapWinGISActiveXLib
         [default] interface IMapWinGISControl6;
         interface IMapWinGISControlGdal;
         interface IMapWinGISControlProjection;
+        interface IMapWinGISControlTiles;
         [default, source] dispinterface IMapWinGISControlEvents;
     };
 };

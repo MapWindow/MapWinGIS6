@@ -40,6 +40,14 @@ namespace mwg
     class MapView::Impl
     {
     public:
+        explicit Impl(
+            std::shared_ptr<TileHttpClient> tileHttpClient = {})
+            : _tileProvider(TileProvider::OpenStreetMap(
+                  "MapWinGIS6/6.0 (OpenStreetMap interactive map)")),
+              _tileHttpClient(std::move(tileHttpClient))
+        {
+        }
+
         /// A fit that waits for the viewport to get a size.
         struct PendingFit
         {
@@ -127,6 +135,9 @@ namespace mwg
 
         Map _map;
         Viewport _viewport;
+        TileProvider _tileProvider;
+        TileLayerOptions _tileLayerOptions;
+        std::shared_ptr<TileHttpClient> _tileHttpClient;
         std::unique_ptr<TileLayer> _tileLayer;
         TileLayer::UpdateCallback _tileUpdateCallback = nullptr;
         void* _tileUpdateContext = nullptr;
@@ -140,6 +151,13 @@ namespace mwg
 
     MapView::MapView()
         : _impl(std::make_unique<Impl>())
+    {
+    }
+
+    MapView::MapView(
+        std::shared_ptr<TileHttpClient> tileHttpClient)
+        : _impl(std::make_unique<Impl>(
+              std::move(tileHttpClient)))
     {
     }
 
@@ -189,6 +207,51 @@ namespace mwg
         return _impl->_tileLayerVisible;
     }
 
+    const TileProvider& MapView::GetTileProvider() const noexcept
+    {
+        return _impl->_tileProvider;
+    }
+
+    const TileManagerOptions& MapView::GetTileCacheOptions() const noexcept
+    {
+        return _impl->_tileLayerOptions.manager;
+    }
+
+    std::optional<int> MapView::GetSelectedTileMatrixLevel() const noexcept
+    {
+        return _impl->_tileLayerEnabled &&
+                _impl->_tileLayerVisible &&
+                _impl->_map.Projection().has_value() &&
+                _impl->_viewport.IsValid() &&
+                _impl->_tileLayer != nullptr
+            ? _impl->_tileLayer->SelectedMatrixLevel()
+            : std::optional<int>{};
+    }
+
+    bool MapView::SetTileCacheConfiguration(
+        const std::size_t memoryCacheBytes,
+        const std::size_t diskCacheBytes,
+        std::filesystem::path diskCachePath)
+    {
+        TileManagerOptions& options = _impl->_tileLayerOptions.manager;
+        if (options.memoryCacheBytes == memoryCacheBytes &&
+            options.diskCacheBytes == diskCacheBytes &&
+            options.diskCachePath == diskCachePath)
+        {
+            return false;
+        }
+        options.memoryCacheBytes = memoryCacheBytes;
+        options.diskCacheBytes = diskCacheBytes;
+        options.diskCachePath = std::move(diskCachePath);
+        if (_impl->_tileLayer)
+        {
+            _impl->_tileLayer->CancelPending();
+            _impl->_tileLayer.reset();
+        }
+        _impl->_scene.backgroundTiles.reset();
+        return true;
+    }
+
     void MapView::SetTileUpdateCallback(
         const TileLayer::UpdateCallback callback,
         void* const context) noexcept
@@ -206,8 +269,15 @@ namespace mwg
         if (_impl->_tileLayer)
         {
             _impl->_tileLayer->ClearCache();
-            _impl->_scene.backgroundTiles.reset();
         }
+        else if (!_impl->_tileLayerOptions.manager.diskCachePath.empty())
+        {
+            TileDiskCache cache(
+                _impl->_tileLayerOptions.manager.diskCachePath,
+                _impl->_tileLayerOptions.manager.diskCacheBytes);
+            cache.Clear();
+        }
+        _impl->_scene.backgroundTiles.reset();
     }
 
     void MapView::CancelTileRequests() noexcept
@@ -604,8 +674,9 @@ namespace mwg
             if (!_impl->_tileLayer)
             {
                 _impl->_tileLayer = std::make_unique<TileLayer>(
-                    TileProvider::OpenStreetMap(
-                        "MapWinGIS6/6.0 (OpenStreetMap interactive map)"));
+                    _impl->_tileProvider,
+                    _impl->_tileLayerOptions,
+                    _impl->_tileHttpClient);
                 _impl->_tileLayer->SetUpdateCallback(
                     _impl->_tileUpdateCallback,
                     _impl->_tileUpdateContext);

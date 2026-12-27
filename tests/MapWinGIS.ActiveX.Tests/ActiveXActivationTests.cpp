@@ -75,6 +75,38 @@ namespace
         return ::GetProcAddress(module, decoratedName);
     }
 
+    class ScopedShiftKey
+    {
+    public:
+        ScopedShiftKey()
+        {
+            if (::GetKeyboardState(_previous.data()) == FALSE)
+            {
+                return;
+            }
+            auto shifted = _previous;
+            shifted[VK_SHIFT] |= 0x80;
+            _valid = ::SetKeyboardState(shifted.data()) != FALSE;
+        }
+
+        ~ScopedShiftKey()
+        {
+            if (_valid)
+            {
+                (void)::SetKeyboardState(_previous.data());
+            }
+        }
+
+        [[nodiscard]] bool IsValid() const noexcept
+        {
+            return _valid;
+        }
+
+    private:
+        std::array<BYTE, 256> _previous{};
+        bool _valid = false;
+    };
+
     [[nodiscard]] std::string ToUtf8(const std::filesystem::path& path)
     {
         const std::u8string utf8 = path.u8string();
@@ -1343,6 +1375,14 @@ namespace
             ASSERT_EQ(_control.As(&_window), S_OK);
             ASSERT_EQ(_control.As(&_viewObject), S_OK);
             ASSERT_EQ(_control->put_RenderingBackendPreference(ATL::CComBSTR(L"GDI")), S_OK);
+            ComPtr<IMapWinGISControlTiles> tiles;
+            ASSERT_EQ(_control.As(&tiles), S_OK);
+            const std::filesystem::path cachePath =
+                _directory.Path() / "control-tiles.sqlite";
+            ASSERT_EQ(
+                tiles->put_TileDiskCachePath(
+                    ATL::CComBSTR(cachePath.c_str())),
+                S_OK);
         }
 
         HRESULT LoadRectangles(const std::vector<mwg::Extent>& rectangles)
@@ -2425,7 +2465,8 @@ TEST_F(ActiveXMapTest, ReportsAutomationErrorInformation)
     for (const IID* iid : {&__uuidof(IMapWinGISControl), &__uuidof(IMapWinGISControl2),
                            &__uuidof(IMapWinGISControl3), &__uuidof(IMapWinGISControl4),
                            &__uuidof(IMapWinGISControlGdal),
-                           &__uuidof(IMapWinGISControlProjection)})
+                           &__uuidof(IMapWinGISControlProjection),
+                           &__uuidof(IMapWinGISControlTiles)})
     {
         EXPECT_EQ(support->InterfaceSupportsErrorInfo(*iid), S_OK);
     }
@@ -2460,12 +2501,327 @@ TEST_F(ActiveXMapTest, ReportsAutomationErrorInformation)
     EXPECT_TRUE(IsEqualIID(source, __uuidof(IMapWinGISControl)));
 }
 
+TEST_F(ActiveXMapTest, ExposesTileAutomationAndAttributionMetadata)
+{
+    ComPtr<IMapWinGISControlTiles> tiles;
+    ASSERT_EQ(_control.As(&tiles), S_OK);
+
+    VARIANT_BOOL visible = VARIANT_FALSE;
+    ASSERT_EQ(tiles->get_TileLayerVisible(&visible), S_OK);
+    EXPECT_EQ(visible, VARIANT_TRUE);
+    ASSERT_EQ(tiles->put_TileLayerVisible(VARIANT_FALSE), S_OK);
+    ASSERT_EQ(tiles->get_TileLayerVisible(&visible), S_OK);
+    EXPECT_EQ(visible, VARIANT_FALSE);
+    ASSERT_EQ(tiles->put_TileLayerVisible(VARIANT_TRUE), S_OK);
+
+    ATL::CComBSTR text;
+    ASSERT_EQ(tiles->get_TileProviderId(&text), S_OK);
+    EXPECT_STREQ(text, L"openstreetmap");
+    text.Empty();
+    ASSERT_EQ(tiles->get_TileProviderName(&text), S_OK);
+    EXPECT_STREQ(text, L"OpenStreetMap Standard");
+    text.Empty();
+    ASSERT_EQ(tiles->get_TileAttribution(&text), S_OK);
+    EXPECT_STREQ(text, L"\u00A9 OpenStreetMap contributors");
+    text.Empty();
+    ASSERT_EQ(tiles->get_TileAttributionUrl(&text), S_OK);
+    EXPECT_STREQ(text, L"https://www.openstreetmap.org/copyright");
+
+    LONG zoom = 10;
+    ASSERT_EQ(tiles->get_TileZoom(&zoom), S_OK);
+    EXPECT_EQ(zoom, -1);
+
+    LONGLONG bytes = 0;
+    ASSERT_EQ(tiles->put_TileMemoryCacheBytes(1234), S_OK);
+    ASSERT_EQ(tiles->get_TileMemoryCacheBytes(&bytes), S_OK);
+    EXPECT_EQ(bytes, 1234);
+    ASSERT_EQ(tiles->put_TileDiskCacheBytes(5678), S_OK);
+    ASSERT_EQ(tiles->get_TileDiskCacheBytes(&bytes), S_OK);
+    EXPECT_EQ(bytes, 5678);
+    EXPECT_EQ(tiles->put_TileMemoryCacheBytes(-1), E_INVALIDARG);
+    EXPECT_EQ(tiles->put_TileDiskCacheBytes(-1), E_INVALIDARG);
+#if SIZE_MAX < LLONG_MAX
+    const LONGLONG overSize =
+        static_cast<LONGLONG>(
+            static_cast<unsigned long long>(SIZE_MAX) + 1U);
+    EXPECT_EQ(tiles->put_TileMemoryCacheBytes(overSize), E_INVALIDARG);
+    EXPECT_EQ(tiles->put_TileDiskCacheBytes(overSize), E_INVALIDARG);
+#endif
+
+    const std::filesystem::path cachePath =
+        _directory.Path() / "automation-tiles.sqlite";
+    ASSERT_EQ(
+        tiles->put_TileDiskCachePath(ATL::CComBSTR(cachePath.c_str())),
+        S_OK);
+    text.Empty();
+    ASSERT_EQ(tiles->get_TileDiskCachePath(&text), S_OK);
+    EXPECT_STREQ(text, cachePath.c_str());
+    ASSERT_EQ(tiles->ClearTileCache(), S_OK);
+    EXPECT_TRUE(std::filesystem::exists(cachePath));
+    ASSERT_EQ(
+        tiles->put_TileDiskCachePath(ATL::CComBSTR(L"")),
+        S_OK);
+
+    struct TileMember
+    {
+        const wchar_t* name;
+        DISPID id;
+    };
+    const TileMember members[]{
+        {L"TileLayerVisible", 1},
+        {L"TileProviderId", 2},
+        {L"TileProviderName", 3},
+        {L"TileZoom", 4},
+        {L"TileMemoryCacheBytes", 5},
+        {L"TileDiskCacheBytes", 6},
+        {L"TileDiskCachePath", 7},
+        {L"ClearTileCache", 8},
+        {L"TileAttribution", 9},
+        {L"TileAttributionUrl", 10},
+    };
+    for (const TileMember& member : members)
+    {
+        DISPID dispatchId = 0;
+        std::wstring memberName(member.name);
+        LPOLESTR name = memberName.data();
+        ASSERT_EQ(
+            tiles->GetIDsOfNames(
+                IID_NULL,
+                &name,
+                1,
+                LOCALE_USER_DEFAULT,
+                &dispatchId),
+            S_OK) << member.name;
+        EXPECT_EQ(dispatchId, member.id) << member.name;
+    }
+}
+
+TEST_F(ActiveXMapTest, ShowsAttributionWhenTheTileLayerIsHidden)
+{
+    ComPtr<IMapWinGISControlTiles> tiles;
+    ComPtr<IMapWinGISControlProjection> projection;
+    ASSERT_EQ(_control.As(&tiles), S_OK);
+    ASSERT_EQ(_control.As(&projection), S_OK);
+    ASSERT_EQ(tiles->put_TileLayerVisible(VARIANT_FALSE), S_OK);
+    ASSERT_EQ(
+        projection->put_MapProjection(
+            ATL::CComBSTR(
+                mwg::Projection::FromEpsg(3857).ExportToWkt().c_str())),
+        S_OK);
+    ASSERT_EQ(Resize(240, 120), S_OK);
+    BitmapSurface surface(240, 120);
+    ASSERT_TRUE(surface.IsValid());
+    ASSERT_EQ(Draw(surface.Get(), 240, 120), S_OK);
+
+    using Access = mwg::activex::testing::MapWinGISControlTestAccess;
+    const CMapWinGISControl& native =
+        Access::Control(_control.Get());
+    ASSERT_TRUE(Access::TileAttributionVisible(native));
+    const RECT badge = Access::TileAttributionBounds(native);
+    EXPECT_GT(badge.right, badge.left);
+    EXPECT_GT(badge.bottom, badge.top);
+    EXPECT_GE(badge.left, 0);
+    EXPECT_LE(badge.right, 240);
+    EXPECT_GE(badge.top, 0);
+    EXPECT_LE(badge.bottom, 120);
+
+    const COLORREF background = ::GetSysColor(COLOR_WINDOW);
+    bool changedPixel = false;
+    for (LONG y = badge.top; y < badge.bottom && !changedPixel; ++y)
+    {
+        for (LONG x = badge.left; x < badge.right; ++x)
+        {
+            if (::GetPixel(surface.Get(), x, y) != background)
+            {
+                changedPixel = true;
+                break;
+            }
+        }
+    }
+    EXPECT_TRUE(changedPixel);
+
+    ComPtr<IAccessible> accessible;
+    ASSERT_EQ(_control.As(&accessible), S_OK);
+    long childCount = 0;
+    ASSERT_EQ(accessible->get_accChildCount(&childCount), S_OK);
+    EXPECT_EQ(childCount, 1);
+    VARIANT child;
+    ::VariantInit(&child);
+    child.vt = VT_I4;
+    child.lVal = 1;
+    VARIANT role;
+    ::VariantInit(&role);
+    ASSERT_EQ(accessible->get_accRole(child, &role), S_OK);
+    EXPECT_EQ(role.lVal, ROLE_SYSTEM_LINK);
+    ATL::CComBSTR action;
+    ASSERT_EQ(
+        accessible->get_accDefaultAction(child, &action), S_OK);
+    EXPECT_STREQ(action, L"Open");
+    ASSERT_EQ(
+        accessible->accSelect(SELFLAG_TAKEFOCUS, child), S_OK);
+    VARIANT focus;
+    ::VariantInit(&focus);
+    ASSERT_EQ(accessible->get_accFocus(&focus), S_OK);
+    EXPECT_EQ(focus.lVal, 1);
+
+    using SetOpenFailure = void(__cdecl*)(bool) noexcept;
+    const auto setOpenFailure = reinterpret_cast<SetOpenFailure>(
+        GetTestHookAddress(
+            _module->Get(),
+            "MapWinGISControlSetTileAttributionOpenFailureForTesting"));
+    if (setOpenFailure == nullptr)
+    {
+        GTEST_SKIP() <<
+            "MapWinGIS.ocx was built without MWG_ENABLE_ACTIVEX_TEST_HOOKS.";
+    }
+    setOpenFailure(true);
+    LRESULT result = 0;
+    const POINT badgeCenter{
+        (badge.left + badge.right) / 2,
+        (badge.top + badge.bottom) / 2};
+    const HRESULT messageResult = _window->OnWindowMessage(
+        WM_LBUTTONDOWN,
+        0,
+        MAKELPARAM(badgeCenter.x, badgeCenter.y),
+        &result);
+    setOpenFailure(false);
+    ASSERT_EQ(messageResult, S_OK);
+    EXPECT_EQ(result, 0);
+    EXPECT_FALSE(Access::IsPanning(native));
+    EXPECT_FALSE(Access::IsMouseZooming(native));
+    EXPECT_EQ(::GetCapture(), nullptr);
+
+    ComPtr<IOleInPlaceActiveObject> active;
+    ASSERT_EQ(_control.As(&active), S_OK);
+    MSG key{};
+    key.message = WM_KEYDOWN;
+    key.wParam = VK_TAB;
+    LRESULT focusResult = 0;
+    ASSERT_TRUE(SUCCEEDED(
+        _window->OnWindowMessage(
+            WM_KILLFOCUS, 0, 0, &focusResult)));
+    EXPECT_FALSE(Access::TileAttributionFocused(native));
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    EXPECT_TRUE(Access::TileAttributionFocused(native));
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_FALSE);
+    EXPECT_TRUE(Access::TileAttributionFocused(native));
+    {
+        const ScopedShiftKey shift;
+        ASSERT_TRUE(shift.IsValid());
+        EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+        EXPECT_FALSE(Access::TileAttributionFocused(native));
+        ASSERT_TRUE(SUCCEEDED(
+            _window->OnWindowMessage(
+                WM_SETFOCUS, 0, 0, &focusResult)));
+        EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+        EXPECT_TRUE(Access::TileAttributionFocused(native));
+    }
+
+    setOpenFailure(true);
+    EXPECT_EQ(
+        accessible->accDoDefaultAction(child), E_FAIL);
+    key.wParam = VK_RETURN;
+    key.lParam = 0;
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    key.lParam = 0x40000000L;
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    setOpenFailure(false);
+
+    ComPtr<IMapWinGISControl6> modes;
+    ASSERT_EQ(_control.As(&modes), S_OK);
+    ASSERT_EQ(modes->put_MouseMode(1), S_OK);
+    ASSERT_TRUE(SUCCEEDED(
+        _window->OnWindowMessage(
+            WM_KILLFOCUS, 0, 0, &focusResult)));
+    key.wParam = VK_SPACE;
+    key.lParam = 0;
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    EXPECT_EQ(
+        Access::EffectiveMouseMode(native),
+        mwg::activex::MouseMode::Pan);
+    key.wParam = VK_TAB;
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    EXPECT_TRUE(Access::TileAttributionFocused(native));
+    key.message = WM_KEYUP;
+    key.wParam = VK_SPACE;
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    EXPECT_EQ(
+        Access::EffectiveMouseMode(native),
+        mwg::activex::MouseMode::ZoomIn);
+
+    MSG dialogKey{};
+    dialogKey.message = WM_KEYDOWN;
+    dialogKey.wParam = VK_TAB;
+    ASSERT_EQ(
+        _window->OnWindowMessage(
+            WM_GETDLGCODE,
+            0,
+            reinterpret_cast<LPARAM>(&dialogKey),
+            &result),
+        S_OK);
+    EXPECT_EQ(result, 0);
+
+    ASSERT_EQ(
+        _window->OnWindowMessage(
+            WM_GETOBJECT,
+            0,
+            static_cast<LPARAM>(static_cast<DWORD>(OBJID_CLIENT)),
+            &result),
+        S_OK);
+    EXPECT_NE(result, 0);
+
+    VARIANT invalidChild;
+    ::VariantInit(&invalidChild);
+    invalidChild.vt = VT_I4;
+    invalidChild.lVal = 999;
+    BSTR untouchedName = reinterpret_cast<BSTR>(1);
+    EXPECT_EQ(
+        accessible->get_accName(invalidChild, &untouchedName),
+        E_INVALIDARG);
+    EXPECT_EQ(untouchedName, nullptr);
+
+    ASSERT_EQ(projection->put_MapProjection(ATL::CComBSTR(L"")), S_OK);
+    ASSERT_EQ(Draw(surface.Get(), 240, 120), S_OK);
+    EXPECT_FALSE(Access::TileAttributionVisible(native));
+}
+
+TEST_F(ActiveXMapTest, WrapsAttributionWithinANarrowControl)
+{
+    ComPtr<IMapWinGISControlTiles> tiles;
+    ComPtr<IMapWinGISControlProjection> projection;
+    ASSERT_EQ(_control.As(&tiles), S_OK);
+    ASSERT_EQ(_control.As(&projection), S_OK);
+    ASSERT_EQ(
+        tiles->put_TileLayerVisible(VARIANT_FALSE), S_OK);
+    ASSERT_EQ(
+        projection->put_MapProjection(
+            ATL::CComBSTR(
+                mwg::Projection::FromEpsg(3857).ExportToWkt().c_str())),
+        S_OK);
+    ASSERT_EQ(Resize(80, 80), S_OK);
+    BitmapSurface surface(80, 80);
+    ASSERT_TRUE(surface.IsValid());
+    ASSERT_EQ(Draw(surface.Get(), 80, 80), S_OK);
+
+    using Access = mwg::activex::testing::MapWinGISControlTestAccess;
+    const CMapWinGISControl& native = Access::Control(_control.Get());
+    ASSERT_TRUE(Access::TileAttributionVisible(native));
+    const RECT badge = Access::TileAttributionBounds(native);
+    EXPECT_GE(badge.left, 0);
+    EXPECT_LE(badge.right, 80);
+    EXPECT_GE(badge.top, 0);
+    EXPECT_LE(badge.bottom, 80);
+    EXPECT_GT(badge.bottom - badge.top, 24);
+}
+
 TEST_F(ActiveXMapTest, ExposesProjectionAutomationAndReprojectsDisplay)
 {
     ComPtr<IMapWinGISControlProjection> projection;
     ComPtr<IMapWinGISControl4> control;
+    ComPtr<IMapWinGISControlTiles> tiles;
     ASSERT_EQ(_control.As(&projection), S_OK);
     ASSERT_EQ(_control.As(&control), S_OK);
+    ASSERT_EQ(_control.As(&tiles), S_OK);
 
     LONG epsg = 0;
     ATL::CComBSTR wkt(L"unchanged");
@@ -2509,6 +2865,8 @@ TEST_F(ActiveXMapTest, ExposesProjectionAutomationAndReprojectsDisplay)
     const std::string wgs84 =
         mwg::Projection::FromEpsg(4326).ExportToWkt();
     ASSERT_EQ(
+        tiles->put_TileLayerVisible(VARIANT_FALSE), S_OK);
+    ASSERT_EQ(
         projection->put_MapProjection(ATL::CComBSTR(wgs84.c_str())),
         S_OK);
     ASSERT_EQ(projection->get_MapEpsg(&epsg), S_OK);
@@ -2517,6 +2875,9 @@ TEST_F(ActiveXMapTest, ExposesProjectionAutomationAndReprojectsDisplay)
     BitmapSurface projectedSurface(120, 100);
     ASSERT_TRUE(projectedSurface.IsValid());
     ASSERT_EQ(Draw(projectedSurface.Get(), 120, 100), S_OK);
+    LONG tileZoom = -1;
+    ASSERT_EQ(tiles->get_TileZoom(&tileZoom), S_OK);
+    EXPECT_EQ(tileZoom, -1);
     EXPECT_TRUE(
         mwg::activex::testing::MapWinGISControlTestAccess::TileLayerEnabled(
             mwg::activex::testing::MapWinGISControlTestAccess::Control(
@@ -2719,6 +3080,7 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     ComPtr<IMapWinGISControl5> fifth;
     ComPtr<IMapWinGISControl6> sixth;
     ComPtr<IMapWinGISControlProjection> projection;
+    ComPtr<IMapWinGISControlTiles> tiles;
     ASSERT_EQ(_control.As(&first), S_OK);
     ASSERT_EQ(_control.As(&second), S_OK);
     ASSERT_EQ(_control.As(&third), S_OK);
@@ -2726,6 +3088,7 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     ASSERT_EQ(_control.As(&fifth), S_OK);
     ASSERT_EQ(_control.As(&sixth), S_OK);
     ASSERT_EQ(_control.As(&projection), S_OK);
+    ASSERT_EQ(_control.As(&tiles), S_OK);
     ComPtr<IUnknown> identity;
     ASSERT_EQ(fourth.As(&identity), S_OK);
     ComPtr<IUnknown> other;
@@ -2758,6 +3121,9 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
                             {0x94, 0x14, 0xFC, 0xF2, 0xE9, 0x04, 0xB7, 0x0D}};
     EXPECT_TRUE(IsEqualIID(
         __uuidof(IMapWinGISControlProjection), projectionIid));
+    const IID tilesIid{0x269A47AB, 0xAE37, 0x418C,
+                       {0xA1, 0x4D, 0x7F, 0xC8, 0xBC, 0x00, 0x15, 0x60}};
+    EXPECT_TRUE(IsEqualIID(__uuidof(IMapWinGISControlTiles), tilesIid));
 
     ComPtr<IDispatch> dispatch;
     ASSERT_EQ(_control.As(&dispatch), S_OK);

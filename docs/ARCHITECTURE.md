@@ -80,7 +80,9 @@ request scheduling. It has no COM or ActiveX dependency.
 - `TileManager` owns a bounded worker pool. Its stable tile keys deduplicate
   requests, a priority queue puts tiles nearest a requested extent center
   first, and cancellation generations discard obsolete callbacks. HTTP,
-  SQLite, and decoding work must not run on a renderer thread. Callbacks run
+  SQLite, and decoding work must not run on a renderer thread. The configured
+  SQLite cache opens lazily on the first worker request (or an explicit cache
+  clear), so scene construction does not perform database I/O. Callbacks run
   on worker threads and must not throw; retained callback exceptions can be
   rethrown with `RethrowCallbackException`.
 - `TileLayer` selects a bounded set of visible tiles around the viewport
@@ -107,8 +109,13 @@ identities replace their texture, and stable images upload once. Both backends
 consume the same immutable mesh and shared RGBA ownership, so unavailable
 images and invalid mesh items leave the remaining frame drawable.
 
-The separate COM tile interface and visible attribution are intentionally
-deferred. This phase does not change any published ActiveX interface or IID.
+`IMapWinGISControlTiles` is a separate dispatch interface. It forwards tile
+visibility, provider and selected-matrix information, cache limits and path,
+cache clearing, and attribution metadata to the one Core `MapView`; it does not
+modify the versioned control interfaces. The ActiveX control selects a default
+per-user SQLite path and draws a clickable OSM attribution badge after the
+cached or rendered layer frame. Attribution remains visible when tile images
+are hidden and is not stored in either renderer's cache.
 
 ## DLL boundary
 

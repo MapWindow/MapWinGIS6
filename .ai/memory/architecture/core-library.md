@@ -93,10 +93,13 @@ no-transform path. See `Map.cpp`, `MapRenderScene.cpp`, and
 The Core `tiles/` area owns provider-independent matrix configuration, WinHTTP
 transport, GDAL image decoding, RAM LRU caching, SQLite persistence, and a
 bounded request scheduler. `TileManager` callbacks run on worker threads;
-renderers must consume shared decoded images on their own thread-safe boundary.
-The initial implementation does not activate a map layer or render attribution;
-those remain ActiveX/rendering integration responsibilities. See
-`TileProvider.h`, `TileSource.h`, `TileCache.h`, and `TileManager.h`.
+SQLite opens lazily on a worker's first request unless an explicit cache clear
+opens it on the caller's thread. Renderers must consume shared decoded images
+on their own thread-safe boundary. `MapView` exposes provider, selected-level,
+visibility, and cache configuration needed by hosts without moving HTTP or
+database work into ActiveX. Attribution remains an ActiveX drawing concern.
+See `TileProvider.h`, `TileSource.h`, `TileCache.h`, `TileManager.h`,
+`TileLayer.h`, and `MapView.h`.
 
 ## References
 

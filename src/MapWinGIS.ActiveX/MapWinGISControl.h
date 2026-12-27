@@ -5,7 +5,7 @@
  * @brief Declares the COM-creatable MapWinGIS ActiveX control.
  *
  * Provides automation for vector loading, map navigation, GDAL operations,
- * rendering preferences, and painting polygon and polyline layers. The control owns one
+ * rendering preferences, background tiles, and visible attribution. The control owns one
  * Core MapView, the only map and view state; it forwards host events to it
  * and draws its render scene through its viewport. Fill meshes for loaded
  * scenes are prepared in the background and completed on the control thread.
@@ -21,6 +21,7 @@
 #include <atlbase.h>
 #include <atlcom.h>
 #include <atlctl.h>
+#include <atlacc.h>
 
 #include "MapWinGIS.ActiveX_i.h"
 #include "mapwingis/map/MapView.h"
@@ -58,6 +59,7 @@ class ATL_NO_VTABLE CMapWinGISControl :
         0xFFFF,
         0xFFFF>,
     public ISupportErrorInfo,
+    public ATL::IAccessibleImpl<CMapWinGISControl>,
     // Load the default dispatch type information from this OCX, not a
     // potentially older registered copy of the same type library.
     public ATL::IDispatchImpl<
@@ -75,6 +77,12 @@ class ATL_NO_VTABLE CMapWinGISControl :
     public ATL::IDispatchImpl<
         IMapWinGISControlProjection,
         &IID_IMapWinGISControlProjection,
+        &LIBID_MapWinGISActiveXLib,
+        0xFFFF,
+        0xFFFF>,
+    public ATL::IDispatchImpl<
+        IMapWinGISControlTiles,
+        &IID_IMapWinGISControlTiles,
         &LIBID_MapWinGISActiveXLib,
         0xFFFF,
         0xFFFF>
@@ -95,6 +103,8 @@ public:
         COM_INTERFACE_ENTRY(IMapWinGISControl)
         COM_INTERFACE_ENTRY(IMapWinGISControlGdal)
         COM_INTERFACE_ENTRY(IMapWinGISControlProjection)
+        COM_INTERFACE_ENTRY(IMapWinGISControlTiles)
+        COM_INTERFACE_ENTRY(IAccessible)
         COM_INTERFACE_ENTRY(ISupportErrorInfo)
         COM_INTERFACE_ENTRY(IProvideClassInfo)
         COM_INTERFACE_ENTRY(IProvideClassInfo2)
@@ -130,6 +140,8 @@ public:
         MESSAGE_HANDLER(WM_MOUSEWHEEL, OnMouseWheel)
         MESSAGE_HANDLER(WM_KEYDOWN, OnKeyDown)
         MESSAGE_HANDLER(WM_KEYUP, OnKeyUp)
+        MESSAGE_HANDLER(WM_GETOBJECT, OnGetObject)
+        MESSAGE_HANDLER(WM_SETFOCUS, OnSetFocus)
         MESSAGE_HANDLER(WM_KILLFOCUS, OnKillFocus)
         MESSAGE_HANDLER(WM_GETDLGCODE, OnGetDlgCode)
         MESSAGE_HANDLER(WM_SETCURSOR, OnSetCursor)
@@ -148,6 +160,32 @@ public:
     STDMETHOD(get_MouseMode)(LONG* mode) override;
     STDMETHOD(put_MouseMode)(LONG mode) override;
     STDMETHOD(TranslateAccelerator)(LPMSG message) override;
+    STDMETHOD(get_accParent)(IDispatch** parent) override;
+    STDMETHOD(get_accChildCount)(long* count) override;
+    STDMETHOD(get_accChild)(VARIANT child, IDispatch** dispatch) override;
+    STDMETHOD(get_accName)(VARIANT child, BSTR* name) override;
+    STDMETHOD(get_accValue)(VARIANT child, BSTR* value) override;
+    STDMETHOD(get_accDescription)(VARIANT child, BSTR* description) override;
+    STDMETHOD(get_accRole)(VARIANT child, VARIANT* role) override;
+    STDMETHOD(get_accState)(VARIANT child, VARIANT* state) override;
+    STDMETHOD(get_accHelp)(VARIANT child, BSTR* help) override;
+    STDMETHOD(get_accHelpTopic)(BSTR* topic, VARIANT child, long* context) override;
+    STDMETHOD(get_accKeyboardShortcut)(VARIANT child, BSTR* shortcut) override;
+    STDMETHOD(get_accFocus)(VARIANT* child) override;
+    STDMETHOD(get_accSelection)(VARIANT* child) override;
+    STDMETHOD(get_accDefaultAction)(VARIANT child, BSTR* action) override;
+    STDMETHOD(accSelect)(long flags, VARIANT child) override;
+    STDMETHOD(accLocation)(
+        long* left,
+        long* top,
+        long* width,
+        long* height,
+        VARIANT child) override;
+    STDMETHOD(accNavigate)(long direction, VARIANT start, VARIANT* end) override;
+    STDMETHOD(accHitTest)(long left, long top, VARIANT* child) override;
+    STDMETHOD(accDoDefaultAction)(VARIANT child) override;
+    STDMETHOD(put_accName)(VARIANT, BSTR) override;
+    STDMETHOD(put_accValue)(VARIANT, BSTR) override;
     STDMETHOD(get_CoreInitialized)(VARIANT_BOOL* initialized) override;
     STDMETHOD(LoadVectorDataset)(BSTR path) override;
     STDMETHOD(ClearLayers)() override;
@@ -189,6 +227,20 @@ public:
     STDMETHOD(ClearLayerReprojection)(LONGLONG layerId) override;
     STDMETHOD(LayerDisplayProjection)(LONGLONG layerId, BSTR* wkt) override;
     STDMETHOD(LayerDisplayEpsg)(LONGLONG layerId, LONG* epsg) override;
+    STDMETHOD(get_TileLayerVisible)(VARIANT_BOOL* visible) override;
+    STDMETHOD(put_TileLayerVisible)(VARIANT_BOOL visible) override;
+    STDMETHOD(get_TileProviderId)(BSTR* providerId) override;
+    STDMETHOD(get_TileProviderName)(BSTR* providerName) override;
+    STDMETHOD(get_TileZoom)(LONG* zoom) override;
+    STDMETHOD(get_TileMemoryCacheBytes)(LONGLONG* bytes) override;
+    STDMETHOD(put_TileMemoryCacheBytes)(LONGLONG bytes) override;
+    STDMETHOD(get_TileDiskCacheBytes)(LONGLONG* bytes) override;
+    STDMETHOD(put_TileDiskCacheBytes)(LONGLONG bytes) override;
+    STDMETHOD(get_TileDiskCachePath)(BSTR* path) override;
+    STDMETHOD(put_TileDiskCachePath)(BSTR path) override;
+    STDMETHOD(ClearTileCache)() override;
+    STDMETHOD(get_TileAttribution)(BSTR* attribution) override;
+    STDMETHOD(get_TileAttributionUrl)(BSTR* url) override;
     STDMETHOD(BeginGdalOperation)(
         BSTR algorithmPath,
         SAFEARRAY* arguments,
@@ -215,6 +267,8 @@ public:
     LRESULT OnMouseWheel(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnKeyDown(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnKeyUp(UINT, WPARAM, LPARAM, BOOL& handled);
+    LRESULT OnGetObject(UINT, WPARAM, LPARAM, BOOL& handled);
+    LRESULT OnSetFocus(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnKillFocus(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnGetDlgCode(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnSetCursor(UINT, WPARAM, LPARAM, BOOL& handled);
@@ -256,6 +310,8 @@ private:
     [[nodiscard]] POINT ClampMousePointToViewport(POINT point) const noexcept;
     /// Draws the active drag rectangle relative to the supplied frame bounds.
     void DrawMouseZoomRectangle(HDC dc, const RECT& bounds) const noexcept;
+    void DrawTileAttribution(HDC dc, const RECT& bounds, bool interactive) noexcept;
+    bool OpenTileAttribution() noexcept;
 
     /// Ends an active drag pan through every termination path (button-up,
     /// capture loss, cancel mode, button released): stops panning,
@@ -329,4 +385,8 @@ private:
     POINT _mouseZoomStart{};
     POINT _mouseZoomEnd{};
     bool _isMouseZooming = false;
+    RECT _tileAttributionBounds{};
+    bool _tileAttributionBoundsValid = false;
+    bool _tileAttributionFocused = false;
+    bool _tileAttributionReverseEntryPending = false;
 };

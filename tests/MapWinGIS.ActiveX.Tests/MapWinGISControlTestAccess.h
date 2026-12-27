@@ -79,6 +79,24 @@ namespace mwg::activex::testing
             return control._view.IsTileLayerEnabled();
         }
 
+        [[nodiscard]] static bool TileAttributionVisible(
+            const CMapWinGISControl& control) noexcept
+        {
+            return control._tileAttributionBoundsValid;
+        }
+
+        [[nodiscard]] static RECT TileAttributionBounds(
+            const CMapWinGISControl& control) noexcept
+        {
+            return control._tileAttributionBounds;
+        }
+
+        [[nodiscard]] static bool TileAttributionFocused(
+            const CMapWinGISControl& control) noexcept
+        {
+            return control._tileAttributionFocused;
+        }
+
         [[nodiscard]] static HWND DispatchWindowHandle(
             const CMapWinGISControl& control) noexcept
         {
