@@ -491,6 +491,7 @@ STDMETHODIMP CMapWinGISControl::InterfaceSupportsErrorInfo(REFIID interfaceId)
         IsEqualIID(interfaceId, IID_IMapWinGISControlGdal) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlProjection) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlTiles) ||
+        IsEqualIID(interfaceId, IID_IMapWinGISControlTiles2) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlDiagnostics) ? S_OK : S_FALSE;
 }
 
@@ -1998,7 +1999,7 @@ STDMETHODIMP CMapWinGISControl::get_TileProviderCount(LONG* const count)
     {
         return SetControlComErrorInfo(
             "The tile provider count output pointer is null.",
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_POINTER);
     }
     *count = static_cast<LONG>(
@@ -2008,7 +2009,7 @@ STDMETHODIMP CMapWinGISControl::get_TileProviderCount(LONG* const count)
     return S_OK;
 }
 
-STDMETHODIMP CMapWinGISControl::get_TileProviderIds(
+STDMETHODIMP CMapWinGISControl::GetTileProviderId(
     const LONG index,
     BSTR* const providerId)
 {
@@ -2016,7 +2017,7 @@ STDMETHODIMP CMapWinGISControl::get_TileProviderIds(
     {
         return SetControlComErrorInfo(
             "The tile provider id output pointer is null.",
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_POINTER);
     }
     *providerId = nullptr;
@@ -2024,18 +2025,35 @@ STDMETHODIMP CMapWinGISControl::get_TileProviderIds(
     {
         return SetControlComErrorInfo(
             "The tile provider index is negative.",
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_INVALIDARG);
     }
-    const auto id = _view.TileProviderId(static_cast<std::size_t>(index));
-    if (!id.has_value())
+    try
+    {
+        const auto id = _view.TileProviderId(static_cast<std::size_t>(index));
+        if (!id.has_value())
+        {
+            return SetControlComErrorInfo(
+                "The tile provider index is out of range.",
+                IID_IMapWinGISControlTiles2,
+                E_INVALIDARG);
+        }
+        return Utf8ToBstr(*id, providerId);
+    }
+    catch (const std::bad_alloc&)
     {
         return SetControlComErrorInfo(
-            "The tile provider index is out of range.",
-            IID_IMapWinGISControlTiles,
-            E_INVALIDARG);
+            "Out of memory while reading the tile provider id.",
+            IID_IMapWinGISControlTiles2,
+            E_OUTOFMEMORY);
     }
-    return Utf8ToBstr(*id, providerId);
+    catch (...)
+    {
+        return SetControlComErrorInfo(
+            "An unexpected error occurred while reading the tile provider id.",
+            IID_IMapWinGISControlTiles2,
+            E_UNEXPECTED);
+    }
 }
 
 STDMETHODIMP CMapWinGISControl::SelectTileProvider(BSTR providerId)
@@ -2044,7 +2062,7 @@ STDMETHODIMP CMapWinGISControl::SelectTileProvider(BSTR providerId)
     {
         return SetControlComErrorInfo(
             "The tile provider id is null.",
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_INVALIDARG);
     }
     try
@@ -2055,32 +2073,36 @@ STDMETHODIMP CMapWinGISControl::SelectTileProvider(BSTR providerId)
         {
             return SetControlComErrorInfo(
                 "The tile provider id is not valid UTF-8.",
-                IID_IMapWinGISControlTiles,
+                IID_IMapWinGISControlTiles2,
                 conversion);
         }
+        const bool alreadyActive = id == _view.GetTileProvider().Id();
         if (!_view.SetTileProvider(id))
         {
             return SetControlComErrorInfo(
-                "The tile provider is not registered or is already active.",
-                IID_IMapWinGISControlTiles,
+                "The tile provider is not registered.",
+                IID_IMapWinGISControlTiles2,
                 E_INVALIDARG);
         }
-        InvalidateLayerCache();
-        FireViewChange();
+        if (!alreadyActive)
+        {
+            InvalidateLayerCache();
+            FireViewChange();
+        }
         return S_OK;
     }
     catch (const std::bad_alloc&)
     {
         return SetControlComErrorInfo(
             "Out of memory while selecting the tile provider.",
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_OUTOFMEMORY);
     }
     catch (...)
     {
         return SetControlComErrorInfo(
             "An unexpected error occurred while selecting the tile provider.",
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_UNEXPECTED);
     }
 }
@@ -2112,7 +2134,7 @@ STDMETHODIMP CMapWinGISControl::RegisterTileProvider(
             {
                 return SetControlComErrorInfo(
                     "A required tile provider string argument is null.",
-                    IID_IMapWinGISControlTiles,
+                    IID_IMapWinGISControlTiles2,
                     E_INVALIDARG);
             }
             const HRESULT conversion =
@@ -2121,7 +2143,7 @@ STDMETHODIMP CMapWinGISControl::RegisterTileProvider(
             {
                 return SetControlComErrorInfo(
                     "A tile provider string argument is not valid UTF-8.",
-                    IID_IMapWinGISControlTiles,
+                    IID_IMapWinGISControlTiles2,
                     conversion);
             }
         }
@@ -2140,7 +2162,7 @@ STDMETHODIMP CMapWinGISControl::RegisterTileProvider(
             {
                 return SetControlComErrorInfo(
                     "A tile provider string argument is not valid UTF-8.",
-                    IID_IMapWinGISControlTiles,
+                    IID_IMapWinGISControlTiles2,
                     conversion);
             }
         }
@@ -2149,7 +2171,7 @@ STDMETHODIMP CMapWinGISControl::RegisterTileProvider(
             return SetControlComErrorInfo(
                 "Custom template providers currently require EPSG:3857 "
                 "(Web Mercator).",
-                IID_IMapWinGISControlTiles,
+                IID_IMapWinGISControlTiles2,
                 E_INVALIDARG);
         }
         if (addressingScheme != TileAddressingXyz &&
@@ -2157,7 +2179,7 @@ STDMETHODIMP CMapWinGISControl::RegisterTileProvider(
         {
             return SetControlComErrorInfo(
                 "The tile addressing scheme is not recognized.",
-                IID_IMapWinGISControlTiles,
+                IID_IMapWinGISControlTiles2,
                 E_INVALIDARG);
         }
 
@@ -2177,7 +2199,7 @@ STDMETHODIMP CMapWinGISControl::RegisterTileProvider(
         {
             return SetControlComErrorInfo(
                 "A tile provider with the same id is already registered.",
-                IID_IMapWinGISControlTiles,
+                IID_IMapWinGISControlTiles2,
                 E_INVALIDARG);
         }
         return S_OK;
@@ -2186,28 +2208,28 @@ STDMETHODIMP CMapWinGISControl::RegisterTileProvider(
     {
         return SetControlComErrorInfo(
             error.what(),
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_INVALIDARG);
     }
     catch (const mwg::CoreError& error)
     {
         return SetControlComErrorInfo(
             error.what(),
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_FAIL);
     }
     catch (const std::bad_alloc&)
     {
         return SetControlComErrorInfo(
             "Out of memory while registering the tile provider.",
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_OUTOFMEMORY);
     }
     catch (...)
     {
         return SetControlComErrorInfo(
             "An unexpected error occurred while registering the tile provider.",
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_UNEXPECTED);
     }
 }
@@ -2218,7 +2240,7 @@ STDMETHODIMP CMapWinGISControl::get_TileZoomMin(LONG* const zoom)
     {
         return SetControlComErrorInfo(
             "The minimum tile zoom output pointer is null.",
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_POINTER);
     }
     const auto& options = _view.GetTileLayerOptions();
@@ -2230,11 +2252,18 @@ STDMETHODIMP CMapWinGISControl::get_TileZoomMin(LONG* const zoom)
 
 STDMETHODIMP CMapWinGISControl::put_TileZoomMin(const LONG zoom)
 {
+    if (zoom < -1)
+    {
+        return SetControlComErrorInfo(
+            "The minimum tile zoom must be -1 or a non-negative level.",
+            IID_IMapWinGISControlTiles2,
+            E_INVALIDARG);
+    }
     const auto& options = _view.GetTileLayerOptions();
     try
     {
         if (_view.SetTileZoomRange(
-                zoom < 0 ? std::optional<int>{} : std::optional<int>{zoom},
+                zoom == -1 ? std::optional<int>{} : std::optional<int>{zoom},
                 options.maximumLevel))
         {
             InvalidateLayerCache();
@@ -2246,14 +2275,14 @@ STDMETHODIMP CMapWinGISControl::put_TileZoomMin(const LONG zoom)
     {
         return SetControlComErrorInfo(
             error.what(),
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_INVALIDARG);
     }
     catch (...)
     {
         return SetControlComErrorInfo(
             "An unexpected error occurred while setting the minimum tile zoom.",
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_UNEXPECTED);
     }
 }
@@ -2264,7 +2293,7 @@ STDMETHODIMP CMapWinGISControl::get_TileZoomMax(LONG* const zoom)
     {
         return SetControlComErrorInfo(
             "The maximum tile zoom output pointer is null.",
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_POINTER);
     }
     const auto& options = _view.GetTileLayerOptions();
@@ -2276,12 +2305,19 @@ STDMETHODIMP CMapWinGISControl::get_TileZoomMax(LONG* const zoom)
 
 STDMETHODIMP CMapWinGISControl::put_TileZoomMax(const LONG zoom)
 {
+    if (zoom < -1)
+    {
+        return SetControlComErrorInfo(
+            "The maximum tile zoom must be -1 or a non-negative level.",
+            IID_IMapWinGISControlTiles2,
+            E_INVALIDARG);
+    }
     const auto& options = _view.GetTileLayerOptions();
     try
     {
         if (_view.SetTileZoomRange(
                 options.minimumLevel,
-                zoom < 0 ? std::optional<int>{} : std::optional<int>{zoom}))
+                zoom == -1 ? std::optional<int>{} : std::optional<int>{zoom}))
         {
             InvalidateLayerCache();
             FireViewChange();
@@ -2292,14 +2328,14 @@ STDMETHODIMP CMapWinGISControl::put_TileZoomMax(const LONG zoom)
     {
         return SetControlComErrorInfo(
             error.what(),
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_INVALIDARG);
     }
     catch (...)
     {
         return SetControlComErrorInfo(
             "An unexpected error occurred while setting the maximum tile zoom.",
-            IID_IMapWinGISControlTiles,
+            IID_IMapWinGISControlTiles2,
             E_UNEXPECTED);
     }
 }

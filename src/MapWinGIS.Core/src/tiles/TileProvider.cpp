@@ -9,11 +9,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwctype>
 #include <limits>
 #include <mutex>
 #include <set>
 #include <stdexcept>
 #include <utility>
+
+#include <windows.h>
+#include <winhttp.h>
 
 #include "mapwingis/core/Error.h"
 
@@ -46,6 +50,90 @@ namespace mwg
         constexpr double kMaximumWebMercatorLatitude = 85.0511287798066;
         constexpr std::uint64_t kMaximumVisibleTiles = 100'000;
         constexpr double kPi = 3.14159265358979323846;
+
+        [[nodiscard]] std::wstring ToWideUrl(const std::string_view url)
+        {
+            if (url.size() >
+                static_cast<std::size_t>(std::numeric_limits<int>::max()))
+            {
+                throw InvalidArgument("Tile URL is too long");
+            }
+            const int length = MultiByteToWideChar(
+                CP_UTF8, MB_ERR_INVALID_CHARS, url.data(),
+                static_cast<int>(url.size()), nullptr, 0);
+            if (length <= 0)
+                throw InvalidArgument("Tile URL is not valid UTF-8");
+            std::wstring result(static_cast<std::size_t>(length), L'\0');
+            if (MultiByteToWideChar(
+                    CP_UTF8, MB_ERR_INVALID_CHARS, url.data(),
+                    static_cast<int>(url.size()), result.data(), length) != length)
+            {
+                throw InvalidArgument("Tile URL is not valid UTF-8");
+            }
+            return result;
+        }
+
+        void ValidateHttpUrl(const std::string_view url)
+        {
+            if (url.empty() ||
+                std::any_of(
+                    url.begin(), url.end(),
+                    [](const unsigned char character)
+                    {
+                        return character <= 0x20 || character == 0x7f;
+                    }))
+            {
+                throw InvalidArgument(
+                    "Tile URL must not be empty or contain spaces or control characters");
+            }
+
+            const std::size_t schemeEnd = url.find("://");
+            if (schemeEnd == std::string_view::npos)
+                throw InvalidArgument("Tile URL must use HTTP or HTTPS");
+            const std::size_t authorityStart = schemeEnd + 3;
+            const std::size_t authorityEnd =
+                url.find_first_of("/?#", authorityStart);
+            const std::string_view authority = url.substr(
+                authorityStart,
+                authorityEnd == std::string_view::npos
+                    ? std::string_view::npos
+                    : authorityEnd - authorityStart);
+            if (authority.empty() || authority.find('@') != std::string_view::npos)
+            {
+                throw InvalidArgument(
+                    "Tile URL must have a host and must not contain credentials");
+            }
+
+            const std::wstring wideUrl = ToWideUrl(url);
+            URL_COMPONENTS components{};
+            components.dwStructSize = sizeof(components);
+            components.dwHostNameLength = static_cast<DWORD>(-1);
+            if (!WinHttpCrackUrl(wideUrl.c_str(), 0, 0, &components) ||
+                (components.nScheme != INTERNET_SCHEME_HTTP &&
+                 components.nScheme != INTERNET_SCHEME_HTTPS) ||
+                components.dwHostNameLength == 0)
+            {
+                throw InvalidArgument("Tile URL must be a valid HTTP or HTTPS URL");
+            }
+            if ((components.nScheme == INTERNET_SCHEME_HTTP &&
+                 components.nPort == INTERNET_DEFAULT_HTTPS_PORT) ||
+                (components.nScheme == INTERNET_SCHEME_HTTPS &&
+                 components.nPort == INTERNET_DEFAULT_HTTP_PORT))
+            {
+                throw InvalidArgument(
+                    "Tile URL scheme does not match its standard service port");
+            }
+        }
+
+        [[nodiscard]] bool IsGlobalWebMercatorMatrix(
+            const int projectionEpsg, const TileMatrix& matrix) noexcept
+        {
+            constexpr double radius = 20'037'508.342789244;
+            constexpr double tolerance = 0.01;
+            return projectionEpsg == 3857 &&
+                   std::abs(matrix.extent.xMin + radius) <= tolerance &&
+                   std::abs(matrix.extent.xMax - radius) <= tolerance;
+        }
 
         [[nodiscard]] std::vector<TileMatrix> WebMercatorMatrices(
             const int minLevel, const int maxLevel)
@@ -118,6 +206,7 @@ namespace mwg
         {
             throw InvalidArgument("Tile provider identity, URL, User-Agent, projection, and matrices are required");
         }
+        ValidateHttpUrl(urlTemplate);
 
         std::set<int> levels;
         for (const TileMatrix& matrix : matrices)
@@ -319,33 +408,27 @@ namespace mwg
 
         try
         {
+            const std::lock_guard lock(_impl->geoTransformMutex);
+            if (!_impl->geoTransform.has_value() &&
+                !_impl->geoTransformFailed)
             {
-                const std::lock_guard lock(_impl->geoTransformMutex);
-                if (!_impl->geoTransform.has_value() &&
-                    !_impl->geoTransformFailed)
+                try
                 {
-                    try
-                    {
-                        _impl->geoTransform =
-                            Projection::FromEpsg(4326).TransformTo(
-                                Projection::FromEpsg(_impl->projectionEpsg));
-                    }
-                    catch (...)
-                    {
-                        _impl->geoTransformFailed = true;
-                    }
+                    _impl->geoTransform =
+                        Projection::FromEpsg(4326).TransformTo(
+                            Projection::FromEpsg(_impl->projectionEpsg));
+                }
+                catch (...)
+                {
+                    _impl->geoTransformFailed = true;
                 }
             }
-            const std::optional<ProjectionTransform> transform = [&]
-            {
-                const std::lock_guard lock(_impl->geoTransformMutex);
-                return _impl->geoTransform;
-            }();
-            if (!transform.has_value())
+            if (!_impl->geoTransform.has_value())
                 return std::nullopt;
             double x = longitude;
             double y = latitude;
-            if (!(*transform)(x, y) || !std::isfinite(x) || !std::isfinite(y))
+            if (!(*_impl->geoTransform)(x, y) ||
+                !std::isfinite(x) || !std::isfinite(y))
                 return std::nullopt;
             return TileMapPoint{x, y};
         }
@@ -393,21 +476,54 @@ namespace mwg
         if (!matrix || !requestedExtent.IsValid())
             return {};
 
-        // Decompose the requested x-range into windows inside the matrix.
-        // A view crossing the antimeridian of a global matrix produces a
-        // main window and one wrapped window; tiles are reported once.
+        // Decompose global Web Mercator views into matrix windows. Regional
+        // matrices keep their native coverage and never wrap.
         std::vector<std::pair<double, double>> windows;
         const double width = matrix->extent.Width();
         Extent extent = requestedExtent;
-        while (extent.xMin >= matrix->extent.xMax && width > 0.0)
+        if (IsGlobalWebMercatorMatrix(_impl->projectionEpsg, *matrix))
         {
-            extent.xMin -= width;
-            extent.xMax -= width;
-        }
-        while (extent.xMax <= matrix->extent.xMin && width > 0.0)
-        {
-            extent.xMin += width;
-            extent.xMax += width;
+            const double requestedWidth = requestedExtent.Width();
+            const double largestMagnitude = std::max(
+                std::abs(requestedExtent.xMin),
+                std::abs(requestedExtent.xMax));
+            const double spacing =
+                std::nextafter(
+                    largestMagnitude,
+                    std::numeric_limits<double>::infinity()) -
+                largestMagnitude;
+            if (!std::isfinite(requestedWidth) ||
+                requestedWidth <= 0.0 ||
+                spacing >= width)
+            {
+                throw InvalidArgument(
+                    "Visible tile extent cannot be normalized at this magnitude");
+            }
+            const bool crossesWest =
+                requestedExtent.xMin < matrix->extent.xMin &&
+                requestedExtent.xMax > matrix->extent.xMin;
+            const bool crossesEast =
+                requestedExtent.xMax > matrix->extent.xMax &&
+                requestedExtent.xMin < matrix->extent.xMax;
+            const bool insideMatrix =
+                requestedExtent.xMin >= matrix->extent.xMin &&
+                requestedExtent.xMax <= matrix->extent.xMax;
+            if (requestedWidth >= width)
+            {
+                extent.xMin = matrix->extent.xMin;
+                extent.xMax = matrix->extent.xMax;
+            }
+            else if (!crossesWest && !crossesEast && !insideMatrix)
+            {
+                double offset =
+                    std::fmod(requestedExtent.xMin - matrix->extent.xMin, width);
+                if (offset < 0.0)
+                    offset += width;
+                extent.xMin = matrix->extent.xMin + offset;
+                if (extent.xMin >= matrix->extent.xMax)
+                    extent.xMin = matrix->extent.xMin;
+                extent.xMax = extent.xMin + requestedWidth;
+            }
         }
         const bool crossesWest =
             extent.xMin < matrix->extent.xMin &&
@@ -574,6 +690,7 @@ namespace mwg
         {
             throw CoreError("Tile URL template was not expanded");
         }
+        ValidateHttpUrl(url);
         return url;
     }
 }

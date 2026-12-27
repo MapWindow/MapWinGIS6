@@ -87,6 +87,12 @@ class ATL_NO_VTABLE CMapWinGISControl :
         0xFFFF,
         0xFFFF>,
     public ATL::IDispatchImpl<
+        IMapWinGISControlTiles2,
+        &IID_IMapWinGISControlTiles2,
+        &LIBID_MapWinGISActiveXLib,
+        0xFFFF,
+        0xFFFF>,
+    public ATL::IDispatchImpl<
         IMapWinGISControlDiagnostics,
         &IID_IMapWinGISControlDiagnostics,
         &LIBID_MapWinGISActiveXLib,
@@ -110,6 +116,7 @@ public:
         COM_INTERFACE_ENTRY(IMapWinGISControlGdal)
         COM_INTERFACE_ENTRY(IMapWinGISControlProjection)
         COM_INTERFACE_ENTRY(IMapWinGISControlTiles)
+        COM_INTERFACE_ENTRY(IMapWinGISControlTiles2)
         COM_INTERFACE_ENTRY(IMapWinGISControlDiagnostics)
         COM_INTERFACE_ENTRY(IAccessible)
         COM_INTERFACE_ENTRY(ISupportErrorInfo)
@@ -249,7 +256,7 @@ public:
     STDMETHOD(get_TileAttribution)(BSTR* attribution) override;
     STDMETHOD(get_TileAttributionUrl)(BSTR* url) override;
     STDMETHOD(get_TileProviderCount)(LONG* count) override;
-    STDMETHOD(get_TileProviderIds)(LONG index, BSTR* providerId) override;
+    STDMETHOD(GetTileProviderId)(LONG index, BSTR* providerId) override;
     STDMETHOD(SelectTileProvider)(BSTR providerId) override;
     STDMETHOD(RegisterTileProvider)(
         BSTR id,

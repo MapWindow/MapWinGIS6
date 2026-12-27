@@ -117,12 +117,14 @@ consume the same immutable mesh and shared RGBA ownership, so unavailable
 images and invalid mesh items leave the remaining frame drawable.
 
 `IMapWinGISControlTiles` is a separate dispatch interface. It forwards tile
-visibility, provider and selected-matrix information, cache limits and path,
-cache clearing, and attribution metadata to the one Core `MapView`; it does not
-modify the versioned control interfaces. The ActiveX control selects a default
-per-user SQLite path and draws a clickable OSM attribution badge after the
-cached or rendered layer frame. Attribution remains visible when tile images
-are hidden and is not stored in either renderer's cache.
+visibility, active-provider and selected-matrix information, cache limits and
+path, cache clearing, and attribution metadata to the one Core `MapView`.
+`IMapWinGISControlTiles2` adds provider registration, enumeration and selection,
+plus zoom restrictions without changing the original interface identity. The
+ActiveX control selects a default per-user SQLite path and draws a clickable
+OSM attribution badge after the cached or rendered layer frame. Attribution
+remains visible when tile images are hidden and is not stored in either
+renderer's cache.
 
 `MapView` owns a registry of `TileProvider` values seeded with the default
 OpenStreetMap preset. Core hosts register custom providers with
@@ -131,11 +133,10 @@ OpenStreetMap preset. Core hosts register custom providers with
 pending requests and discards the active layer while provider-keyed caches
 keep their entries. `SetTileZoomRange` restricts the selectable provider
 matrix levels; `TileLayer` applies the same restriction through
-`TileLayerOptions::minimumLevel` and `maximumLevel`. The ActiveX interface
-exposes these capabilities as `RegisterTileProvider` (URL template,
-addressing scheme, EPSG:3857, zoom range, attribution), `SelectTileProvider`,
-`TileProviderCount`, `TileProviderIds`, and the `TileZoomMin`/`TileZoomMax`
-properties.
+`TileLayerOptions::minimumLevel` and `maximumLevel`. ActiveX exposes provider
+registration (URL template, addressing scheme, EPSG:3857, zoom range,
+attribution), selection, enumeration, and the `TileZoomMin`/`TileZoomMax`
+properties through `IMapWinGISControlTiles2`.
 
 ## DLL boundary
 

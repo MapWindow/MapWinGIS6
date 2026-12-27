@@ -19,8 +19,11 @@
 #include <variant>
 #include <vector>
 
+#include <windows.h>
+
 #include "mapwingis/core/Error.h"
 #include "mapwingis/diagnostics/PerformanceDiagnostics.h"
+#include "mapwingis/gdal/GdalEnvironment.h"
 #include "mapwingis/vector/VectorDataset.h"
 #include "internal/VectorLayerAccess.h"
 #include "internal/VectorRenderSceneBuilder.h"
@@ -38,6 +41,75 @@ namespace mwg
             {
                 throw InvalidArgument("Zoom factor must be a finite number above 1");
             }
+        }
+
+        void ReportDiagnosticFailure(const std::string_view message) noexcept
+        {
+            try
+            {
+                GdalEnvironment::ReportDiagnostic(LogLevel::Warning, message);
+            }
+            catch (...)
+            {
+                ::OutputDebugStringA(
+                    "The GDAL diagnostic handler also failed.\n");
+            }
+        }
+
+        [[nodiscard]] std::pair<std::optional<int>, std::optional<int>>
+            ClampTileZoomRange(
+                const TileProvider& provider,
+                const std::optional<int> minimumLevel,
+                const std::optional<int> maximumLevel,
+                const bool chooseNearestWhenDisjoint)
+        {
+            std::vector<int> levels;
+            for (const TileMatrix& matrix : provider.Matrices())
+                levels.push_back(matrix.level);
+            if (levels.empty())
+                throw CoreError("Tile provider has no matrix levels");
+
+            std::optional<int> minimum = minimumLevel;
+            if (minimum.has_value())
+            {
+                const auto level = std::lower_bound(
+                    levels.begin(), levels.end(), *minimum);
+                minimum = level == levels.end() ? levels.back() : *level;
+            }
+
+            std::optional<int> maximum = maximumLevel;
+            if (maximum.has_value())
+            {
+                const auto level = std::upper_bound(
+                    levels.begin(), levels.end(), *maximum);
+                maximum = level == levels.begin()
+                    ? levels.front()
+                    : *std::prev(level);
+            }
+
+            if (minimum.has_value() && maximum.has_value() &&
+                *minimum > *maximum)
+            {
+                if (!chooseNearestWhenDisjoint)
+                {
+                    throw InvalidArgument(
+                        "Tile zoom range does not include a provider matrix level");
+                }
+                const long double midpoint =
+                    (static_cast<long double>(*minimumLevel) +
+                     static_cast<long double>(*maximumLevel)) /
+                    2.0L;
+                const int nearest = *std::min_element(
+                    levels.begin(), levels.end(),
+                    [midpoint](const int left, const int right)
+                    {
+                        return std::abs(static_cast<long double>(left) - midpoint) <
+                               std::abs(static_cast<long double>(right) - midpoint);
+                    });
+                minimum = nearest;
+                maximum = nearest;
+            }
+            return {minimum, maximum};
         }
 
     }
@@ -88,8 +160,14 @@ namespace mwg
                         "Tile state: " + _lastTileState);
                 }
             }
+            catch (const std::exception& error)
+            {
+                ReportDiagnosticFailure(error.what());
+            }
             catch (...)
             {
+                ReportDiagnosticFailure(
+                    "Tile state diagnostic failed with a non-standard exception");
             }
         }
 
@@ -301,16 +379,32 @@ namespace mwg
         }
         if (found->second.Id() == _impl->_tileProvider.Id())
         {
-            return false;
+            return true;
         }
+        const auto [minimumLevel, maximumLevel] = ClampTileZoomRange(
+            found->second,
+            _impl->_tileLayerOptions.minimumLevel,
+            _impl->_tileLayerOptions.maximumLevel,
+            true);
         _impl->_tileProvider = found->second;
+        _impl->_tileLayerOptions.minimumLevel = minimumLevel;
+        _impl->_tileLayerOptions.maximumLevel = maximumLevel;
         if (_impl->_tileLayer)
         {
             _impl->_tileLayer->CancelPending();
             _impl->_tileLayer.reset();
         }
         _impl->_scene.backgroundTiles.reset();
-        _impl->ReportTileState("provider selected: " + found->first);
+        _impl->ReportTileState(
+            "provider selected: " + found->first +
+            ", zoom range: minimum=" +
+            (minimumLevel.has_value()
+                 ? std::to_string(*minimumLevel)
+                 : std::string{"unrestricted"}) +
+            ", maximum=" +
+            (maximumLevel.has_value()
+                 ? std::to_string(*maximumLevel)
+                 : std::string{"unrestricted"}));
         return true;
     }
 
@@ -324,21 +418,34 @@ namespace mwg
             throw InvalidArgument(
                 "Minimum tile zoom level must not exceed the maximum level");
         }
+        const auto [clampedMinimum, clampedMaximum] = ClampTileZoomRange(
+            _impl->_tileProvider,
+            minimumLevel,
+            maximumLevel,
+            false);
         TileLayerOptions& options = _impl->_tileLayerOptions;
-        if (options.minimumLevel == minimumLevel &&
-            options.maximumLevel == maximumLevel)
+        if (options.minimumLevel == clampedMinimum &&
+            options.maximumLevel == clampedMaximum)
         {
             return false;
         }
-        options.minimumLevel = minimumLevel;
-        options.maximumLevel = maximumLevel;
+        options.minimumLevel = clampedMinimum;
+        options.maximumLevel = clampedMaximum;
         if (_impl->_tileLayer)
         {
             _impl->_tileLayer->CancelPending();
             _impl->_tileLayer.reset();
         }
         _impl->_scene.backgroundTiles.reset();
-        _impl->ReportTileState("zoom range changed");
+        _impl->ReportTileState(
+            "zoom range changed: minimum=" +
+            (clampedMinimum.has_value()
+                 ? std::to_string(*clampedMinimum)
+                 : std::string{"unrestricted"}) +
+            ", maximum=" +
+            (clampedMaximum.has_value()
+                 ? std::to_string(*clampedMaximum)
+                 : std::string{"unrestricted"}));
         return true;
     }
 
@@ -442,8 +549,14 @@ namespace mwg
                 }
             }
         }
+        catch (const std::exception& error)
+        {
+            ReportDiagnosticFailure(error.what());
+        }
         catch (...)
         {
+            ReportDiagnosticFailure(
+                "Diagnostic queue update failed with a non-standard exception");
         }
     }
 
@@ -468,8 +581,14 @@ namespace mwg
             const std::lock_guard lock(_impl->_diagnostics->mutex);
             _impl->_diagnostics->messages.clear();
         }
+        catch (const std::exception& error)
+        {
+            ReportDiagnosticFailure(error.what());
+        }
         catch (...)
         {
+            ReportDiagnosticFailure(
+                "Diagnostic queue clear failed with a non-standard exception");
         }
     }
 

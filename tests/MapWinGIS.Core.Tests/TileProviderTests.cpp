@@ -212,6 +212,49 @@ TEST(TileProvider, RejectsInvalidConfiguration)
         InvalidArgument);
 }
 
+TEST(TileProvider, RejectsInvalidOrCredentialBearingHttpUrls)
+{
+    const std::vector<TileMatrix> matrices{
+        {0, 256, 256, 1, 1, {-1.0, -1.0, 1.0, 1.0}}};
+    const auto makeProvider = [&matrices](const std::string& url)
+    {
+        return TileProvider(
+            "custom", "Custom", url, "Tests/1.0", "", "", 3857,
+            TileAddressingScheme::Xyz, matrices);
+    };
+
+    EXPECT_THROW(
+        (void)makeProvider("ftp://tiles.example.test/{z}/{x}/{y}.png"),
+        InvalidArgument);
+    EXPECT_THROW(
+        (void)makeProvider("http://tiles.example.test:443/{z}/{x}/{y}.png"),
+        InvalidArgument);
+    EXPECT_THROW(
+        (void)makeProvider("https://user:secret@tiles.example.test/{z}/{x}/{y}.png"),
+        InvalidArgument);
+    EXPECT_THROW(
+        (void)makeProvider("https://tiles.example.test/path with spaces/{z}"),
+        InvalidArgument);
+}
+
+TEST(TileProvider, DoesNotWrapRegionalMatricesAndBoundsWorldNormalization)
+{
+    const TileProvider regional(
+        "regional", "Regional", "https://tiles.example.test/{z}/{x}/{y}.png",
+        "Tests/1.0", "", "", 28992, TileAddressingScheme::Xyz,
+        {{0, 256, 256, 2, 2, {0.0, 0.0, 1000.0, 1000.0}}});
+    EXPECT_TRUE(
+        regional.VisibleCoordinates(0, {1500.0, 100.0, 1600.0, 200.0})
+            .empty());
+
+    const TileProvider global =
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0");
+    EXPECT_THROW(
+        (void)global.VisibleCoordinates(
+            0, {1.0e30, -1.0, 1.0000001e30, 1.0}),
+        InvalidArgument);
+}
+
 TEST(TileProvider, FlipsRowsAcrossTmsMatricesWithDifferentRowCounts)
 {
     const std::vector<TileMatrix> matrices{

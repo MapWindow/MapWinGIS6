@@ -314,12 +314,25 @@ library MapWinGISActiveXLib
         [propget, id(10)]
         HRESULT TileAttributionUrl([out, retval] BSTR* url);
 
+    };
+
+    [
+        object,
+        dual,
+        oleautomation,
+        uuid(8B4F46D9-FD52-4C6C-A5C1-3B6C5A0E2D17),
+        pointer_default(unique)
+    ]
+    interface IMapWinGISControlTiles2 : IDispatch
+    {
         // Registered background tile providers, ordered by id.
         [propget, id(11)]
         HRESULT TileProviderCount([out, retval] LONG* count);
 
-        [propget, id(12)]
-        HRESULT TileProviderIds([in] LONG index, [out, retval] BSTR* providerId);
+        [id(12)]
+        HRESULT GetTileProviderId(
+            [in] LONG index,
+            [out, retval] BSTR* providerId);
 
         // Selects a registered provider; fails when the id is unknown.
         [id(13)]
@@ -404,6 +417,7 @@ library MapWinGISActiveXLib
         interface IMapWinGISControlGdal;
         interface IMapWinGISControlProjection;
         interface IMapWinGISControlTiles;
+        interface IMapWinGISControlTiles2;
         interface IMapWinGISControlDiagnostics;
         [default, source] dispinterface IMapWinGISControlEvents;
     };

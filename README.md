@@ -49,9 +49,11 @@ adaptive reprojection meshes, and OpenGL reuses uploaded RGBA textures for the
 same mesh data. Custom XYZ and classic-TMS template providers can be
 registered and selected at run time, with an optional minimum and maximum zoom
 restriction, and views crossing the antimeridian resolve to wrapped tiles.
-The separate `IMapWinGISControlTiles` automation interface exposes visibility,
-provider enumeration, registration, and selection, zoom information and
-restriction, cache limits and path, cache clearing, and attribution metadata.
+The `IMapWinGISControlTiles` automation interface exposes tile visibility,
+active-provider information, the selected zoom, cache limits and path, cache
+clearing, and attribution metadata. `IMapWinGISControlTiles2` adds provider
+enumeration, registration and selection, plus minimum and maximum zoom
+restrictions, while preserving the original interface's COM identity.
 A clickable attribution badge is drawn independently of tile visibility. The
 default persistent cache is stored under `%LOCALAPPDATA%\MapWinGIS6`.
 

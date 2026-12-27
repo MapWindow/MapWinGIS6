@@ -25,6 +25,8 @@
 
 namespace mwg
 {
+    /// Callback messages are borrowed only for the duration of the call.
+    /// TileManager may invoke the callback concurrently on its worker threads.
     using TileDiagnosticCallback = std::function<void(std::string_view)>;
 
     class MWG_CORE_API TileCancellationToken
@@ -54,6 +56,7 @@ namespace mwg
         std::string age;
         std::string etag;
         std::string lastModified;
+        std::string proxyStatus;
         std::vector<std::uint8_t> bytes;
     };
 
@@ -70,13 +73,21 @@ namespace mwg
             const TileCancellationToken& cancellationToken) = 0;
     };
 
-    /// Synchronous WinHTTP transport. TileManager always calls it off-thread.
+    /// Synchronous WinHTTP transport. TileManager calls it off-thread.
+    /// The client is safe for concurrent calls and reuses sessions by User-Agent.
     class MWG_CORE_API WinHttpTileClient final : public TileHttpClient
     {
     public:
+        WinHttpTileClient();
+        ~WinHttpTileClient() override;
+
         [[nodiscard]] TileHttpResponse Get(
             const TileHttpRequest& request,
             const TileCancellationToken& cancellationToken) override;
+
+    private:
+        class Impl;
+        std::shared_ptr<Impl> _impl;
     };
 
     struct TileDownload

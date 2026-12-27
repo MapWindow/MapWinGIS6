@@ -193,6 +193,47 @@ TEST(TileLayerTest, RequestsAndPublishesDirectProjectionTiles)
     EXPECT_EQ(repeated->tiles.front().mesh, ready->tiles.front().mesh);
 }
 
+TEST(TileLayerTest, PlacesWrappedTilesOnTheVisibleSideOfTheWorld)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->bytes = PngBytes();
+    ASSERT_FALSE(client->bytes.empty());
+    UpdateCounter updates;
+    TileLayer layer(
+        TileProvider::OpenStreetMap("TileLayerTests"), {}, client);
+    layer.SetUpdateCallback(&CountUpdate, &updates);
+
+    constexpr double radius = 20'037'508.342789244;
+    Viewport viewport(256, 256);
+    viewport.SetView({radius - 500'000.0, 0.0}, 10'000.0);
+    const Projection mercator = Projection::FromEpsg(3857);
+    (void)layer.Scene(viewport, mercator);
+
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::seconds(5);
+    while ((client->calls.load() < 4 || updates.calls.load() == 0) &&
+           std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::yield();
+    }
+    ASSERT_GE(client->calls.load(), 4);
+    ASSERT_GE(updates.calls.load(), 1);
+
+    const auto scene = layer.Scene(viewport, mercator);
+    ASSERT_EQ(scene->tiles.size(), 4U);
+    EXPECT_TRUE(std::any_of(
+        scene->tiles.begin(), scene->tiles.end(),
+        [radius](const rendering::TileRenderItem& tile)
+        {
+            return std::any_of(
+                tile.mesh->vertices.begin(), tile.mesh->vertices.end(),
+                [radius](const rendering::TileRenderVertex& vertex)
+                {
+                    return vertex.x > radius;
+                });
+        }));
+}
+
 TEST(TileLayerTest, BuildsAdaptiveMeshForReprojectedTiles)
 {
     auto client = std::make_shared<MockHttpClient>();
@@ -291,6 +332,48 @@ TEST(TileLayerTest, MapViewQueuesAndClearsDiagnostics)
     view.LogDiagnostic("discarded");
     view.ClearDiagnostics();
     EXPECT_TRUE(view.DrainDiagnostics().empty());
+}
+
+TEST(TileLayerTest, DoesNotRepeatUnchangedSceneDiagnostics)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->bytes = PngBytes();
+    ASSERT_FALSE(client->bytes.empty());
+    UpdateCounter updates;
+    std::mutex diagnosticMutex;
+    std::vector<std::string> diagnostics;
+    TileLayerOptions options;
+    options.manager.diagnosticCallback =
+        [&diagnosticMutex, &diagnostics](const std::string_view message)
+        {
+            const std::lock_guard lock(diagnosticMutex);
+            diagnostics.emplace_back(message);
+        };
+    TileLayer layer(
+        TileProvider::OpenStreetMap("TileLayerTests"),
+        options,
+        client);
+    layer.SetUpdateCallback(&CountUpdate, &updates);
+    Viewport viewport(64, 64);
+    viewport.SetView({0.0, 0.0}, 10000.0);
+    const Projection mercator = Projection::FromEpsg(3857);
+
+    (void)layer.Scene(viewport, mercator);
+    ASSERT_TRUE(WaitFor(updates));
+    {
+        const std::lock_guard lock(diagnosticMutex);
+        diagnostics.clear();
+    }
+
+    (void)layer.Scene(viewport, mercator);
+
+    const std::lock_guard lock(diagnosticMutex);
+    EXPECT_TRUE(std::none_of(
+        diagnostics.begin(), diagnostics.end(),
+        [](const std::string& message)
+        {
+            return message.find("Tile scene:") == 0;
+        }));
 }
 
 TEST(TileLayerTest, MapViewRebuildsActiveTileLayerAfterCacheChanges)
@@ -453,11 +536,33 @@ TEST(TileLayerTest, MapViewRegistersAndSwitchesTileProviders)
 
     EXPECT_FALSE(view.SetTileProvider("missing"));
     EXPECT_EQ(view.GetTileProvider().Id(), "openstreetmap");
-    EXPECT_FALSE(view.SetTileProvider("openstreetmap"));
+    EXPECT_TRUE(view.SetTileProvider("openstreetmap"));
     EXPECT_TRUE(view.SetTileProvider("custom"));
     EXPECT_EQ(view.GetTileProvider().Id(), "custom");
     EXPECT_EQ(view.GetTileProvider().AddressingScheme(), TileAddressingScheme::Tms);
     EXPECT_EQ(view.GetTileProvider().Attribution(), "Custom attribution");
+}
+
+TEST(TileLayerTest, ClampsMapViewZoomBoundsToAvailableProviderLevels)
+{
+    MapView view;
+    EXPECT_TRUE(view.SetTileZoomRange(25, 30));
+    EXPECT_EQ(view.GetTileLayerOptions().minimumLevel, 19);
+    EXPECT_EQ(view.GetTileLayerOptions().maximumLevel, 19);
+
+    const double radius = 20'037'508.342789244;
+    const TileProvider custom(
+        "custom", "Custom", "https://tiles.example.test/{z}/{x}/{y}.png",
+        "MapWinGIS6.Tests/1.0", "", "", 3857,
+        TileAddressingScheme::Xyz,
+        {{3, 256, 256, 8, 8, {-radius, -radius, radius, radius}},
+         {7, 256, 256, 128, 128, {-radius, -radius, radius, radius}}});
+    ASSERT_TRUE(view.RegisterTileProvider(custom));
+    ASSERT_TRUE(view.SetTileProvider("custom"));
+    EXPECT_EQ(view.GetTileLayerOptions().minimumLevel, 7);
+    EXPECT_EQ(view.GetTileLayerOptions().maximumLevel, 7);
+
+    EXPECT_THROW(view.SetTileZoomRange(4, 5), InvalidArgument);
 }
 
 TEST(TileLayerTest, MapViewAppliesZoomRangeAndResetsTileLayer)

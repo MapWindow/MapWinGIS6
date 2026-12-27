@@ -102,7 +102,9 @@ internal sealed class MainForm : Form
         ClientSize = options.Automated
             ? new Size(720, 480)
             : new Size(980, 650);
-        MinimumSize = new Size(720, 500);
+        MinimumSize = options.Automated
+            ? new Size(620, 360)
+            : new Size(720, 500);
         StartPosition = FormStartPosition.CenterScreen;
         TopMost = options.Automated;
 
@@ -199,6 +201,7 @@ internal sealed class MainForm : Form
         };
         var mapAndDiagnostics = new SplitContainer
         {
+            Size = ClientSize,
             Dock = DockStyle.Fill,
             Orientation = Orientation.Horizontal,
             FixedPanel = FixedPanel.Panel2,
@@ -2445,9 +2448,26 @@ internal sealed class MainForm : Form
         {
             if (_diagnosticLog.TextLength > 500_000)
             {
-                _diagnosticLog.Text =
-                    _diagnosticLog.Text[Math.Max(
-                        0, _diagnosticLog.TextLength - 350_000)..];
+                var previousStart = _diagnosticLog.SelectionStart;
+                var previousLength = _diagnosticLog.SelectionLength;
+                var wasAtEnd =
+                    previousStart + previousLength >= _diagnosticLog.TextLength;
+                var removed = _diagnosticLog.TextLength - 350_000;
+                _diagnosticLog.Select(0, removed);
+                _diagnosticLog.SelectedText = string.Empty;
+                if (wasAtEnd)
+                {
+                    _diagnosticLog.SelectionStart = _diagnosticLog.TextLength;
+                    _diagnosticLog.ScrollToCaret();
+                }
+                else
+                {
+                    var selectionStart = Math.Max(0, previousStart - removed);
+                    var selectionLength = Math.Min(
+                        previousLength,
+                        _diagnosticLog.TextLength - selectionStart);
+                    _diagnosticLog.Select(selectionStart, selectionLength);
+                }
             }
             _diagnosticLog.AppendText(
                 $"{DateTime.Now:HH:mm:ss.fff} [{source}] {message}{Environment.NewLine}");

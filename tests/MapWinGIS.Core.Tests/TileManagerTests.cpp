@@ -7,18 +7,25 @@
  */
 #include <gtest/gtest.h>
 
+#include <WinSock2.h>
+#include <Windows.h>
+
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
+
+#pragma comment(lib, "Ws2_32.lib")
 
 #include <cpl_vsi.h>
 #include <gdal.h>
@@ -33,6 +40,121 @@ using namespace mwg;
 
 namespace
 {
+    class ScopedWinsock
+    {
+    public:
+        ScopedWinsock()
+            : _started(WSAStartup(MAKEWORD(2, 2), &_data) == 0)
+        {
+        }
+
+        ~ScopedWinsock()
+        {
+            if (_started)
+                WSACleanup();
+        }
+
+        [[nodiscard]] bool IsValid() const noexcept { return _started; }
+
+    private:
+        WSADATA _data{};
+        bool _started = false;
+    };
+
+    class ScopedEnvironmentVariable
+    {
+    public:
+        ScopedEnvironmentVariable(
+            const wchar_t* name, const wchar_t* value)
+            : _name(name)
+        {
+            std::vector<wchar_t> previous(32'768);
+            const DWORD length = GetEnvironmentVariableW(
+                name, previous.data(), static_cast<DWORD>(previous.size()));
+            _existed =
+                length > 0 &&
+                length < static_cast<DWORD>(previous.size());
+            if (_existed)
+                _previous.assign(previous.data(), length);
+            _setSuccessfully = SetEnvironmentVariableW(name, value) != 0;
+        }
+
+        ~ScopedEnvironmentVariable()
+        {
+            SetEnvironmentVariableW(
+                _name.c_str(),
+                _existed ? _previous.c_str() : nullptr);
+        }
+
+        [[nodiscard]] bool IsValid() const noexcept
+        {
+            return _setSuccessfully;
+        }
+
+    private:
+        std::wstring _name;
+        std::wstring _previous;
+        bool _existed = false;
+        bool _setSuccessfully = false;
+    };
+
+    class LoopbackListener
+    {
+    public:
+        LoopbackListener()
+            : _socket(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP))
+        {
+            if (_socket == INVALID_SOCKET)
+                return;
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            address.sin_port = 0;
+            if (bind(
+                    _socket,
+                    reinterpret_cast<const sockaddr*>(&address),
+                    sizeof(address)) == SOCKET_ERROR ||
+                listen(_socket, 4) == SOCKET_ERROR)
+            {
+                Close();
+                return;
+            }
+            int length = sizeof(address);
+            if (getsockname(
+                    _socket,
+                    reinterpret_cast<sockaddr*>(&address),
+                    &length) == SOCKET_ERROR)
+            {
+                Close();
+                return;
+            }
+            _port = ntohs(address.sin_port);
+        }
+
+        ~LoopbackListener() { Close(); }
+
+        [[nodiscard]] bool IsValid() const noexcept
+        {
+            return _socket != INVALID_SOCKET;
+        }
+
+        [[nodiscard]] SOCKET Handle() const noexcept { return _socket; }
+        [[nodiscard]] unsigned short Port() const noexcept { return _port; }
+
+        void Close() noexcept
+        {
+            if (_socket != INVALID_SOCKET)
+            {
+                closesocket(_socket);
+                _socket = INVALID_SOCKET;
+            }
+        }
+
+    private:
+        SOCKET _socket = INVALID_SOCKET;
+        unsigned short _port = 0;
+    };
+
     class ScopedLogHandlerReset
     {
     public:
@@ -299,7 +421,7 @@ TEST(TileSource, DecodesPngAndAppliesMinimumCacheLifetime)
     EXPECT_EQ(download.metadata.expiresAt - download.metadata.storedAt, 7 * 24 * 60 * 60);
 }
 
-TEST(TileSource, ReportsRequestUrlAndHttpResponse)
+TEST(TileSource, ReportsRedactedRequestLocationAndHttpResponse)
 {
     auto client = std::make_shared<MockHttpClient>();
     client->bytes = PngBytes();
@@ -318,11 +440,211 @@ TEST(TileSource, ReportsRequestUrlAndHttpResponse)
 
     ASSERT_EQ(diagnostics.size(), 2U);
     EXPECT_NE(
-        diagnostics[0].find(
-            "https://tile.openstreetmap.org/3/4/2.png"),
+        diagnostics[0].find("https://tile.openstreetmap.org/<redacted>"),
         std::string::npos);
+    EXPECT_NE(diagnostics[0].find("z=3 x=4 y=2"), std::string::npos);
+    EXPECT_EQ(diagnostics[0].find("/3/4/2.png"), std::string::npos);
     EXPECT_NE(diagnostics[1].find("HTTP 200"), std::string::npos);
+    EXPECT_NE(diagnostics[1].find("elapsed-ms="), std::string::npos);
     EXPECT_EQ(client->lastRequest.userAgent, "MapWinGIS6.Tests/1.0");
+}
+
+TEST(TileSource, NeverReportsCredentialsOrSecretsInUrlPathsOrQueries)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->bytes = PngBytes();
+    const TileProvider provider(
+        "private", "Private",
+        "https://tiles.example.test/private-token/{z}/{x}/{y}.png?api_key=secret-value",
+        "MapWinGIS6.Tests/1.0", "", "", 3857,
+        TileAddressingScheme::Xyz,
+        {{0, 256, 256, 1, 1,
+          {-20'037'508.342789244, -20'037'508.342789244,
+            20'037'508.342789244,  20'037'508.342789244}}});
+    std::vector<std::string> diagnostics;
+    TileSource source(
+        provider, client,
+        [&diagnostics](const std::string_view message)
+        {
+            diagnostics.emplace_back(message);
+        });
+
+    const TileCancellationToken cancellation;
+    (void)source.Download({0, 0, 0}, nullptr, cancellation);
+
+    ASSERT_EQ(diagnostics.size(), 2U);
+    for (const std::string& message : diagnostics)
+    {
+        EXPECT_EQ(message.find("private-token"), std::string::npos);
+        EXPECT_EQ(message.find("secret-value"), std::string::npos);
+        EXPECT_EQ(message.find("api_key"), std::string::npos);
+        EXPECT_NE(message.find("<redacted>"), std::string::npos);
+    }
+}
+
+TEST(WinHttpTileClient, TraceSettingDoesNotDisableInFlightCancellation)
+{
+    ScopedWinsock winsock;
+    ASSERT_TRUE(winsock.IsValid());
+
+    for (const wchar_t* traceValue : {L"1", L"0"})
+    {
+        SCOPED_TRACE(traceValue[0] == L'1' ? "trace=1" : "trace=0");
+        ScopedEnvironmentVariable trace(
+            L"MWG_TILE_HTTP_TRACE", traceValue);
+        ASSERT_TRUE(trace.IsValid());
+        LoopbackListener listener;
+        ASSERT_TRUE(listener.IsValid());
+
+        std::promise<bool> acceptedPromise;
+        std::future<bool> accepted = acceptedPromise.get_future();
+        std::promise<bool> requestPromise;
+        std::future<bool> requestReceived = requestPromise.get_future();
+        std::atomic_bool releaseServer{false};
+        const SOCKET listenerSocket = listener.Handle();
+        std::thread server([&]
+        {
+            sockaddr_in peerAddress{};
+            int addressLength = sizeof(peerAddress);
+            const SOCKET peer = accept(
+                listenerSocket,
+                reinterpret_cast<sockaddr*>(&peerAddress),
+                &addressLength);
+            if (peer == INVALID_SOCKET)
+            {
+                acceptedPromise.set_value(false);
+                requestPromise.set_value(false);
+                return;
+            }
+            acceptedPromise.set_value(true);
+            DWORD receiveTimeout = 1000;
+            setsockopt(
+                peer, SOL_SOCKET, SO_RCVTIMEO,
+                reinterpret_cast<const char*>(&receiveTimeout),
+                sizeof(receiveTimeout));
+            char request[4096]{};
+            const int received = recv(
+                peer, request, static_cast<int>(sizeof(request)), 0);
+            requestPromise.set_value(received > 0);
+            while (!releaseServer.load(std::memory_order_relaxed))
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            shutdown(peer, SD_BOTH);
+            closesocket(peer);
+        });
+
+        TileCancellationToken cancellation;
+        auto result = std::async(
+            std::launch::async,
+            [&cancellation, port = listener.Port()]
+            {
+                WinHttpTileClient client;
+                try
+                {
+                    (void)client.Get(
+                        {"http://127.0.0.1:" + std::to_string(port) + "/slow",
+                         "MapWinGIS6.Tests/1.0", {}, {}},
+                        cancellation);
+                    return false;
+                }
+                catch (const CoreError& error)
+                {
+                    return std::string_view(error.what()).find("cancelled") !=
+                           std::string_view::npos;
+                }
+            });
+
+        const bool connectionAccepted =
+            accepted.wait_for(std::chrono::seconds(5)) ==
+                std::future_status::ready &&
+            accepted.get();
+        const bool requestWasSent =
+            requestReceived.wait_for(std::chrono::seconds(5)) ==
+                std::future_status::ready &&
+            requestReceived.get();
+        cancellation.Cancel();
+        const bool returnedPromptly =
+            result.wait_for(std::chrono::seconds(2)) ==
+            std::future_status::ready;
+        releaseServer.store(true, std::memory_order_relaxed);
+        listener.Close();
+        server.join();
+
+        EXPECT_TRUE(connectionAccepted);
+        EXPECT_TRUE(requestWasSent);
+        EXPECT_TRUE(returnedPromptly);
+        if (returnedPromptly)
+            EXPECT_TRUE(result.get());
+    }
+}
+
+TEST(WinHttpTileClient, RetriesMalformedServerResponseOnANewRequest)
+{
+    ScopedWinsock winsock;
+    ASSERT_TRUE(winsock.IsValid());
+    LoopbackListener listener;
+    ASSERT_TRUE(listener.IsValid());
+    std::atomic_int acceptedRequests{0};
+    const SOCKET listenerSocket = listener.Handle();
+    std::thread server([&]
+    {
+        for (int attempt = 0; attempt < 2; ++attempt)
+        {
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(listenerSocket, &readable);
+            timeval timeout{5, 0};
+            if (select(0, &readable, nullptr, nullptr, &timeout) <= 0)
+                return;
+            sockaddr_in peerAddress{};
+            int addressLength = sizeof(peerAddress);
+            const SOCKET peer = accept(
+                listenerSocket,
+                reinterpret_cast<sockaddr*>(&peerAddress),
+                &addressLength);
+            if (peer == INVALID_SOCKET)
+                return;
+            ++acceptedRequests;
+            char request[4096]{};
+            (void)recv(peer, request, static_cast<int>(sizeof(request)), 0);
+            if (attempt == 0)
+            {
+                constexpr char malformed[] = "not an HTTP response\r\n\r\n";
+                (void)send(peer, malformed, sizeof(malformed) - 1, 0);
+            }
+            else
+            {
+                constexpr char response[] =
+                    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n"
+                    "Connection: close\r\n\r\ntile";
+                (void)send(peer, response, sizeof(response) - 1, 0);
+            }
+            shutdown(peer, SD_BOTH);
+            closesocket(peer);
+        }
+    });
+
+    TileCancellationToken cancellation;
+    TileHttpResponse response;
+    bool succeeded = false;
+    try
+    {
+        WinHttpTileClient client;
+        response = client.Get(
+            {"http://127.0.0.1:" + std::to_string(listener.Port()) + "/retry",
+             "MapWinGIS6.Tests/1.0", {}, {}},
+            cancellation);
+        succeeded = true;
+    }
+    catch (const CoreError&)
+    {
+    }
+    listener.Close();
+    server.join();
+
+    EXPECT_TRUE(succeeded);
+    EXPECT_EQ(response.statusCode, 200);
+    EXPECT_EQ(std::string(response.bytes.begin(), response.bytes.end()), "tile");
+    EXPECT_GE(acceptedRequests.load(), 2);
 }
 
 TEST(TileSource, SendsValidatorsAndHandlesNotModified)
@@ -461,6 +783,54 @@ TEST(TileManager, DownloadsOnceForDuplicateRequests)
     EXPECT_EQ(client->calls, 1);
     EXPECT_TRUE(manager.IsIdle());
     EXPECT_EQ(waiter.At(0).state, TileRequestState::Downloaded);
+}
+
+TEST(TileManager, ReportsFailureSuppressionAsSkipped)
+{
+    auto client = std::make_shared<MockHttpClient>();
+    client->fail = true;
+    std::mutex diagnosticMutex;
+    std::vector<std::string> diagnostics;
+    TileManagerOptions options = Options();
+    options.diagnosticCallback =
+        [&diagnosticMutex, &diagnostics](const std::string_view message)
+        {
+            const std::lock_guard lock(diagnosticMutex);
+            diagnostics.emplace_back(message);
+        };
+    TileManager manager(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"),
+        options,
+        client);
+    ResultWaiter waiter;
+    const TileRequest request{{0, 0, 0}, 0.0};
+    const auto callback = [&waiter](const TileRequestResult& result)
+    {
+        waiter.Receive(result);
+    };
+
+    manager.RequestTiles(
+        std::span<const TileRequest>(&request, 1), callback);
+    ASSERT_TRUE(waiter.Wait(1));
+    manager.RequestTiles(
+        std::span<const TileRequest>(&request, 1), callback);
+    ASSERT_TRUE(waiter.Wait(2));
+
+    std::lock_guard lock(diagnosticMutex);
+    EXPECT_TRUE(std::any_of(
+        diagnostics.begin(), diagnostics.end(),
+        [](const std::string& message)
+        {
+            return message.find(": skipped: Request skipped because") !=
+                   std::string::npos;
+        }));
+    EXPECT_TRUE(std::none_of(
+        diagnostics.begin(), diagnostics.end(),
+        [](const std::string& message)
+        {
+            return message.find("failed: Request skipped because") !=
+                   std::string::npos;
+        }));
 }
 
 TEST(TileManager, ReusesMemoryAndPersistentDiskCaches)
@@ -613,8 +983,15 @@ TEST(TileManager, CancellationDiscardsInFlightCompletion)
     auto client = std::make_shared<MockHttpClient>();
     client->block = true;
     client->bytes = PngBytes();
+    std::vector<std::string> diagnostics;
+    TileManagerOptions options = Options();
+    options.diagnosticCallback =
+        [&diagnostics](const std::string_view message)
+        {
+            diagnostics.emplace_back(message);
+        };
     TileManager manager(
-        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"), Options(), client);
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"), options, client);
     ResultWaiter waiter;
     const TileRequest request{{0, 0, 0}, 0.0};
     manager.RequestTiles(
@@ -629,6 +1006,12 @@ TEST(TileManager, CancellationDiscardsInFlightCompletion)
     EXPECT_TRUE(manager.IsIdle());
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     EXPECT_EQ(waiter.Count(), 0u);
+    EXPECT_TRUE(std::none_of(
+        diagnostics.begin(), diagnostics.end(),
+        [](const std::string& message)
+        {
+            return message.find(": failed") != std::string::npos;
+        }));
 }
 
 TEST(TileManager, CancellationPreservesOtherInFlightRequests)

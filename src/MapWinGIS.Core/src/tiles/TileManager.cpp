@@ -22,6 +22,8 @@
 #include <utility>
 #include <vector>
 
+#include <windows.h>
+
 #include "mapwingis/core/Error.h"
 #include "mapwingis/gdal/GdalEnvironment.h"
 
@@ -30,6 +32,19 @@ namespace mwg
     namespace
     {
         constexpr std::size_t kMaximumFailureRecords = 4096;
+
+        void ReportDiagnosticFailure(const std::string_view message) noexcept
+        {
+            try
+            {
+                GdalEnvironment::ReportDiagnostic(LogLevel::Warning, message);
+            }
+            catch (...)
+            {
+                ::OutputDebugStringA(
+                    "The GDAL diagnostic handler also failed.\n");
+            }
+        }
 
         struct TileKeyHash
         {
@@ -346,6 +361,8 @@ namespace mwg
                 }
                 catch (...)
                 {
+                    ReportDiagnosticFailure(
+                        "Could not format the tile disk-cache diagnostic");
                     return {};
                 }
             }
@@ -365,6 +382,8 @@ namespace mwg
                 }
                 catch (...)
                 {
+                    ReportDiagnosticFailure(
+                        "Tile disk-cache diagnostic reporting failed");
                 }
             }
 
@@ -376,8 +395,14 @@ namespace mwg
                 {
                     options.diagnosticCallback(message);
                 }
+                catch (const std::exception& error)
+                {
+                    ReportDiagnosticFailure(error.what());
+                }
                 catch (...)
                 {
+                    ReportDiagnosticFailure(
+                        "Tile diagnostic callback threw a non-standard exception");
                 }
             }
 
@@ -405,15 +430,29 @@ namespace mwg
                             message += "HTTP cache revalidated";
                             break;
                         case TileRequestState::Failed:
-                            message += result.error.empty()
-                                ? "failed"
-                                : "failed: " + result.error;
+                            if (result.error.starts_with(
+                                    "Request skipped because"))
+                            {
+                                message += "skipped: " + result.error;
+                            }
+                            else
+                            {
+                                message += result.error.empty()
+                                    ? "failed"
+                                    : "failed: " + result.error;
+                            }
                             break;
                     }
                     ReportDiagnostic(message);
                 }
+                catch (const std::exception& error)
+                {
+                    ReportDiagnosticFailure(error.what());
+                }
                 catch (...)
                 {
+                    ReportDiagnosticFailure(
+                        "Tile request diagnostic reporting failed");
                 }
             }
 
@@ -514,7 +553,10 @@ namespace mwg
 
                     const TileRequestResult result =
                         Process(item.key, *cancellation);
-                    ReportRequestResult(result);
+                    if (!cancellation->IsCancellationRequested())
+                    {
+                        ReportRequestResult(result);
+                    }
                     std::vector<TileManager::Callback> callbacks;
                     const auto callbackGeneration = item.generation;
                     {
@@ -738,7 +780,8 @@ namespace mwg
                     if (FailureIsRecent(key, UnixNow()))
                     {
                         result.error =
-                            "Tile request failed recently and will be retried later";
+                            "Request skipped because an earlier tile request "
+                            "is still within its retry window";
                         return result;
                     }
 
