@@ -323,7 +323,7 @@ namespace mwg
                 return diskCache;
             }
 
-            void DisableDiskCache(
+            [[nodiscard]] std::string DisableDiskCache(
                 const std::shared_ptr<TileDiskCache>& cache,
                 const std::exception& error) noexcept
             {
@@ -331,29 +331,43 @@ namespace mwg
                     const std::lock_guard cacheLock(cacheMutex);
                     if (diskCache != cache)
                     {
-                        return;
+                        return {};
                     }
                     diskCache.reset();
                     diskCacheUnavailable = true;
                 }
                 try
                 {
-                    GdalEnvironment::ReportDiagnostic(
-                        LogLevel::Warning,
-                        std::string(
-                            "Background tile disk cache is unavailable; "
-                            "continuing without persistent caching: ") +
-                            error.what());
+                    return std::string(
+                               "Background tile disk cache is unavailable; "
+                               "continuing without persistent caching: ") +
+                           error.what();
                 }
                 catch (...)
                 {
-                    // Logging must not turn a cache miss fallback into a tile
-                    // request failure when a host diagnostic handler throws.
+                    return {};
+                }
+            }
+
+            void ReportDiskCacheDiagnostic(
+                const std::string_view message) const noexcept
+            {
+                if (message.empty())
+                {
+                    return;
+                }
+                try
+                {
+                    GdalEnvironment::ReportDiagnostic(
+                        LogLevel::Warning, message);
+                }
+                catch (...)
+                {
                 }
             }
 
             [[nodiscard]] std::shared_ptr<TileDiskCache>
-                TryEnsureDiskCache()
+                TryEnsureDiskCache(std::string& diagnostic)
             {
                 try
                 {
@@ -366,7 +380,7 @@ namespace mwg
                 }
                 catch (const std::exception& error)
                 {
-                    DisableDiskCache({}, error);
+                    diagnostic = DisableDiskCache({}, error);
                     return {};
                 }
             }
@@ -385,7 +399,8 @@ namespace mwg
                 }
                 catch (const std::exception& error)
                 {
-                    DisableDiskCache(cache, error);
+                    ReportDiskCacheDiagnostic(
+                        DisableDiskCache(cache, error));
                     return std::nullopt;
                 }
             }
@@ -404,7 +419,8 @@ namespace mwg
                 }
                 catch (const std::exception& error)
                 {
-                    DisableDiskCache(cache, error);
+                    ReportDiskCacheDiagnostic(
+                        DisableDiskCache(cache, error));
                 }
             }
 
@@ -516,41 +532,46 @@ namespace mwg
                 const std::span<const std::uint8_t> encodedBytes,
                 const TileCancellationToken& cancellation)
             {
-                const std::shared_lock commitLock(cacheCommitMutex);
-                if (cancellation.IsCancellationRequested())
-                    return;
-
-                const std::shared_ptr<TileDiskCache> cache =
-                    TryEnsureDiskCache();
-                if (cache)
+                std::string diagnostic;
                 {
-                    try
+                    const std::shared_lock commitLock(cacheCommitMutex);
+                    if (cancellation.IsCancellationRequested())
+                        return;
+
+                    const std::shared_ptr<TileDiskCache> cache =
+                        TryEnsureDiskCache(diagnostic);
+                    if (cache)
                     {
-                        if (download.shouldCache)
+                        try
                         {
-                            if (!encodedBytes.empty())
-                                cache->Put(
-                                    key, encodedBytes, download.metadata);
+                            if (download.shouldCache)
+                            {
+                                if (!encodedBytes.empty())
+                                    cache->Put(
+                                        key, encodedBytes, download.metadata);
+                            }
+                            else
+                            {
+                                cache->Remove(key);
+                            }
                         }
-                        else
+                        catch (const std::exception& error)
                         {
-                            cache->Remove(key);
+                            diagnostic =
+                                DisableDiskCache(cache, error);
                         }
                     }
-                    catch (const std::exception& error)
+
+                    if (download.shouldCache &&
+                        image &&
+                        download.metadata.expiresAt > UnixNow() &&
+                        image->ByteSize() <= options.memoryCacheBytes)
                     {
-                        DisableDiskCache(cache, error);
+                        memoryCache.Put(
+                            key, image, download.metadata.expiresAt);
                     }
                 }
-
-                if (download.shouldCache &&
-                    image &&
-                    download.metadata.expiresAt > UnixNow() &&
-                    image->ByteSize() <= options.memoryCacheBytes)
-                {
-                    memoryCache.Put(
-                        key, image, download.metadata.expiresAt);
-                }
+                ReportDiskCacheDiagnostic(diagnostic);
             }
 
             [[nodiscard]] bool FailureIsRecent(
@@ -624,8 +645,10 @@ namespace mwg
                     }
 
                     std::optional<EncodedTile> cached;
+                    std::string diagnostic;
                     const std::shared_ptr<TileDiskCache> disk =
-                        TryEnsureDiskCache();
+                        TryEnsureDiskCache(diagnostic);
+                    ReportDiskCacheDiagnostic(diagnostic);
                     cached = TryGetDiskCache(key, disk);
                     std::shared_ptr<const TileImage> cachedImage;
                     if (cached)
