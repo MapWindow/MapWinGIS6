@@ -14,6 +14,7 @@
 #include <limits>
 #include <mutex>
 #include <queue>
+#include <shared_mutex>
 #include <system_error>
 #include <thread>
 #include <unordered_map>
@@ -286,6 +287,7 @@ namespace mwg
             void ClearCache()
             {
                 CancelAll();
+                const std::unique_lock commitLock(cacheCommitMutex);
                 memoryCache.Clear();
                 std::shared_ptr<TileDiskCache> cache;
                 {
@@ -514,6 +516,7 @@ namespace mwg
                 const std::span<const std::uint8_t> encodedBytes,
                 const TileCancellationToken& cancellation)
             {
+                const std::shared_lock commitLock(cacheCommitMutex);
                 if (cancellation.IsCancellationRequested())
                     return;
 
@@ -735,6 +738,7 @@ namespace mwg
             mutable std::mutex mutex;
             mutable std::recursive_mutex dispatchMutex;
             mutable std::mutex cacheMutex;
+            std::shared_mutex cacheCommitMutex;
             std::condition_variable condition;
             std::priority_queue<QueueItem> queue;
             std::unordered_map<TileKey, Pending, TileKeyHash> pending;
