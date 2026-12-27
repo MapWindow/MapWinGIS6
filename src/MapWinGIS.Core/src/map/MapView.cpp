@@ -40,9 +40,11 @@ namespace mwg
     class MapView::Impl
     {
     public:
-        Impl()
+        explicit Impl(
+            std::shared_ptr<TileHttpClient> tileHttpClient = {})
             : _tileProvider(TileProvider::OpenStreetMap(
-                  "MapWinGIS6/6.0 (OpenStreetMap interactive map)"))
+                  "MapWinGIS6/6.0 (OpenStreetMap interactive map)")),
+              _tileHttpClient(std::move(tileHttpClient))
         {
         }
 
@@ -135,6 +137,7 @@ namespace mwg
         Viewport _viewport;
         TileProvider _tileProvider;
         TileLayerOptions _tileLayerOptions;
+        std::shared_ptr<TileHttpClient> _tileHttpClient;
         std::unique_ptr<TileLayer> _tileLayer;
         TileLayer::UpdateCallback _tileUpdateCallback = nullptr;
         void* _tileUpdateContext = nullptr;
@@ -148,6 +151,13 @@ namespace mwg
 
     MapView::MapView()
         : _impl(std::make_unique<Impl>())
+    {
+    }
+
+    MapView::MapView(
+        std::shared_ptr<TileHttpClient> tileHttpClient)
+        : _impl(std::make_unique<Impl>(
+              std::move(tileHttpClient)))
     {
     }
 
@@ -665,7 +675,8 @@ namespace mwg
             {
                 _impl->_tileLayer = std::make_unique<TileLayer>(
                     _impl->_tileProvider,
-                    _impl->_tileLayerOptions);
+                    _impl->_tileLayerOptions,
+                    _impl->_tileHttpClient);
                 _impl->_tileLayer->SetUpdateCallback(
                     _impl->_tileUpdateCallback,
                     _impl->_tileUpdateContext);

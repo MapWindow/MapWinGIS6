@@ -75,6 +75,38 @@ namespace
         return ::GetProcAddress(module, decoratedName);
     }
 
+    class ScopedShiftKey
+    {
+    public:
+        ScopedShiftKey()
+        {
+            if (::GetKeyboardState(_previous.data()) == FALSE)
+            {
+                return;
+            }
+            auto shifted = _previous;
+            shifted[VK_SHIFT] |= 0x80;
+            _valid = ::SetKeyboardState(shifted.data()) != FALSE;
+        }
+
+        ~ScopedShiftKey()
+        {
+            if (_valid)
+            {
+                (void)::SetKeyboardState(_previous.data());
+            }
+        }
+
+        [[nodiscard]] bool IsValid() const noexcept
+        {
+            return _valid;
+        }
+
+    private:
+        std::array<BYTE, 256> _previous{};
+        bool _valid = false;
+    };
+
     [[nodiscard]] std::string ToUtf8(const std::filesystem::path& path)
     {
         const std::u8string utf8 = path.u8string();
@@ -2664,8 +2696,59 @@ TEST_F(ActiveXMapTest, ShowsAttributionWhenTheTileLayerIsHidden)
     MSG key{};
     key.message = WM_KEYDOWN;
     key.wParam = VK_TAB;
+    LRESULT focusResult = 0;
+    ASSERT_TRUE(SUCCEEDED(
+        _window->OnWindowMessage(
+            WM_KILLFOCUS, 0, 0, &focusResult)));
+    EXPECT_FALSE(Access::TileAttributionFocused(native));
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    EXPECT_TRUE(Access::TileAttributionFocused(native));
     EXPECT_EQ(active->TranslateAccelerator(&key), S_FALSE);
     EXPECT_TRUE(Access::TileAttributionFocused(native));
+    {
+        const ScopedShiftKey shift;
+        ASSERT_TRUE(shift.IsValid());
+        EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+        EXPECT_FALSE(Access::TileAttributionFocused(native));
+        ASSERT_TRUE(SUCCEEDED(
+            _window->OnWindowMessage(
+                WM_SETFOCUS, 0, 0, &focusResult)));
+        EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+        EXPECT_TRUE(Access::TileAttributionFocused(native));
+    }
+
+    setOpenFailure(true);
+    EXPECT_EQ(
+        accessible->accDoDefaultAction(child), E_FAIL);
+    key.wParam = VK_RETURN;
+    key.lParam = 0;
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    key.lParam = 0x40000000L;
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    setOpenFailure(false);
+
+    ComPtr<IMapWinGISControl6> modes;
+    ASSERT_EQ(_control.As(&modes), S_OK);
+    ASSERT_EQ(modes->put_MouseMode(1), S_OK);
+    ASSERT_TRUE(SUCCEEDED(
+        _window->OnWindowMessage(
+            WM_KILLFOCUS, 0, 0, &focusResult)));
+    key.wParam = VK_SPACE;
+    key.lParam = 0;
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    EXPECT_EQ(
+        Access::EffectiveMouseMode(native),
+        mwg::activex::MouseMode::Pan);
+    key.wParam = VK_TAB;
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    EXPECT_TRUE(Access::TileAttributionFocused(native));
+    key.message = WM_KEYUP;
+    key.wParam = VK_SPACE;
+    EXPECT_EQ(active->TranslateAccelerator(&key), S_OK);
+    EXPECT_EQ(
+        Access::EffectiveMouseMode(native),
+        mwg::activex::MouseMode::ZoomIn);
+
     MSG dialogKey{};
     dialogKey.message = WM_KEYDOWN;
     dialogKey.wParam = VK_TAB;
@@ -2687,6 +2770,16 @@ TEST_F(ActiveXMapTest, ShowsAttributionWhenTheTileLayerIsHidden)
         S_OK);
     EXPECT_NE(result, 0);
 
+    VARIANT invalidChild;
+    ::VariantInit(&invalidChild);
+    invalidChild.vt = VT_I4;
+    invalidChild.lVal = 999;
+    BSTR untouchedName = reinterpret_cast<BSTR>(1);
+    EXPECT_EQ(
+        accessible->get_accName(invalidChild, &untouchedName),
+        E_INVALIDARG);
+    EXPECT_EQ(untouchedName, nullptr);
+
     ASSERT_EQ(projection->put_MapProjection(ATL::CComBSTR(L"")), S_OK);
     ASSERT_EQ(Draw(surface.Get(), 240, 120), S_OK);
     EXPECT_FALSE(Access::TileAttributionVisible(native));
@@ -2694,8 +2787,12 @@ TEST_F(ActiveXMapTest, ShowsAttributionWhenTheTileLayerIsHidden)
 
 TEST_F(ActiveXMapTest, WrapsAttributionWithinANarrowControl)
 {
+    ComPtr<IMapWinGISControlTiles> tiles;
     ComPtr<IMapWinGISControlProjection> projection;
+    ASSERT_EQ(_control.As(&tiles), S_OK);
     ASSERT_EQ(_control.As(&projection), S_OK);
+    ASSERT_EQ(
+        tiles->put_TileLayerVisible(VARIANT_FALSE), S_OK);
     ASSERT_EQ(
         projection->put_MapProjection(
             ATL::CComBSTR(
@@ -2768,6 +2865,8 @@ TEST_F(ActiveXMapTest, ExposesProjectionAutomationAndReprojectsDisplay)
     const std::string wgs84 =
         mwg::Projection::FromEpsg(4326).ExportToWkt();
     ASSERT_EQ(
+        tiles->put_TileLayerVisible(VARIANT_FALSE), S_OK);
+    ASSERT_EQ(
         projection->put_MapProjection(ATL::CComBSTR(wgs84.c_str())),
         S_OK);
     ASSERT_EQ(projection->get_MapEpsg(&epsg), S_OK);
@@ -2778,7 +2877,7 @@ TEST_F(ActiveXMapTest, ExposesProjectionAutomationAndReprojectsDisplay)
     ASSERT_EQ(Draw(projectedSurface.Get(), 120, 100), S_OK);
     LONG tileZoom = -1;
     ASSERT_EQ(tiles->get_TileZoom(&tileZoom), S_OK);
-    EXPECT_GE(tileZoom, 0);
+    EXPECT_EQ(tileZoom, -1);
     EXPECT_TRUE(
         mwg::activex::testing::MapWinGISControlTestAccess::TileLayerEnabled(
             mwg::activex::testing::MapWinGISControlTestAccess::Control(

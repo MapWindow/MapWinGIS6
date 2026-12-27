@@ -290,7 +290,9 @@ TEST(TileLayerTest, MapViewRebuildsActiveTileLayerAfterCacheChanges)
     }
 
     UpdateCounter updates;
-    MapView view;
+    auto httpClient = std::make_shared<MockHttpClient>();
+    httpClient->bytes = PngBytes();
+    MapView view(std::move(httpClient));
     view.SetProjection(Projection::FromEpsg(4326));
     (void)view.AddLayer(VectorDataset::Open(datasetPath));
     ASSERT_TRUE(view.Resize(256, 256));

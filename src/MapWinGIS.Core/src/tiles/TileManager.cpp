@@ -127,7 +127,6 @@ namespace mwg
             {
                 bool onWorker = false;
                 {
-                    const std::lock_guard cacheLock(cacheMutex);
                     const std::lock_guard lock(mutex);
                     stopping = true;
                     queue = {};
@@ -287,9 +286,13 @@ namespace mwg
             void ClearCache()
             {
                 CancelAll();
-                const std::lock_guard cacheLock(cacheMutex);
                 memoryCache.Clear();
-                TileDiskCache* const cache = EnsureDiskCache();
+                std::shared_ptr<TileDiskCache> cache;
+                {
+                    const std::lock_guard cacheLock(cacheMutex);
+                    diskCacheUnavailable = false;
+                    cache = EnsureDiskCache();
+                }
                 if (cache)
                     cache->Clear();
             }
@@ -308,48 +311,67 @@ namespace mwg
             }
 
         private:
-            [[nodiscard]] TileDiskCache* EnsureDiskCache()
+            [[nodiscard]] std::shared_ptr<TileDiskCache> EnsureDiskCache()
             {
                 if (diskCache == nullptr && !options.diskCachePath.empty())
                 {
-                    diskCache = std::make_unique<TileDiskCache>(
+                    diskCache = std::make_shared<TileDiskCache>(
                         options.diskCachePath, options.diskCacheBytes);
                 }
-                return diskCache.get();
+                return diskCache;
             }
 
-            void DisableDiskCache(const std::exception& error)
+            void DisableDiskCache(
+                const std::shared_ptr<TileDiskCache>& cache,
+                const std::exception& error) noexcept
             {
-                diskCache.reset();
-                diskCacheUnavailable = true;
-                GdalEnvironment::ReportDiagnostic(
-                    LogLevel::Warning,
-                    std::string(
-                        "Background tile disk cache is unavailable; "
-                        "continuing without persistent caching: ") +
-                        error.what());
-            }
-
-            [[nodiscard]] TileDiskCache* TryEnsureDiskCache()
-            {
-                if (diskCacheUnavailable)
                 {
-                    return nullptr;
+                    const std::lock_guard cacheLock(cacheMutex);
+                    if (diskCache != cache)
+                    {
+                        return;
+                    }
+                    diskCache.reset();
+                    diskCacheUnavailable = true;
                 }
                 try
                 {
+                    GdalEnvironment::ReportDiagnostic(
+                        LogLevel::Warning,
+                        std::string(
+                            "Background tile disk cache is unavailable; "
+                            "continuing without persistent caching: ") +
+                            error.what());
+                }
+                catch (...)
+                {
+                    // Logging must not turn a cache miss fallback into a tile
+                    // request failure when a host diagnostic handler throws.
+                }
+            }
+
+            [[nodiscard]] std::shared_ptr<TileDiskCache>
+                TryEnsureDiskCache()
+            {
+                try
+                {
+                    const std::lock_guard cacheLock(cacheMutex);
+                    if (diskCacheUnavailable)
+                    {
+                        return {};
+                    }
                     return EnsureDiskCache();
                 }
                 catch (const std::exception& error)
                 {
-                    DisableDiskCache(error);
-                    return nullptr;
+                    DisableDiskCache({}, error);
+                    return {};
                 }
             }
 
             [[nodiscard]] std::optional<EncodedTile> TryGetDiskCache(
                 const TileKey& key,
-                TileDiskCache* const cache)
+                const std::shared_ptr<TileDiskCache>& cache)
             {
                 if (cache == nullptr)
                 {
@@ -361,14 +383,14 @@ namespace mwg
                 }
                 catch (const std::exception& error)
                 {
-                    DisableDiskCache(error);
+                    DisableDiskCache(cache, error);
                     return std::nullopt;
                 }
             }
 
             void TryRemoveDiskCache(
                 const TileKey& key,
-                TileDiskCache* const cache)
+                const std::shared_ptr<TileDiskCache>& cache)
             {
                 if (cache == nullptr)
                 {
@@ -380,7 +402,7 @@ namespace mwg
                 }
                 catch (const std::exception& error)
                 {
-                    DisableDiskCache(error);
+                    DisableDiskCache(cache, error);
                 }
             }
 
@@ -482,7 +504,6 @@ namespace mwg
             [[nodiscard]] std::optional<TileMemoryCacheEntry> GetMemory(
                 const TileKey& key, const std::int64_t now)
             {
-                const std::lock_guard cacheLock(cacheMutex);
                 return memoryCache.GetFreshEntry(key, now);
             }
 
@@ -493,11 +514,11 @@ namespace mwg
                 const std::span<const std::uint8_t> encodedBytes,
                 const TileCancellationToken& cancellation)
             {
-                const std::lock_guard cacheLock(cacheMutex);
                 if (cancellation.IsCancellationRequested())
                     return;
 
-                TileDiskCache* const cache = TryEnsureDiskCache();
+                const std::shared_ptr<TileDiskCache> cache =
+                    TryEnsureDiskCache();
                 if (cache)
                 {
                     try
@@ -515,7 +536,7 @@ namespace mwg
                     }
                     catch (const std::exception& error)
                     {
-                        DisableDiskCache(error);
+                        DisableDiskCache(cache, error);
                     }
                 }
 
@@ -600,12 +621,9 @@ namespace mwg
                     }
 
                     std::optional<EncodedTile> cached;
-                    TileDiskCache* disk = nullptr;
-                    {
-                        const std::lock_guard cacheLock(cacheMutex);
-                        disk = TryEnsureDiskCache();
-                        cached = TryGetDiskCache(key, disk);
-                    }
+                    const std::shared_ptr<TileDiskCache> disk =
+                        TryEnsureDiskCache();
+                    cached = TryGetDiskCache(key, disk);
                     std::shared_ptr<const TileImage> cachedImage;
                     if (cached)
                     {
@@ -615,10 +633,9 @@ namespace mwg
                         }
                         catch (const std::exception&)
                         {
-                            const std::lock_guard cacheLock(cacheMutex);
                             if (!cancellation.IsCancellationRequested())
                             {
-                                TryRemoveDiskCache(key, diskCache.get());
+                                TryRemoveDiskCache(key, disk);
                             }
                             cached.reset();
                         }
@@ -713,7 +730,7 @@ namespace mwg
             TileManagerOptions options;
             TileSource source;
             TileMemoryCache memoryCache;
-            std::unique_ptr<TileDiskCache> diskCache;
+            std::shared_ptr<TileDiskCache> diskCache;
 
             mutable std::mutex mutex;
             mutable std::recursive_mutex dispatchMutex;

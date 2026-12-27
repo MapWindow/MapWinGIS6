@@ -65,6 +65,10 @@ namespace mwg
         static constexpr double kDefaultZoomFactor = 2.0;
 
         MapView();
+
+        /// Creates a view that uses the supplied HTTP client for tile
+        /// downloads. A null client selects the default WinHTTP client.
+        explicit MapView(std::shared_ptr<TileHttpClient> tileHttpClient);
         ~MapView();
 
         MapView(const MapView&) = delete;

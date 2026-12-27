@@ -11,9 +11,11 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -31,6 +33,21 @@ using namespace mwg;
 
 namespace
 {
+    class ScopedLogHandlerReset
+    {
+    public:
+        ScopedLogHandlerReset() = default;
+        ~ScopedLogHandlerReset()
+        {
+            GdalEnvironment::SetLogHandler({});
+        }
+
+        ScopedLogHandlerReset(
+            const ScopedLogHandlerReset&) = delete;
+        ScopedLogHandlerReset& operator=(
+            const ScopedLogHandlerReset&) = delete;
+    };
+
     class ResultWaiter
     {
     public:
@@ -393,6 +410,12 @@ TEST(TileManager, DownloadsOnceForDuplicateRequests)
 {
     auto client = std::make_shared<MockHttpClient>();
     client->bytes = PngBytes();
+    const ScopedLogHandlerReset logHandlerReset;
+    GdalEnvironment::SetLogHandler(
+        [](LogLevel, std::string_view)
+        {
+            throw std::runtime_error("test logger failure");
+        });
     TileManager manager(
         TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"), Options(), client);
     ResultWaiter waiter;
@@ -473,6 +496,41 @@ TEST(TileManager, DownloadsWhenAutomaticDiskCacheCannotOpen)
     EXPECT_EQ(client->calls, 1);
     EXPECT_EQ(waiter.At(0).state, TileRequestState::Downloaded);
     ASSERT_NE(waiter.At(0).image, nullptr);
+
+    ASSERT_TRUE(std::filesystem::remove(cachePath));
+    EXPECT_NO_THROW(manager.ClearCache());
+    ResultWaiter retryWaiter;
+    manager.RequestTiles(
+        std::span<const TileRequest>(&request, 1),
+        [&retryWaiter](
+            const TileRequestResult& result)
+        {
+            retryWaiter.Receive(result);
+        });
+    ASSERT_TRUE(retryWaiter.Wait(1));
+    EXPECT_EQ(client->calls, 2);
+    EXPECT_EQ(
+        retryWaiter.At(0).state,
+        TileRequestState::Downloaded);
+
+    auto cacheClient = std::make_shared<MockHttpClient>();
+    TileManager reopened(
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0"),
+        Options(cachePath),
+        cacheClient);
+    ResultWaiter cacheWaiter;
+    reopened.RequestTiles(
+        std::span<const TileRequest>(&request, 1),
+        [&cacheWaiter](
+            const TileRequestResult& result)
+        {
+            cacheWaiter.Receive(result);
+        });
+    ASSERT_TRUE(cacheWaiter.Wait(1));
+    EXPECT_EQ(cacheClient->calls, 0);
+    EXPECT_EQ(
+        cacheWaiter.At(0).state,
+        TileRequestState::DiskCacheHit);
 }
 
 TEST(TileManager, RefreshesExpiredDiskEntries)

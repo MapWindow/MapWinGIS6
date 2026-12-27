@@ -141,6 +141,7 @@ public:
         MESSAGE_HANDLER(WM_KEYDOWN, OnKeyDown)
         MESSAGE_HANDLER(WM_KEYUP, OnKeyUp)
         MESSAGE_HANDLER(WM_GETOBJECT, OnGetObject)
+        MESSAGE_HANDLER(WM_SETFOCUS, OnSetFocus)
         MESSAGE_HANDLER(WM_KILLFOCUS, OnKillFocus)
         MESSAGE_HANDLER(WM_GETDLGCODE, OnGetDlgCode)
         MESSAGE_HANDLER(WM_SETCURSOR, OnSetCursor)
@@ -267,6 +268,7 @@ public:
     LRESULT OnKeyDown(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnKeyUp(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnGetObject(UINT, WPARAM, LPARAM, BOOL& handled);
+    LRESULT OnSetFocus(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnKillFocus(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnGetDlgCode(UINT, WPARAM, LPARAM, BOOL& handled);
     LRESULT OnSetCursor(UINT, WPARAM, LPARAM, BOOL& handled);
@@ -386,4 +388,5 @@ private:
     RECT _tileAttributionBounds{};
     bool _tileAttributionBoundsValid = false;
     bool _tileAttributionFocused = false;
+    bool _tileAttributionReverseEntryPending = false;
 };
