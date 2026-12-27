@@ -43,8 +43,11 @@ Core tile infrastructure is available for provider metadata, Web Mercator XYZ
 and TMS matrix calculations, asynchronous WinHTTP downloading, decoded-image
 LRU caching, and persistent SQLite caching. The standard OpenStreetMap provider
 uses the official HTTPS endpoint, an application-specific User-Agent, HTTP
-validators, and documented attribution metadata. Rendering, automatic map
-activation, and the ActiveX tile interface are not implemented yet.
+validators, and documented attribution metadata. The ActiveX control
+automatically activates the OSM background for projected views. GDI rasterizes
+adaptive reprojection meshes, and OpenGL reuses uploaded RGBA textures for the
+same mesh data. Visible attribution and the ActiveX tile interface are not
+implemented yet.
 
 Cached drag frames are reused only for whole-pixel shifts.
 Scaled and print draws use temporary rendering buffers and keep the screen

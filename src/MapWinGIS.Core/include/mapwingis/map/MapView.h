@@ -19,6 +19,7 @@
 #include "mapwingis/map/Map.h"
 #include "mapwingis/map/Viewport.h"
 #include "mapwingis/rendering/MapRenderScene.h"
+#include "mapwingis/tiles/TileLayer.h"
 
 namespace mwg
 {
@@ -68,6 +69,30 @@ namespace mwg
 
         [[nodiscard]] const Map& GetMap() const noexcept;
         [[nodiscard]] const Viewport& GetViewport() const noexcept;
+
+        /// Enables the default OpenStreetMap provider. Once enabled, the
+        /// background activates when the map and viewport have a display
+        /// projection and view. Subsequent calls are harmless.
+        void EnableTileLayer() noexcept;
+
+        /// Reports whether the default background tile provider is enabled.
+        [[nodiscard]] bool IsTileLayerEnabled() const noexcept;
+
+        /// Shows or hides the independent background tile layer.
+        bool SetTileLayerVisible(bool visible) noexcept;
+        [[nodiscard]] bool IsTileLayerVisible() const noexcept;
+
+        /// Configures the owner-thread wake used after asynchronous tiles
+        /// become ready. The callback may run on a worker thread.
+        void SetTileUpdateCallback(
+            TileLayer::UpdateCallback callback, void* context) noexcept;
+
+        /// Cancels pending background requests and clears decoded and disk
+        /// cache entries owned by the active tile provider.
+        void ClearTileCache();
+
+        /// Cancels pending delivery without discarding reusable cache entries.
+        void CancelTileRequests() noexcept;
 
         /// Replaces the map projection without transforming existing layers.
         /// \throws InvalidArgument when projection is empty.

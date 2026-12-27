@@ -18,6 +18,7 @@
 
 #include "mapwingis/core/Api.h"
 #include "mapwingis/map/Map.h"
+#include "mapwingis/rendering/TileRenderScene.h"
 #include "mapwingis/rendering/VectorRenderScene.h"
 
 namespace mwg::rendering
@@ -60,6 +61,8 @@ namespace mwg::rendering
     /// Owned render data for the layers of a map.
     struct MWG_CORE_API MapRenderScene
     {
+        /// Ready background raster tiles, drawn before all vector layers.
+        std::shared_ptr<const TileRenderScene> backgroundTiles;
         /// Drawable layers in drawing order: the bottom map layer first.
         std::vector<LayerRenderScene> layers;
         /// Layers left out of the scene, in map order.

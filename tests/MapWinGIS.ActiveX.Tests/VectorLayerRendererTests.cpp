@@ -212,6 +212,54 @@ namespace
         return MakeMapScene({MakeMultipartPolylineLayer()});
     }
 
+    [[nodiscard]] mwg::rendering::MapRenderScene MakeTileScene(
+        const unsigned char alpha = 255)
+    {
+        auto image = std::make_shared<mwg::TileImage>();
+        image->width = 2;
+        image->height = 2;
+        image->rgba = {
+            200, 20, 40, alpha,
+            200, 20, 40, alpha,
+            200, 20, 40, alpha,
+            200, 20, 40, alpha};
+        auto tiles = std::make_shared<mwg::rendering::TileRenderScene>();
+        tiles->tiles.push_back(
+            {
+                {"test", {0, 0, 0}},
+                image,
+                std::make_shared<const mwg::rendering::TileRenderMesh>(
+                    mwg::rendering::TileRenderMesh{
+                    {
+                        {-32.0, 32.0, 0.0F, 0.0F},
+                        {32.0, 32.0, 1.0F, 0.0F},
+                        {-32.0, -32.0, 0.0F, 1.0F},
+                        {32.0, -32.0, 1.0F, 1.0F}},
+                    {0, 2, 1, 1, 2, 3}})});
+        mwg::rendering::MapRenderScene scene;
+        scene.backgroundTiles = std::move(tiles);
+        return scene;
+    }
+
+    [[nodiscard]] mwg::rendering::MapRenderScene MakeNonUniformTileScene()
+    {
+        auto scene = MakeTileScene();
+        auto image = std::make_shared<mwg::TileImage>();
+        image->width = 2;
+        image->height = 2;
+        image->rgba = {
+            200, 20, 40, 255,
+            20, 180, 40, 255,
+            20, 40, 180, 255,
+            180, 140, 20, 255};
+        auto tiles =
+            std::make_shared<mwg::rendering::TileRenderScene>(
+                *scene.backgroundTiles);
+        tiles->tiles.front().image = std::move(image);
+        scene.backgroundTiles = std::move(tiles);
+        return scene;
+    }
+
     [[nodiscard]] mwg::rendering::VectorRenderScene MakePointLayer(
         std::vector<mwg::rendering::Point> points)
     {
@@ -383,6 +431,166 @@ namespace
         }
         return result;
     }
+}
+
+TEST(VectorLayerRenderer, GdiRendersOpaqueBackgroundTileWithoutVectorLayers)
+{
+    const mwg::rendering::MapRenderScene scene = MakeTileScene();
+    mwg::Viewport viewport(64, 64);
+    viewport.SetView({0.0, 0.0}, 1.0);
+    BitmapSurface surface(64, 64);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 64, 64};
+    ASSERT_NE(
+        FillRect(
+            surface.Get(),
+            &bounds,
+            static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH))),
+        0);
+
+    mwg::activex::VectorLayerRenderer renderer;
+    renderer.SetPreference(mwg::activex::VectorRenderBackendPreference::Gdi);
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    EXPECT_EQ(GetPixel(surface.Get(), 32, 32), RGB(200, 20, 40));
+}
+
+TEST(VectorLayerRenderer, GdiPreservesBackgroundForTransparentTile)
+{
+    const mwg::rendering::MapRenderScene scene = MakeTileScene(0);
+    mwg::Viewport viewport(64, 64);
+    viewport.SetView({0.0, 0.0}, 1.0);
+    BitmapSurface surface(64, 64);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 64, 64};
+    ASSERT_NE(
+        FillRect(
+            surface.Get(),
+            &bounds,
+            static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH))),
+        0);
+
+    mwg::activex::GdiVectorLayerRenderer renderer;
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    EXPECT_EQ(GetPixel(surface.Get(), 32, 32), RGB(255, 255, 255));
+}
+
+TEST(VectorLayerRenderer, GdiSamplesTheFullTileImageRange)
+{
+    const mwg::rendering::MapRenderScene scene = MakeNonUniformTileScene();
+    mwg::Viewport viewport(64, 64);
+    viewport.SetView({0.0, 0.0}, 1.0);
+    BitmapSurface surface(64, 64);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 64, 64};
+    ASSERT_NE(
+        FillRect(
+            surface.Get(),
+            &bounds,
+            static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH))),
+        0);
+
+    mwg::activex::GdiVectorLayerRenderer renderer;
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    EXPECT_EQ(GetPixel(surface.Get(), 16, 16), RGB(200, 20, 40));
+    EXPECT_EQ(GetPixel(surface.Get(), 48, 16), RGB(20, 180, 40));
+    EXPECT_EQ(GetPixel(surface.Get(), 16, 48), RGB(20, 40, 180));
+    EXPECT_EQ(GetPixel(surface.Get(), 48, 48), RGB(180, 140, 20));
+}
+
+TEST(VectorLayerRenderer, OpenGlReusesUploadedTileTexture)
+{
+    const mwg::rendering::MapRenderScene scene = MakeTileScene();
+    mwg::Viewport viewport(64, 64);
+    viewport.SetView({0.0, 0.0}, 1.0);
+    BitmapSurface surface(64, 64);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 64, 64};
+    mwg::activex::OpenGlVectorLayerRenderer renderer;
+    const HRESULT first =
+        renderer.Draw(surface.Get(), bounds, scene, viewport);
+    if (first != S_OK)
+    {
+        GTEST_SKIP() << "OpenGL tile rendering is unavailable on this host.";
+    }
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+
+    using Access =
+        mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    EXPECT_EQ(Access::TileTextureCacheSize(renderer), 1U);
+    EXPECT_EQ(Access::TileTextureUploadCount(renderer), 1U);
+}
+
+TEST(VectorLayerRenderer, OpenGlTextureCacheDoesNotRetainCpuTileImage)
+{
+    auto scene = MakeTileScene();
+    mwg::Viewport viewport(64, 64);
+    viewport.SetView({0.0, 0.0}, 1.0);
+    BitmapSurface surface(64, 64);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 64, 64};
+    std::weak_ptr<const mwg::TileImage> image =
+        scene.backgroundTiles->tiles.front().image;
+    mwg::activex::OpenGlVectorLayerRenderer renderer;
+    if (renderer.Draw(surface.Get(), bounds, scene, viewport) != S_OK)
+    {
+        GTEST_SKIP() << "OpenGL tile rendering is unavailable on this host.";
+    }
+
+    scene.backgroundTiles.reset();
+    EXPECT_TRUE(image.expired());
+}
+
+TEST(VectorLayerRenderer, OpenGlUploadsReplacementForNonLastTile)
+{
+    auto scene = MakeTileScene();
+    auto firstTiles =
+        std::make_shared<mwg::rendering::TileRenderScene>(
+            *scene.backgroundTiles);
+    firstTiles->tiles.push_back(firstTiles->tiles.front());
+    firstTiles->tiles.back().key.coordinate.column = 1;
+    scene.backgroundTiles = std::move(firstTiles);
+    mwg::Viewport viewport(64, 64);
+    viewport.SetView({0.0, 0.0}, 1.0);
+    BitmapSurface surface(64, 64);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 64, 64};
+    mwg::activex::OpenGlVectorLayerRenderer renderer;
+    if (renderer.Draw(surface.Get(), bounds, scene, viewport) != S_OK)
+    {
+        GTEST_SKIP() << "OpenGL tile rendering is unavailable on this host.";
+    }
+
+    auto replacement = MakeTileScene();
+    auto replacementTiles =
+        std::make_shared<mwg::rendering::TileRenderScene>(
+            *replacement.backgroundTiles);
+    replacementTiles->tiles.push_back(replacementTiles->tiles.back());
+    replacementTiles->tiles.back().key.coordinate.column = 1;
+    replacement.backgroundTiles = std::move(replacementTiles);
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, replacement, viewport), S_OK);
+
+    using Access =
+        mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    EXPECT_EQ(Access::TileTextureCacheSize(renderer), 2U);
+    EXPECT_EQ(Access::TileTextureUploadCount(renderer), 4U);
+}
+
+TEST(VectorLayerRenderer, OpenGlResetsColorBeforeDrawingTileAfterVectors)
+{
+    const auto vectors = MakeConvexPolygonScene();
+    const auto tiles = MakeTileScene();
+    mwg::Viewport viewport(64, 64);
+    viewport.SetView({0.0, 0.0}, 1.0);
+    BitmapSurface surface(64, 64);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 64, 64};
+    mwg::activex::OpenGlVectorLayerRenderer renderer;
+    if (renderer.Draw(surface.Get(), bounds, vectors, viewport) != S_OK)
+    {
+        GTEST_SKIP() << "OpenGL vector rendering is unavailable on this host.";
+    }
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, tiles, viewport), S_OK);
+    EXPECT_EQ(GetPixel(surface.Get(), 32, 32), RGB(200, 20, 40));
 }
 
 TEST(VectorLayerRenderer, GdiDrawsPointsAndMultiPointMembers)

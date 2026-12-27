@@ -17,6 +17,7 @@
 #include <system_error>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -253,6 +254,41 @@ namespace mwg
                 condition.notify_all();
             }
 
+            void CancelTiles(const std::span<const TileKey> keys)
+            {
+                if (keys.empty())
+                {
+                    return;
+                }
+                std::unordered_set<TileKey, TileKeyHash> cancelled(
+                    keys.begin(), keys.end());
+                {
+                    const std::lock_guard lock(mutex);
+                    for (const TileKey& key : cancelled)
+                    {
+                        pending.erase(key);
+                        const auto [first, last] =
+                            activeCancellations.equal_range(key);
+                        for (auto active = first; active != last; ++active)
+                        {
+                            active->second->Cancel();
+                        }
+                    }
+                    std::priority_queue<QueueItem> retained;
+                    while (!queue.empty())
+                    {
+                        QueueItem item = queue.top();
+                        queue.pop();
+                        if (cancelled.find(item.key) == cancelled.end())
+                        {
+                            retained.push(std::move(item));
+                        }
+                    }
+                    queue = std::move(retained);
+                }
+                condition.notify_all();
+            }
+
             void ClearCache()
             {
                 CancelAll();
@@ -310,7 +346,7 @@ namespace mwg
                         {
                             continue;
                         }
-                        activeCancellations[item.key] = cancellation;
+                        activeCancellations.emplace(item.key, cancellation);
                     }
 
                     const TileRequestResult result =
@@ -319,13 +355,6 @@ namespace mwg
                     const auto callbackGeneration = item.generation;
                     {
                         const std::lock_guard lock(mutex);
-                        const auto activePosition =
-                            activeCancellations.find(item.key);
-                        if (activePosition != activeCancellations.end() &&
-                            activePosition->second == cancellation)
-                        {
-                            activeCancellations.erase(activePosition);
-                        }
                         const auto pendingPosition = pending.find(item.key);
                         if (!stopping &&
                             pendingPosition != pending.end() &&
@@ -345,7 +374,9 @@ namespace mwg
                         const std::lock_guard dispatchLock(dispatchMutex);
                         {
                             const std::lock_guard lock(mutex);
-                            if (stopping || callbackGeneration != generation)
+                            if (stopping ||
+                                callbackGeneration != generation ||
+                                cancellation->IsCancellationRequested())
                                 break;
                         }
                         try
@@ -359,15 +390,28 @@ namespace mwg
                                 callbackException = std::current_exception();
                         }
                     }
+                    {
+                        const std::lock_guard lock(mutex);
+                        const auto [first, last] =
+                            activeCancellations.equal_range(item.key);
+                        for (auto active = first; active != last; ++active)
+                        {
+                            if (active->second == cancellation)
+                            {
+                                activeCancellations.erase(active);
+                                break;
+                            }
+                        }
+                    }
                     condition.notify_all();
                 }
             }
 
-            [[nodiscard]] std::shared_ptr<const TileImage> GetMemory(
+            [[nodiscard]] std::optional<TileMemoryCacheEntry> GetMemory(
                 const TileKey& key, const std::int64_t now)
             {
                 const std::lock_guard cacheLock(cacheMutex);
-                return memoryCache.GetFresh(key, now);
+                return memoryCache.GetFreshEntry(key, now);
             }
 
             void Commit(
@@ -463,12 +507,14 @@ namespace mwg
                         return result;
 
                     const std::int64_t now = UnixNow();
-                    if (auto image = GetMemory(key, now))
+                    if (auto entry = GetMemory(key, now))
                     {
                         if (cancellation.IsCancellationRequested())
                             return result;
                         result.state = TileRequestState::MemoryCacheHit;
-                        result.image = std::move(image);
+                        result.cacheable = true;
+                        result.expiresAt = entry->expiresAt;
+                        result.image = std::move(entry->image);
                         ClearFailure(key);
                         return result;
                     }
@@ -502,6 +548,8 @@ namespace mwg
                             return result;
                         result.image = cachedImage;
                         result.state = TileRequestState::DiskCacheHit;
+                        result.cacheable = true;
+                        result.expiresAt = cached->metadata.expiresAt;
                         const TileDownload download{
                             false, true, cachedImage, {}, cached->metadata};
                         Commit(key, download, cachedImage, {}, cancellation);
@@ -537,6 +585,8 @@ namespace mwg
                             return result;
                         result.image = std::move(download.image);
                         result.state = TileRequestState::Revalidated;
+                        result.cacheable = download.shouldCache;
+                        result.expiresAt = download.metadata.expiresAt;
                     }
                     else
                     {
@@ -547,6 +597,8 @@ namespace mwg
                             return result;
                         result.image = std::move(download.image);
                         result.state = TileRequestState::Downloaded;
+                        result.cacheable = download.shouldCache;
+                        result.expiresAt = download.metadata.expiresAt;
                     }
                     ClearFailure(key);
                     return result;
@@ -586,7 +638,7 @@ namespace mwg
             std::condition_variable condition;
             std::priority_queue<QueueItem> queue;
             std::unordered_map<TileKey, Pending, TileKeyHash> pending;
-            std::unordered_map<
+            std::unordered_multimap<
                 TileKey, std::shared_ptr<TileCancellationToken>, TileKeyHash>
                 activeCancellations;
             std::unordered_map<TileKey, std::int64_t, TileKeyHash> failureTimes;
@@ -634,6 +686,11 @@ namespace mwg
         void CancelAll() noexcept
         {
             state->CancelAll();
+        }
+
+        void CancelTiles(const std::span<const TileKey> keys)
+        {
+            state->CancelTiles(keys);
         }
 
         void ClearCache()
@@ -706,6 +763,12 @@ namespace mwg
     void TileManager::CancelAll() noexcept
     {
         _impl->CancelAll();
+    }
+
+    void TileManager::CancelTiles(
+        const std::span<const TileKey> keys)
+    {
+        _impl->CancelTiles(keys);
     }
 
     void TileManager::ClearCache()

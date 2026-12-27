@@ -83,13 +83,32 @@ request scheduling. It has no COM or ActiveX dependency.
   SQLite, and decoding work must not run on a renderer thread. Callbacks run
   on worker threads and must not throw; retained callback exceptions can be
   rethrown with `RethrowCallbackException`.
+- `TileLayer` selects a bounded set of visible tiles around the viewport
+  center and coordinates asynchronous delivery with a retained decoded-image
+  cache. Direct EPSG:3857 views use a textured quad. Other display projections
+  use adaptive source-grid refinement until the measured transform error is
+  within a configurable screen-pixel tolerance. Tiles with an invalid
+  transformed point are omitted safely.
 - Cache-Control, Expires, conditional responses, and a minimum seven-day
   fallback lifetime are handled in the tile source. `no-store` responses are
   not retained by either cache.
 
-This phase deliberately stops before map-layer activation, reprojection,
-GDI/OpenGL texture integration, and attribution rendering. Those consumers
-receive shared decoded images from the manager in a later phase.
+`MapRenderScene` carries an independent `backgroundTiles` snapshot before its
+ordinary vector layers. `MapView` does not implicitly perform network work for
+Core callers; hosts call `EnableTileLayer`, after which the default OSM provider
+activates automatically when a projected, valid view is drawn. The ActiveX
+control owns that opt-in and dispatches worker completions to its owner thread,
+where it invalidates the cached frame and requests a redraw.
+
+GDI CPU-rasterizes each Core texture mesh into a clipped premultiplied-alpha
+DIB before drawing vector geometry. OpenGL keeps a bounded, context-local
+texture cache keyed by provider, matrix level, column, and row; changed image
+identities replace their texture, and stable images upload once. Both backends
+consume the same immutable mesh and shared RGBA ownership, so unavailable
+images and invalid mesh items leave the remaining frame drawable.
+
+The separate COM tile interface and visible attribution are intentionally
+deferred. This phase does not change any published ActiveX interface or IID.
 
 ## DLL boundary
 

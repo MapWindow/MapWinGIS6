@@ -781,6 +781,8 @@ STDMETHODIMP CMapWinGISControl::put_MapProjection(BSTR wkt)
         {
             _view.SetProjection(mwg::Projection::FromWkt(wktText));
         }
+        InvalidateLayerCache();
+        FireViewChange();
         return S_OK;
     }
     catch (const std::bad_alloc&)
@@ -3132,12 +3134,19 @@ LRESULT CMapWinGISControl::OnDestroy(
     }
     CancelMousePan();
     CancelMouseZoom();
+    _view.CancelTileRequests();
     _renderer.InvalidateSceneCache();
     _renderer.ConfigureFillMeshPreparation(nullptr, nullptr);
+    _view.SetTileUpdateCallback(nullptr, nullptr);
     if (_fillMeshPreparationDispatch != nullptr)
     {
         _fillMeshPreparationDispatch->Destroy();
         _fillMeshPreparationDispatch.reset();
+    }
+    if (_tileUpdateDispatch != nullptr)
+    {
+        _tileUpdateDispatch->Destroy();
+        _tileUpdateDispatch.reset();
     }
     _gdalEvents.OnDestroy();
     handled = FALSE;
@@ -3177,6 +3186,37 @@ bool CMapWinGISControl::WakeFillMeshPreparation(
         mwg::activex::kGdalDispatchMessage,
         0,
         0) != FALSE;
+}
+
+bool CMapWinGISControl::WakeTileUpdate(
+    void* const context) noexcept
+{
+    return ::PostMessageW(
+               static_cast<HWND>(context),
+               mwg::activex::kGdalDispatchMessage,
+               0,
+               0) != FALSE;
+}
+
+void CMapWinGISControl::DispatchTileUpdate(
+    void* const control) noexcept
+{
+    auto* const instance = static_cast<CMapWinGISControl*>(control);
+    ATL::CComPtr<CMapWinGISControl> lifetime(instance);
+    try
+    {
+        instance->InvalidateLayerCache();
+        instance->FireViewChange();
+    }
+    catch (const std::exception& exception)
+    {
+        ::OutputDebugStringA(exception.what());
+    }
+    catch (...)
+    {
+        ::OutputDebugStringW(
+            L"MapWinGIS: unexpected exception while publishing tile updates.\n");
+    }
 }
 
 void CMapWinGISControl::DispatchFillMeshPreparation(
@@ -3272,6 +3312,44 @@ bool CMapWinGISControl::EnsureFillMeshPreparationDispatch() noexcept
     }
 }
 
+bool CMapWinGISControl::EnsureTileUpdateDispatch() noexcept
+{
+    if (_tileUpdateDispatch != nullptr)
+    {
+        return true;
+    }
+    try
+    {
+        auto dispatch = std::make_shared<mwg::activex::GdalDispatchWindow>();
+        const HWND window = dispatch->Create(
+            &CMapWinGISControl::DispatchTileUpdate,
+            this);
+        if (window == nullptr)
+        {
+            ::OutputDebugStringW(
+                L"MapWinGIS: unable to create the tile update dispatch window.\n");
+            return false;
+        }
+        _tileUpdateDispatch = std::move(dispatch);
+        _view.SetTileUpdateCallback(
+            &CMapWinGISControl::WakeTileUpdate,
+            static_cast<void*>(window));
+        _view.EnableTileLayer();
+        return true;
+    }
+    catch (const std::exception& exception)
+    {
+        ::OutputDebugStringA(exception.what());
+        return false;
+    }
+    catch (...)
+    {
+        ::OutputDebugStringW(
+            L"MapWinGIS: unable to initialize background tile updates.\n");
+        return false;
+    }
+}
+
 void CMapWinGISControl::PrepareFillMeshesInBackground() noexcept
 {
     if (_renderer.GetPreference() ==
@@ -3306,12 +3384,19 @@ STDMETHODIMP CMapWinGISControl::Close(const DWORD saveOption)
     }
     CancelMousePan();
     CancelMouseZoom();
+    _view.CancelTileRequests();
     _renderer.InvalidateSceneCache();
     _renderer.ConfigureFillMeshPreparation(nullptr, nullptr);
+    _view.SetTileUpdateCallback(nullptr, nullptr);
     if (_fillMeshPreparationDispatch != nullptr)
     {
         _fillMeshPreparationDispatch->Destroy();
         _fillMeshPreparationDispatch.reset();
+    }
+    if (_tileUpdateDispatch != nullptr)
+    {
+        _tileUpdateDispatch->Destroy();
+        _tileUpdateDispatch.reset();
     }
     _gdalEvents.Close();
     _vectorLoadOperations.clear();
@@ -3614,7 +3699,15 @@ HRESULT CMapWinGISControl::OnDraw(ATL_DRAWINFO& drawInfo)
 
         try
         {
-            const mwg::rendering::MapRenderScene& scene = _view.Scene();
+            (void)EnsureTileUpdateDispatch();
+            const mwg::rendering::MapRenderScene& liveScene = _view.Scene();
+            mwg::rendering::MapRenderScene printScene;
+            const mwg::rendering::MapRenderScene* scene = &liveScene;
+            if (alternateSize)
+            {
+                printScene = liveScene;
+                scene = &printScene;
+            }
             // Printing and scaled draws use a snapshot, never the live viewport.
             mwg::Viewport viewport = _view.GetViewport();
             const mwg::Extent liveExtent = viewport.VisibleExtent();
@@ -3630,7 +3723,11 @@ HRESULT CMapWinGISControl::OnDraw(ATL_DRAWINFO& drawInfo)
             {
                 (void)viewport.FitExtent(_view.GetMap().GetExtent(), mwg::MapView::kDefaultPadding);
             }
-            if (!scene.layers.empty() && viewport.IsValid())
+            const bool hasBackgroundTiles =
+                scene->backgroundTiles != nullptr &&
+                !scene->backgroundTiles->Empty();
+            if ((!scene->layers.empty() || hasBackgroundTiles) &&
+                viewport.IsValid())
             {
                 if (useLayerCache && TryBlitCachedLayers(frameDc, viewport))
                 {
@@ -3639,7 +3736,7 @@ HRESULT CMapWinGISControl::OnDraw(ATL_DRAWINFO& drawInfo)
                 return DrawLayersAndUpdateCache(
                     frameDc,
                     frameBounds,
-                    scene,
+                    *scene,
                     viewport,
                     useLayerCache,
                     !alternateSize);
@@ -3647,8 +3744,8 @@ HRESULT CMapWinGISControl::OnDraw(ATL_DRAWINFO& drawInfo)
             if (!alternateSize)
             {
                 _renderer.MarkFrameNotRendered(
-                    scene.layers.empty()
-                        ? EmptySceneDiagnostic(scene)
+                    scene->layers.empty()
+                        ? EmptySceneDiagnostic(*scene)
                         : L"The view is not valid for rendering.");
             }
             return S_OK;
@@ -3727,9 +3824,14 @@ CMapWinGISControl::~CMapWinGISControl()
     CancelMouseZoom();
     _renderer.InvalidateSceneCache();
     _renderer.ConfigureFillMeshPreparation(nullptr, nullptr);
+    _view.SetTileUpdateCallback(nullptr, nullptr);
     if (_fillMeshPreparationDispatch != nullptr)
     {
         _fillMeshPreparationDispatch->Destroy();
+    }
+    if (_tileUpdateDispatch != nullptr)
+    {
+        _tileUpdateDispatch->Destroy();
     }
     _gdalEvents.Shutdown();
 }

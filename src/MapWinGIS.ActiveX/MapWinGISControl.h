@@ -276,6 +276,9 @@ private:
     bool EnsureFillMeshPreparationDispatch() noexcept;
     void PrepareFillMeshesInBackground() noexcept;
     static bool WakeFillMeshPreparation(void* context) noexcept;
+    bool EnsureTileUpdateDispatch() noexcept;
+    static bool WakeTileUpdate(void* context) noexcept;
+    static void DispatchTileUpdate(void* control) noexcept;
 
     /// Paints the cached layer frame over the already-cleared frame device
     /// context, shifted to the viewport's current view when only the center
@@ -315,6 +318,7 @@ private:
     bool _fillMeshPublicationDeferred = false;
     std::shared_ptr<mwg::activex::GdalDispatchWindow>
         _fillMeshPreparationDispatch;
+    std::shared_ptr<mwg::activex::GdalDispatchWindow> _tileUpdateDispatch;
     mwg::activex::VectorLayerRenderer _renderer;
     mwg::activex::GdalEventSource _gdalEvents;
     std::unordered_map<

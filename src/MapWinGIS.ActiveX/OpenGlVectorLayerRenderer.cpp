@@ -2,7 +2,7 @@
 
 /**
  * @file OpenGlVectorLayerRenderer.cpp
- * @brief Renders points, vector fills, outlines, and polylines with WGL.
+ * @brief Renders background tiles and vector geometry with WGL.
  *
  * Owns one reusable OpenGL context and draws into a framebuffer object so
  * pixel readback is not subject to window pixel-ownership rules. Polygon
@@ -63,8 +63,24 @@ namespace mwg::activex
         constexpr GLenum kArrayBuffer = 0x8892;
         constexpr GLenum kElementArrayBuffer = 0x8893;
         constexpr GLenum kStaticDraw = 0x88E4;
+        constexpr GLenum kClampToEdge = 0x812F;
         constexpr unsigned int kInitializationRetryDraws = 60;
+        constexpr std::size_t kMaximumTileTextures = 256;
     }
+
+    struct OpenGlVectorLayerRenderer::TileTextureCache final
+    {
+        struct Entry final
+        {
+            TileKey key;
+            std::weak_ptr<const TileImage> image;
+            GLuint texture = 0;
+            std::uint64_t lastUse = 0;
+        };
+
+        std::vector<Entry> entries;
+        std::uint64_t sequence = 0;
+    };
 
     struct OpenGlVectorLayerRenderer::FramebufferFunctions final
     {
@@ -1681,6 +1697,7 @@ namespace mwg::activex
     {
         // The context is not shared, so deleting it also frees all framebuffer
         // and geometry buffer objects.
+        ClearTileTextureCache();
         _gpuBufferCache.reset();
         _bufferFunctions.reset();
         _framebufferFunctions.reset();
@@ -1712,6 +1729,40 @@ namespace mwg::activex
             DestroyWindow(_window);
             _window = nullptr;
         }
+    }
+
+    void OpenGlVectorLayerRenderer::ClearTileTextureCache() noexcept
+    {
+        if (_tileTextureCache == nullptr)
+        {
+            return;
+        }
+        const ScopedCurrentContext currentContext(
+            _deviceContext, _renderingContext);
+        if (currentContext.IsValid())
+        {
+            for (const TileTextureCache::Entry& entry :
+                 _tileTextureCache->entries)
+            {
+                GLuint texture = entry.texture;
+                glDeleteTextures(1, &texture);
+            }
+        }
+        _tileTextureCache.reset();
+    }
+
+    std::size_t OpenGlVectorLayerRenderer::TileTextureCacheSize()
+        const noexcept
+    {
+        return _tileTextureCache == nullptr
+            ? 0U
+            : _tileTextureCache->entries.size();
+    }
+
+    std::size_t OpenGlVectorLayerRenderer::TileTextureUploadCount()
+        const noexcept
+    {
+        return _tileTextureUploadCount;
     }
 
     void OpenGlVectorLayerRenderer::FlushDeletedGpuBuffers() noexcept
@@ -3110,6 +3161,176 @@ namespace mwg::activex
         _fillMeshPreparation.reset();
     }
 
+    HRESULT OpenGlVectorLayerRenderer::DrawTileScene(
+        const rendering::TileRenderScene* const scene,
+        const ViewTransform& transform) noexcept
+    {
+        if (scene == nullptr || scene->tiles.empty())
+        {
+            return S_OK;
+        }
+        try
+        {
+            if (_tileTextureCache == nullptr)
+            {
+                _tileTextureCache = std::make_unique<TileTextureCache>();
+            }
+            glEnable(GL_TEXTURE_2D);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
+            for (const rendering::TileRenderItem& tile : scene->tiles)
+            {
+                if (tile.image == nullptr ||
+                    tile.image->width == 0 ||
+                    tile.image->height == 0 ||
+                    static_cast<std::uint64_t>(tile.image->width) >
+                        static_cast<std::uint64_t>(
+                            std::numeric_limits<GLsizei>::max()) ||
+                    static_cast<std::uint64_t>(tile.image->height) >
+                        static_cast<std::uint64_t>(
+                            std::numeric_limits<GLsizei>::max()) ||
+                    static_cast<std::size_t>(tile.image->width) >
+                        std::numeric_limits<std::size_t>::max() /
+                            static_cast<std::size_t>(tile.image->height) / 4U ||
+                    tile.image->rgba.size() !=
+                        static_cast<std::size_t>(tile.image->width) *
+                            static_cast<std::size_t>(tile.image->height) * 4U ||
+                    tile.mesh == nullptr ||
+                    tile.mesh->vertices.empty() ||
+                    tile.mesh->indices.size() % 3U != 0U)
+                {
+                    continue;
+                }
+
+                auto cached = std::find_if(
+                    _tileTextureCache->entries.begin(),
+                    _tileTextureCache->entries.end(),
+                    [&tile](const TileTextureCache::Entry& entry)
+                    {
+                        return entry.key == tile.key;
+                    });
+                if (cached != _tileTextureCache->entries.end() &&
+                    cached->image.lock() != tile.image)
+                {
+                    glDeleteTextures(1, &cached->texture);
+                    _tileTextureCache->entries.erase(cached);
+                    cached = _tileTextureCache->entries.end();
+                }
+                if (cached == _tileTextureCache->entries.end())
+                {
+                    while (_tileTextureCache->entries.size() >=
+                           kMaximumTileTextures)
+                    {
+                        auto oldest = _tileTextureCache->entries.begin();
+                        for (auto candidate =
+                                 _tileTextureCache->entries.begin();
+                             candidate != _tileTextureCache->entries.end();
+                             ++candidate)
+                        {
+                            if (candidate->lastUse < oldest->lastUse)
+                            {
+                                oldest = candidate;
+                            }
+                        }
+                        glDeleteTextures(1, &oldest->texture);
+                        oldest =
+                            _tileTextureCache->entries.erase(oldest);
+                    }
+                    GLuint texture = 0;
+                    glGenTextures(1, &texture);
+                    glBindTexture(GL_TEXTURE_2D, texture);
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    glTexParameteri(
+                        GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, kClampToEdge);
+                    glTexParameteri(
+                        GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, kClampToEdge);
+                    glTexImage2D(
+                        GL_TEXTURE_2D,
+                        0,
+                        GL_RGBA,
+                        static_cast<GLsizei>(tile.image->width),
+                        static_cast<GLsizei>(tile.image->height),
+                        0,
+                        GL_RGBA,
+                        GL_UNSIGNED_BYTE,
+                        tile.image->rgba.data());
+                    if (texture == 0 || glGetError() != GL_NO_ERROR)
+                    {
+                        if (texture != 0)
+                        {
+                            glDeleteTextures(1, &texture);
+                        }
+                        while (glGetError() != GL_NO_ERROR)
+                        {
+                        }
+                        continue;
+                    }
+                    _tileTextureCache->entries.push_back(
+                        {tile.key,
+                         tile.image,
+                         texture,
+                         ++_tileTextureCache->sequence});
+                    cached = std::prev(_tileTextureCache->entries.end());
+                    ++_tileTextureUploadCount;
+                }
+                else
+                {
+                    glBindTexture(GL_TEXTURE_2D, cached->texture);
+                    cached->lastUse = ++_tileTextureCache->sequence;
+                }
+
+                glBegin(GL_TRIANGLES);
+                bool valid = true;
+                for (const std::uint32_t index : tile.mesh->indices)
+                {
+                    if (index >= tile.mesh->vertices.size())
+                    {
+                        valid = false;
+                        break;
+                    }
+                    const rendering::TileRenderVertex& vertex =
+                        tile.mesh->vertices[index];
+                    const rendering::Point point{vertex.x, vertex.y};
+                    const double x = transform.ToDeviceX(point);
+                    const double y = transform.ToDeviceY(point);
+                    if (!std::isfinite(x) || !std::isfinite(y))
+                    {
+                        valid = false;
+                        break;
+                    }
+                    glTexCoord2f(vertex.u, vertex.v);
+                    glVertex2d(x, y);
+                }
+                glEnd();
+                if (!valid)
+                {
+                    // The immutable scene was validated as far as the backend
+                    // can safely do so; a bad item cannot invalidate textures
+                    // for subsequent tiles.
+                    continue;
+                }
+            }
+            glDisable(GL_BLEND);
+            glDisable(GL_TEXTURE_2D);
+        }
+        catch (const std::bad_alloc&)
+        {
+            glDisable(GL_BLEND);
+            glDisable(GL_TEXTURE_2D);
+            return E_OUTOFMEMORY;
+        }
+        catch (const std::length_error&)
+        {
+            glDisable(GL_BLEND);
+            glDisable(GL_TEXTURE_2D);
+            return E_OUTOFMEMORY;
+        }
+        return S_OK;
+    }
+
     HRESULT OpenGlVectorLayerRenderer::RenderScene(
         const rendering::MapRenderScene& scene,
         const Viewport& viewport,
@@ -3168,6 +3389,13 @@ namespace mwg::activex
             static_cast<GLfloat>(GetBValue(background)) / 255.0F,
             1.0F);
         glClear(GL_COLOR_BUFFER_BIT);
+
+        const HRESULT tileResult = DrawTileScene(
+            scene.backgroundTiles.get(), *transform);
+        if (FAILED(tileResult))
+        {
+            return tileResult;
+        }
 
         for (std::size_t index = 0; index < scene.layers.size(); ++index)
         {

@@ -51,6 +51,8 @@ namespace mwg
         TileKey key;
         TileRequestState state = TileRequestState::Failed;
         std::shared_ptr<const TileImage> image;
+        bool cacheable = false;
+        std::int64_t expiresAt = 0;
         std::string error;
     };
 
@@ -77,6 +79,8 @@ namespace mwg
         void RequestTiles(std::span<const TileRequest> requests, Callback callback);
         void RequestVisibleTiles(
             int matrixLevel, const Extent& extent, Callback callback);
+        /// Cancels only matching queued or active requests.
+        void CancelTiles(std::span<const TileKey> keys);
         void CancelAll() noexcept;
         void ClearCache();
         [[nodiscard]] std::size_t PendingCount() const noexcept;

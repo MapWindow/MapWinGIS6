@@ -28,8 +28,10 @@ set(MWG_CORE_PUBLIC_HEADERS
     include/mapwingis/projection/Projection.h
     include/mapwingis/rendering/MapRenderScene.h
     include/mapwingis/rendering/PolygonTriangulation.h
+    include/mapwingis/rendering/TileRenderScene.h
     include/mapwingis/rendering/VectorRenderScene.h
     include/mapwingis/tiles/TileCache.h
+    include/mapwingis/tiles/TileLayer.h
     include/mapwingis/tiles/TileManager.h
     include/mapwingis/tiles/TileProvider.h
     include/mapwingis/tiles/TileSource.h
@@ -63,6 +65,7 @@ set(MWG_CORE_SOURCES
     src/rendering/PolygonTriangulation.cpp
     src/rendering/VectorRenderScene.cpp
     src/tiles/TileCache.cpp
+    src/tiles/TileLayer.cpp
     src/tiles/TileManager.cpp
     src/tiles/TileProvider.cpp
     src/tiles/TileSource.cpp

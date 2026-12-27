@@ -71,6 +71,19 @@ TEST(TileMemoryCache, ExpiresEntriesIndividually)
     EXPECT_EQ(cache.EntryCount(), 1u);
 }
 
+TEST(TileMemoryCache, ReturnsExpirationWithFreshImage)
+{
+    TileMemoryCache cache(16);
+    const auto image = Image(8);
+    cache.Put(Key(1, 1), image, 10);
+
+    const auto entry = cache.GetFreshEntry(Key(1, 1), 9);
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ(entry->image, image);
+    EXPECT_EQ(entry->expiresAt, 10);
+    EXPECT_FALSE(cache.GetFreshEntry(Key(1, 1), 10).has_value());
+}
+
 TEST(TileDiskCache, TouchedTilesRetainTheirRecentAccessOrder)
 {
     const test::TempDirectory directory;

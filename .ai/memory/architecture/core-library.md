@@ -58,6 +58,16 @@ geometry, converts supported point, line, and polygon members of geometry
 collections, and counts unsupported or degenerate parts in
 `VectorRenderScene::skippedGeometryCount`.
 
+Background tile state is separate from vector layer identities. `TileLayer`
+owns provider selection, visible requests, decoded-image retention, and
+adaptive display-coordinate texture meshes. `MapRenderScene` carries the
+immutable `backgroundTiles` snapshot before vector layers. `MapView` exposes an
+explicit host opt-in (`EnableTileLayer`) so generic Core scene builds do not
+implicitly perform HTTP; ActiveX opts in and uses a worker-safe update callback
+to invalidate its owner-thread frame cache. GDI and OpenGL only consume the
+shared RGBA image and mesh snapshot. See `TileLayer.h`, `TileRenderScene.h`,
+and `MapWinGISControl.cpp`.
+
 `MapView` automatically builds viewport-filtered layer scenes with a calculated
 margin only when the OGR driver reports a native fast spatial filter. The
 private layer cache records the processing extent and retains immutable
