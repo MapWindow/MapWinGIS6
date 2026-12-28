@@ -10,15 +10,20 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cstdio>
 #include <future>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <string_view>
 #include <thread>
 #include <utility>
 
 #include <windows.h>
-#include <wininet.h>
+// Do not include <wininet.h> here: winhttp.h then keeps WinINet's
+// INTERNET_SCHEME values (HTTPS = 4), which do not match the WinHTTP values
+// returned by WinHttpCrackUrl (HTTPS = 2), so HTTPS URLs would be sent as
+// plain HTTP.
 #include <winhttp.h>
 #include <cpl_conv.h>
 #include <cpl_string.h>
@@ -30,7 +35,6 @@
 #include "mapwingis/gdal/GdalEnvironment.h"
 
 #pragma comment(lib, "winhttp.lib")
-#pragma comment(lib, "wininet.lib")
 
 namespace mwg
 {
@@ -169,10 +173,143 @@ namespace mwg
             return result;
         }
 
-        [[nodiscard]] std::string WinHttpFailure(const std::string_view operation)
+        class WinHttpTransportError final : public CoreError
+        {
+        public:
+            WinHttpTransportError(
+                const std::string& message,
+                const DWORD error)
+                : CoreError(message), _error(error)
+            {
+            }
+
+            [[nodiscard]] DWORD Error() const noexcept { return _error; }
+
+        private:
+            DWORD _error;
+        };
+
+        [[nodiscard]] std::string WinHttpFailure(
+            const std::string_view operation,
+            const DWORD error)
         {
             return std::string(operation) + " (Windows error " +
-                   std::to_string(GetLastError()) + ")";
+                   std::to_string(error) + ")";
+        }
+
+        [[nodiscard]] std::string WinHttpFailure(
+            const std::string_view operation)
+        {
+            const DWORD error = ::GetLastError();
+            return WinHttpFailure(operation, error);
+        }
+
+        [[nodiscard]] bool IsHttpTraceEnabled() noexcept
+        {
+            wchar_t value[2]{};
+            return ::GetEnvironmentVariableW(
+                       L"MWG_TILE_HTTP_TRACE", value,
+                       static_cast<DWORD>(std::size(value))) == 1 &&
+                   value[0] == L'1';
+        }
+
+        template <typename... Args>
+        void TraceHttp(const char* format, Args... args)
+        {
+            if (!IsHttpTraceEnabled())
+                return;
+            char buffer[512]{};
+            const int length =
+                std::snprintf(buffer, sizeof(buffer), format, args...);
+            if (length <= 0)
+                return;
+            std::string line = "[tile-trace] ";
+            line.append(
+                buffer,
+                std::min(static_cast<std::size_t>(length), sizeof(buffer) - 1));
+            try
+            {
+                GdalEnvironment::ReportDiagnostic(LogLevel::Debug, line);
+            }
+            catch (const std::exception& error)
+            {
+                ::OutputDebugStringA(
+                    ("Tile HTTP trace handler failed: " + std::string(error.what()) + "\n")
+                        .c_str());
+            }
+            catch (...)
+            {
+                ::OutputDebugStringA(
+                    "Tile HTTP trace handler failed with a non-standard exception.\n");
+            }
+        }
+
+        [[nodiscard]] bool IsRetryableWinHttpError(const DWORD error) noexcept
+        {
+            return error == ERROR_WINHTTP_INVALID_SERVER_RESPONSE ||
+                   error == ERROR_WINHTTP_CONNECTION_ERROR ||
+                   error == ERROR_WINHTTP_RESEND_REQUEST;
+        }
+
+        [[nodiscard]] std::string RedactedUrl(const std::string_view url)
+        {
+            const std::size_t schemeEnd = url.find("://");
+            if (schemeEnd == std::string_view::npos)
+                return "<invalid tile URL>";
+            const std::size_t authorityStart = schemeEnd + 3;
+            const std::size_t authorityEnd =
+                url.find_first_of("/?#", authorityStart);
+            std::string_view authority = url.substr(
+                authorityStart,
+                authorityEnd == std::string_view::npos
+                    ? std::string_view::npos
+                    : authorityEnd - authorityStart);
+            if (const std::size_t userInfo = authority.rfind('@');
+                userInfo != std::string_view::npos)
+            {
+                authority.remove_prefix(userInfo + 1);
+            }
+            if (authority.empty())
+                return "<invalid tile URL>";
+            std::string safe(url.substr(0, schemeEnd + 3));
+            safe.append(authority);
+            safe += "/<redacted>";
+            return safe;
+        }
+
+        [[nodiscard]] std::string QueryProxyStatus(HINTERNET request)
+        {
+            WINHTTP_PROXY_INFO proxyInfo{};
+            DWORD size = sizeof(proxyInfo);
+            if (!WinHttpQueryOption(
+                    request, WINHTTP_OPTION_PROXY, &proxyInfo, &size))
+            {
+                return "unknown";
+            }
+            const DWORD accessType = proxyInfo.dwAccessType;
+            std::string proxyAddress;
+            if (proxyInfo.lpszProxy != nullptr)
+            {
+                proxyAddress = ToUtf8(proxyInfo.lpszProxy);
+                if (const std::size_t userInfo = proxyAddress.find('@');
+                    userInfo != std::string::npos)
+                {
+                    proxyAddress.erase(0, userInfo + 1);
+                }
+            }
+            if (proxyInfo.lpszProxy != nullptr)
+                ::GlobalFree(proxyInfo.lpszProxy);
+            if (proxyInfo.lpszProxyBypass != nullptr)
+                ::GlobalFree(proxyInfo.lpszProxyBypass);
+            if (accessType == WINHTTP_ACCESS_TYPE_NO_PROXY)
+                return "direct";
+            if (accessType == WINHTTP_ACCESS_TYPE_NAMED_PROXY)
+                return proxyAddress.empty()
+                    ? "proxy"
+                    : "proxy=" + proxyAddress;
+            if (!proxyAddress.empty())
+                return "proxy=" + proxyAddress;
+            return "automatic";
         }
 
         void ThrowIfCancelled(const TileCancellationToken& token)
@@ -275,7 +412,7 @@ namespace mwg
                 return std::nullopt;
             SYSTEMTIME systemTime{};
             const std::wstring wide = ToWide(text);
-            if (!InternetTimeToSystemTimeW(wide.c_str(), &systemTime, 0))
+            if (!WinHttpTimeToSystemTime(wide.c_str(), &systemTime))
                 return std::nullopt;
 
             FILETIME utc{};
@@ -438,20 +575,41 @@ namespace mwg
             return now + kMinimumCacheSeconds;
         }
 
+        [[nodiscard]] WinHttpHandle CreateSession(
+            const std::string_view userAgent)
+        {
+            const std::wstring wideUserAgent = ToWide(userAgent);
+            HINTERNET rawSession = WinHttpOpen(
+                wideUserAgent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            if (rawSession == nullptr)
+            {
+                const DWORD error = ::GetLastError();
+                TraceHttp("WinHttpOpen failed error=%lu", error);
+                throw WinHttpTransportError(
+                    WinHttpFailure("Cannot create WinHTTP session", error),
+                    error);
+            }
+            WinHttpHandle session(rawSession);
+            if (!WinHttpSetTimeouts(
+                    session.get(), 5000, 5000, 10000, 10000))
+            {
+                const DWORD error = ::GetLastError();
+                TraceHttp("WinHttpSetTimeouts failed error=%lu", error);
+                throw WinHttpTransportError(
+                    WinHttpFailure(
+                        "Cannot configure tile HTTP timeouts", error),
+                    error);
+            }
+            return session;
+        }
+
         [[nodiscard]] TileHttpResponse DownloadOverWinHttp(
             const TileHttpRequest& request,
-            const std::shared_ptr<ActiveWinHttpRequest>& activeRequest)
+            const std::shared_ptr<ActiveWinHttpRequest>& activeRequest,
+            const HINTERNET session)
         {
-            const std::wstring userAgent = ToWide(request.userAgent);
-            const WinHttpHandle session(
-                WinHttpOpen(
-                    userAgent.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-            if (!session)
-                throw CoreError(WinHttpFailure("Cannot create WinHTTP session"));
-            if (!WinHttpSetTimeouts(session.get(), 5000, 5000, 10000, 10000))
-                throw CoreError(WinHttpFailure("Cannot configure tile HTTP timeouts"));
-
+            const auto started = std::chrono::steady_clock::now();
             const std::wstring url = ToWide(request.url);
             URL_COMPONENTS components{};
             components.dwStructSize = sizeof(components);
@@ -471,21 +629,37 @@ namespace mwg
                 path.append(
                     components.lpszExtraInfo, components.dwExtraInfoLength);
             }
+            const bool secure =
+                components.nScheme == INTERNET_SCHEME_HTTPS;
+            TraceHttp(
+                "request host=%ls port=%u scheme=%u",
+                host.c_str(), components.nPort, components.nScheme);
             const WinHttpHandle connection(WinHttpConnect(
-                session.get(), host.c_str(), components.nPort, 0));
+                session, host.c_str(), components.nPort, 0));
             if (!connection)
-                throw CoreError(WinHttpFailure("Cannot connect to tile server"));
+            {
+                const DWORD error = ::GetLastError();
+                TraceHttp("WinHttpConnect failed error=%lu", error);
+                throw WinHttpTransportError(
+                    WinHttpFailure("Cannot connect to tile server", error),
+                    error);
+            }
 
-            const DWORD flags =
-                components.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
+            const DWORD flags = secure ? WINHTTP_FLAG_SECURE : 0;
             const HINTERNET rawHttpRequest = WinHttpOpenRequest(
                 connection.get(), L"GET", path.c_str(), nullptr,
                 WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
             if (rawHttpRequest == nullptr)
-                throw CoreError(WinHttpFailure("Cannot create tile HTTP request"));
+            {
+                const DWORD error = ::GetLastError();
+                TraceHttp("WinHttpOpenRequest failed error=%lu", error);
+                throw WinHttpTransportError(
+                    WinHttpFailure(
+                        "Cannot create tile HTTP request", error),
+                    error);
+            }
             if (!activeRequest->Set(rawHttpRequest))
                 throw CoreError("Tile request was cancelled");
-
             std::wstring extraHeaders =
                 L"Accept: image/png,image/*;q=0.8\r\nAccept-Encoding: identity\r\n";
             if (!request.ifNoneMatch.empty())
@@ -497,20 +671,48 @@ namespace mwg
                     activeRequest->Handle(), extraHeaders.c_str(),
                     static_cast<DWORD>(extraHeaders.size()), WINHTTP_ADDREQ_FLAG_ADD))
             {
-                throw CoreError(WinHttpFailure("Cannot add tile HTTP headers"));
+                const DWORD error = ::GetLastError();
+                TraceHttp("WinHttpAddRequestHeaders failed error=%lu", error);
+                throw WinHttpTransportError(
+                    WinHttpFailure("Cannot add tile HTTP headers", error),
+                    error);
             }
 
             if (!WinHttpSendRequest(
                     activeRequest->Handle(), WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                     WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
             {
-                throw CoreError(WinHttpFailure("Cannot send tile HTTP request"));
+                const DWORD error = ::GetLastError();
+                TraceHttp("WinHttpSendRequest failed error=%lu", error);
+                throw WinHttpTransportError(
+                    WinHttpFailure("Cannot send tile HTTP request", error),
+                    error);
             }
+            const std::string proxyStatus =
+                QueryProxyStatus(activeRequest->Handle());
+            TraceHttp("proxy=%s", proxyStatus.c_str());
+            TraceHttp("request sent");
             if (!WinHttpReceiveResponse(activeRequest->Handle(), nullptr))
-                throw CoreError(WinHttpFailure("Cannot receive tile HTTP response"));
+            {
+                const DWORD receiveError = ::GetLastError();
+                TraceHttp(
+                    "WinHttpReceiveResponse failed error=%lu", receiveError);
+                throw WinHttpTransportError(
+                    WinHttpFailure(
+                        "Cannot receive tile HTTP response", receiveError) +
+                        "; proxy=" + proxyStatus,
+                    receiveError);
+            }
+            TraceHttp(
+                "response headers received after %lld ms",
+                static_cast<long long>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - started)
+                        .count()));
 
             TileHttpResponse response;
             response.statusCode = QueryStatusCode(activeRequest->Handle());
+            response.proxyStatus = proxyStatus;
             const std::string headers = QueryHeaders(activeRequest->Handle());
             response.cacheControl = HeaderValue(headers, "Cache-Control", true);
             response.expires = HeaderValue(headers, "Expires");
@@ -525,7 +727,13 @@ namespace mwg
                 DWORD available = 0;
                 if (!WinHttpQueryDataAvailable(
                         activeRequest->Handle(), &available))
-                    throw CoreError(WinHttpFailure("Cannot inspect tile HTTP response"));
+                {
+                    const DWORD error = ::GetLastError();
+                    throw WinHttpTransportError(
+                        WinHttpFailure(
+                            "Cannot inspect tile HTTP response", error),
+                        error);
+                }
                 if (available == 0)
                     break;
                 const DWORD readSize = std::min(
@@ -535,16 +743,47 @@ namespace mwg
                         activeRequest->Handle(),
                         buffer.data(), readSize, &read))
                 {
-                    throw CoreError(WinHttpFailure("Cannot read tile HTTP response"));
+                    const DWORD error = ::GetLastError();
+                    throw WinHttpTransportError(
+                        WinHttpFailure(
+                            "Cannot read tile HTTP response", error),
+                        error);
                 }
                 if (read > kMaximumEncodedBytes - response.bytes.size())
                     throw CoreError("Tile HTTP response is too large");
                 response.bytes.insert(
                     response.bytes.end(), buffer.begin(), buffer.begin() + read);
             }
+            TraceHttp(
+                "response complete status=%d bytes=%zu elapsed-ms=%lld",
+                response.statusCode, response.bytes.size(),
+                static_cast<long long>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - started)
+                        .count()));
             return response;
         }
     }
+
+    class WinHttpTileClient::Impl
+    {
+    public:
+        [[nodiscard]] HINTERNET GetSession(const std::string& userAgent)
+        {
+            const std::lock_guard lock(mutex);
+            const auto found = sessions.find(userAgent);
+            if (found != sessions.end())
+                return found->second.get();
+            WinHttpHandle session = CreateSession(userAgent);
+            const HINTERNET handle = session.get();
+            sessions.emplace(userAgent, std::move(session));
+            return handle;
+        }
+
+    private:
+        std::mutex mutex;
+        std::map<std::string, WinHttpHandle, std::less<>> sessions;
+    };
 
     void TileCancellationToken::Cancel() noexcept
     {
@@ -558,6 +797,13 @@ namespace mwg
 
     TileHttpClient::~TileHttpClient() = default;
 
+    WinHttpTileClient::WinHttpTileClient()
+        : _impl(std::make_shared<Impl>())
+    {
+    }
+
+    WinHttpTileClient::~WinHttpTileClient() = default;
+
     TileHttpResponse WinHttpTileClient::Get(
         const TileHttpRequest& request,
         const TileCancellationToken& cancellationToken)
@@ -567,9 +813,35 @@ namespace mwg
             throw InvalidArgument("Tile HTTP request requires a URL and User-Agent");
 
         const auto activeRequest = std::make_shared<ActiveWinHttpRequest>();
+        const HINTERNET session = _impl->GetSession(request.userAgent);
         std::packaged_task<TileHttpResponse()> operation(
-            [request, activeRequest]
-            { return DownloadOverWinHttp(request, activeRequest); });
+            [request, activeRequest, session, &cancellationToken]
+            {
+                for (int attempt = 0;; ++attempt)
+                {
+                    try
+                    {
+                        return DownloadOverWinHttp(
+                            request, activeRequest, session);
+                    }
+                    catch (const WinHttpTransportError& error)
+                    {
+                        if (attempt >= 2 ||
+                            !IsRetryableWinHttpError(error.Error()))
+                        {
+                            throw;
+                        }
+                        activeRequest->Close();
+                        ThrowIfCancelled(cancellationToken);
+                        TraceHttp(
+                            "transient WinHTTP error %lu; retry %d",
+                            error.Error(), attempt + 1);
+                        std::this_thread::sleep_for(
+                            std::chrono::milliseconds(100 * (attempt + 1)));
+                        ThrowIfCancelled(cancellationToken);
+                    }
+                }
+            });
         std::future<TileHttpResponse> result = operation.get_future();
         std::thread worker(std::move(operation));
         for (;;)
@@ -592,19 +864,66 @@ namespace mwg
     class TileSource::Impl
     {
     public:
-        Impl(TileProvider providerValue, std::shared_ptr<TileHttpClient> clientValue)
+        Impl(
+            TileProvider providerValue,
+            std::shared_ptr<TileHttpClient> clientValue,
+            TileDiagnosticCallback diagnosticCallbackValue)
             : provider(std::move(providerValue)),
-              httpClient(std::move(clientValue))
+              httpClient(std::move(clientValue)),
+              diagnosticCallback(std::move(diagnosticCallbackValue))
         {
+        }
+
+        void ReportDiagnostic(std::string_view message) const noexcept
+        {
+            if (!diagnosticCallback)
+                return;
+            try
+            {
+                diagnosticCallback(message);
+            }
+            catch (const std::exception& error)
+            {
+                try
+                {
+                    GdalEnvironment::ReportDiagnostic(
+                        LogLevel::Warning, error.what());
+                }
+                catch (...)
+                {
+                    ::OutputDebugStringA(
+                        "The GDAL diagnostic handler also failed.\n");
+                }
+            }
+            catch (...)
+            {
+                try
+                {
+                    GdalEnvironment::ReportDiagnostic(
+                        LogLevel::Warning,
+                        "Tile diagnostic callback threw a non-standard exception");
+                }
+                catch (...)
+                {
+                    ::OutputDebugStringA(
+                        "The GDAL diagnostic handler also failed.\n");
+                }
+            }
         }
 
         TileProvider provider;
         std::shared_ptr<TileHttpClient> httpClient;
+        TileDiagnosticCallback diagnosticCallback;
     };
 
     TileSource::TileSource(
-        TileProvider provider, std::shared_ptr<TileHttpClient> httpClient)
-        : _impl(std::make_unique<Impl>(std::move(provider), std::move(httpClient)))
+        TileProvider provider,
+        std::shared_ptr<TileHttpClient> httpClient,
+        TileDiagnosticCallback diagnosticCallback)
+        : _impl(std::make_unique<Impl>(
+              std::move(provider),
+              std::move(httpClient),
+              std::move(diagnosticCallback)))
     {
         if (!_impl->httpClient)
             throw InvalidArgument("TileSource requires an HTTP client");
@@ -627,8 +946,48 @@ namespace mwg
             request.ifModifiedSince = cachedMetadata->lastModified;
         }
 
-        const TileHttpResponse response =
-            _impl->httpClient->Get(request, cancellationToken);
+        const auto started = std::chrono::steady_clock::now();
+        const std::string safeUrl = RedactedUrl(request.url);
+        const std::string tileIdentity =
+            " z=" + std::to_string(coordinate.matrixLevel) +
+            " x=" + std::to_string(coordinate.column) +
+            " y=" + std::to_string(coordinate.row);
+        _impl->ReportDiagnostic(
+            "Tile HTTP GET " + safeUrl + tileIdentity +
+            (cachedMetadata == nullptr
+                 ? std::string{}
+                 : std::string{" (conditional cache validation)"}));
+        TileHttpResponse response;
+        try
+        {
+            response =
+                _impl->httpClient->Get(request, cancellationToken);
+        }
+        catch (const std::exception& error)
+        {
+            _impl->ReportDiagnostic(
+                "Tile HTTP GET " + safeUrl + tileIdentity +
+                " failed after " +
+                std::to_string(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - started)
+                        .count()) +
+                " ms: " + error.what());
+            throw;
+        }
+        _impl->ReportDiagnostic(
+            "Tile HTTP GET " + safeUrl + tileIdentity +
+            " returned HTTP " +
+            std::to_string(response.statusCode) + " with " +
+            std::to_string(response.bytes.size()) + " bytes; proxy=" +
+            (response.proxyStatus.empty()
+                 ? std::string{"unknown"}
+                 : response.proxyStatus) +
+            "; elapsed-ms=" +
+            std::to_string(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - started)
+                    .count()));
         ThrowIfCancelled(cancellationToken);
         if (response.statusCode == 304)
         {

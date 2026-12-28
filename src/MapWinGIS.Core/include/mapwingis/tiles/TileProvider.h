@@ -19,6 +19,7 @@
 
 #include "mapwingis/core/Api.h"
 #include "mapwingis/core/Extent.h"
+#include "mapwingis/projection/Projection.h"
 
 namespace mwg
 {
@@ -83,6 +84,22 @@ namespace mwg
 
         [[nodiscard]] static TileProvider OpenStreetMap(std::string_view userAgent);
 
+        /// Builds a provider with square power-of-two Web Mercator matrices
+        /// for levels minLevel..maxLevel in EPSG:3857. The same URL template
+        /// rules as the constructor apply; rows follow the addressing scheme.
+        /// \throws InvalidArgument when the level range is empty or a
+        /// required string is empty.
+        [[nodiscard]] static TileProvider WebMercator(
+            std::string id,
+            std::string name,
+            std::string urlTemplate,
+            std::string userAgent,
+            std::string attribution,
+            std::string attributionUrl,
+            TileAddressingScheme addressingScheme,
+            int minLevel,
+            int maxLevel);
+
         [[nodiscard]] std::string_view Id() const noexcept;
         [[nodiscard]] std::string_view Name() const noexcept;
         [[nodiscard]] std::string_view UrlTemplate() const noexcept;
@@ -94,15 +111,32 @@ namespace mwg
         [[nodiscard]] std::vector<TileMatrix> Matrices() const;
 
         [[nodiscard]] std::optional<TileMatrix> Matrix(int level) const;
-        [[nodiscard]] std::optional<int> BestMatrixLevel(double mapUnitsPerPixel) const;
+        /// Selects the nearest non-oversampled level, restricted to
+        /// [minimumLevel, maximumLevel] when given. Falls back to the
+        /// coarsest level inside the restriction.
+        [[nodiscard]] std::optional<int> BestMatrixLevel(
+            double mapUnitsPerPixel,
+            std::optional<int> minimumLevel = {},
+            std::optional<int> maximumLevel = {}) const;
         [[nodiscard]] std::optional<TileCoordinate> CoordinateAt(
             int level, double x, double y) const noexcept;
+        /// Maps geographic degrees to provider map units. EPSG:3857 uses the
+        /// closed-form Web Mercator formulas; other projections use a GDAL
+        /// geographic-to-provider transform created on first use. Longitudes
+        /// are normalized to the matrix x-range by the caller's wrap policy;
+        /// here they are only required to be finite. Returns no value when
+        /// the projection is unavailable or the transform fails.
         [[nodiscard]] std::optional<TileMapPoint> LonLatToMap(
             double longitude, double latitude) const noexcept;
         [[nodiscard]] std::optional<TileCoordinate> CoordinateFromLonLat(
             int level, double longitude, double latitude) const noexcept;
         [[nodiscard]] std::optional<Extent> TileExtent(
             const TileCoordinate& coordinate) const noexcept;
+        /// Selects the matrix tiles intersecting an extent in provider map
+        /// units. An extent that does not intersect the matrix is shifted by
+        /// whole matrix widths first, so views crossing the antimeridian of
+        /// a global matrix still resolve to tiles. Tiles are reported once;
+        /// no duplicate wrapped copies are produced.
         [[nodiscard]] std::vector<TileCoordinate> VisibleCoordinates(
             int level, const Extent& extent) const;
         [[nodiscard]] std::string BuildUrl(const TileCoordinate& coordinate) const;

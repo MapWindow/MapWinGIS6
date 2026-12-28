@@ -19,6 +19,7 @@
 
 #include "mapwingis/core/Api.h"
 #include "mapwingis/tiles/TileSource.h"
+#include "mapwingis/tiles/TileCache.h"
 
 namespace mwg
 {
@@ -29,6 +30,8 @@ namespace mwg
         std::size_t diskCacheBytes = 512 * 1024 * 1024;
         std::filesystem::path diskCachePath;
         std::int64_t failedRequestRetrySeconds = 60;
+        TileDiagnosticCallback diagnosticCallback;
+        std::shared_ptr<TileMemoryCache> memoryCache;
     };
 
     struct TileRequest

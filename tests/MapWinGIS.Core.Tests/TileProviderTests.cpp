@@ -11,6 +11,7 @@
 #include <limits>
 
 #include "mapwingis/core/Error.h"
+#include "mapwingis/gdal/GdalEnvironment.h"
 #include "mapwingis/tiles/TileProvider.h"
 
 using namespace mwg;
@@ -209,4 +210,172 @@ TEST(TileProvider, RejectsInvalidConfiguration)
             "Tests/1.0", "", "", 3857, TileAddressingScheme::Xyz,
             {{0, 0, 256, 1, 1, {0.0, 0.0, 1.0, 1.0}}}),
         InvalidArgument);
+}
+
+TEST(TileProvider, RejectsInvalidOrCredentialBearingHttpUrls)
+{
+    const std::vector<TileMatrix> matrices{
+        {0, 256, 256, 1, 1, {-1.0, -1.0, 1.0, 1.0}}};
+    const auto makeProvider = [&matrices](const std::string& url)
+    {
+        return TileProvider(
+            "custom", "Custom", url, "Tests/1.0", "", "", 3857,
+            TileAddressingScheme::Xyz, matrices);
+    };
+
+    EXPECT_THROW(
+        (void)makeProvider("ftp://tiles.example.test/{z}/{x}/{y}.png"),
+        InvalidArgument);
+    EXPECT_THROW(
+        (void)makeProvider("http://tiles.example.test:443/{z}/{x}/{y}.png"),
+        InvalidArgument);
+    EXPECT_THROW(
+        (void)makeProvider("https://user:secret@tiles.example.test/{z}/{x}/{y}.png"),
+        InvalidArgument);
+    EXPECT_THROW(
+        (void)makeProvider("https://tiles.example.test/path with spaces/{z}"),
+        InvalidArgument);
+}
+
+TEST(TileProvider, DoesNotWrapRegionalMatricesAndBoundsWorldNormalization)
+{
+    const TileProvider regional(
+        "regional", "Regional", "https://tiles.example.test/{z}/{x}/{y}.png",
+        "Tests/1.0", "", "", 28992, TileAddressingScheme::Xyz,
+        {{0, 256, 256, 2, 2, {0.0, 0.0, 1000.0, 1000.0}}});
+    EXPECT_TRUE(
+        regional.VisibleCoordinates(0, {1500.0, 100.0, 1600.0, 200.0})
+            .empty());
+
+    const TileProvider global =
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0");
+    EXPECT_THROW(
+        (void)global.VisibleCoordinates(
+            0, {1.0e30, -1.0, 1.0000001e30, 1.0}),
+        InvalidArgument);
+}
+
+TEST(TileProvider, FlipsRowsAcrossTmsMatricesWithDifferentRowCounts)
+{
+    const std::vector<TileMatrix> matrices{
+        {0, 256, 256, 4, 2, {-2.0, -1.0, 2.0, 1.0}}};
+    TileProvider xyz(
+        "xyz", "XYZ", "https://example.test/{z}/{x}/{y}.png",
+        "Tests/1.0", "", "", 3857, TileAddressingScheme::Xyz, matrices);
+    TileProvider tms(
+        "tms", "TMS", "https://example.test/{z}/{x}/{y}.png",
+        "Tests/1.0", "", "", 3857, TileAddressingScheme::Tms, matrices);
+
+    EXPECT_EQ(xyz.BuildUrl({0, 3, 0}), "https://example.test/0/3/0.png");
+    EXPECT_EQ(tms.BuildUrl({0, 3, 0}), "https://example.test/0/3/1.png");
+    EXPECT_EQ(tms.BuildUrl({0, 0, 1}), "https://example.test/0/0/0.png");
+}
+
+TEST(TileProvider, WrapsExtentsPastTheMatrixEdgeAroundTheWorld)
+{
+    const TileProvider provider =
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0");
+    const auto matrix = provider.Matrix(1);
+    ASSERT_TRUE(matrix.has_value());
+    const double radius = 20037508.342789244;
+    // A narrow band in the southern half selects row 1 only.
+    const double yMin = -1000000.0;
+    const double yMax = -900000.0;
+
+    // A viewport crossing the antimeridian spans the east edge: the main
+    // window resolves to column 1 and the wrapped window to column 0.
+    const auto east = provider.VisibleCoordinates(
+        1, {radius - 1000000.0, yMin, radius + 1000000.0, yMax});
+    ASSERT_EQ(east.size(), 2u);
+    EXPECT_EQ(east[0], (TileCoordinate{1, 1, 1}));
+    EXPECT_EQ(east[1], (TileCoordinate{1, 0, 1}));
+
+    // The same viewport expressed past the western edge wraps the other way.
+    const auto west = provider.VisibleCoordinates(
+        1, {-radius - 1000000.0, yMin, -radius + 1000000.0, yMax});
+    ASSERT_EQ(west.size(), 2u);
+    EXPECT_EQ(west[0], (TileCoordinate{1, 0, 1}));
+    EXPECT_EQ(west[1], (TileCoordinate{1, 1, 1}));
+
+    // An extent already inside the matrix is untouched by wrapping.
+    const auto inner = provider.VisibleCoordinates(
+        1, {-1000000.0, yMin, 1000000.0, yMax});
+    ASSERT_EQ(inner.size(), 2u);
+    EXPECT_EQ(inner[0], (TileCoordinate{1, 0, 1}));
+    EXPECT_EQ(inner[1], (TileCoordinate{1, 1, 1}));
+
+    // An extent far outside the matrix normalizes by whole world widths.
+    const auto shifted = provider.VisibleCoordinates(
+        1, {3.0 * radius - 1000000.0, yMin, 3.0 * radius + 1000000.0, yMax});
+    ASSERT_EQ(shifted.size(), 2u);
+    EXPECT_EQ(shifted[0], (TileCoordinate{1, 1, 1}));
+    EXPECT_EQ(shifted[1], (TileCoordinate{1, 0, 1}));
+}
+
+TEST(TileProvider, RestrictsMatrixSelectionToZoomRange)
+{
+    const TileProvider provider =
+        TileProvider::OpenStreetMap("MapWinGIS6.Tests/1.0");
+    const auto levelTwo = provider.Matrix(2);
+    ASSERT_TRUE(levelTwo.has_value());
+    const double levelTwoResolution =
+        levelTwo->extent.Width() /
+        static_cast<double>(levelTwo->columnCount * levelTwo->tileWidth);
+    // A resolution far finer than level 2 would normally select level 19.
+    const double fineResolution = levelTwoResolution / 1000000.0;
+
+    EXPECT_EQ(provider.BestMatrixLevel(fineResolution), 19);
+    EXPECT_EQ(
+        provider.BestMatrixLevel(fineResolution, 0, 2), 2);
+    EXPECT_EQ(
+        provider.BestMatrixLevel(levelTwoResolution * 1000.0, 1, 2), 1);
+    EXPECT_FALSE(
+        provider.BestMatrixLevel(fineResolution, 5, 3).has_value());
+    EXPECT_FALSE(
+        provider.BestMatrixLevel(levelTwoResolution, 100, 200).has_value());
+}
+
+TEST(TileProvider, WebMercatorFactoryBuildsConfigurableLevelRanges)
+{
+    const TileProvider provider = TileProvider::WebMercator(
+        "custom", "Custom", "https://tiles.example.test/{z}/{x}/{y}.png",
+        "Tests/1.0", "attribution", "https://example.test/copyright",
+        TileAddressingScheme::Tms, 3, 7);
+    EXPECT_EQ(provider.Id(), "custom");
+    EXPECT_EQ(provider.ProjectionEpsg(), 3857);
+    EXPECT_EQ(provider.AddressingScheme(), TileAddressingScheme::Tms);
+    ASSERT_EQ(provider.Matrices().size(), 5u);
+    EXPECT_EQ(provider.Matrices().front().level, 3);
+    EXPECT_EQ(provider.Matrices().back().level, 7);
+    const auto levelThree = provider.Matrix(3);
+    ASSERT_TRUE(levelThree.has_value());
+    EXPECT_EQ(levelThree->columnCount, 8);
+    EXPECT_EQ(provider.Attribution(), "attribution");
+
+    EXPECT_THROW(
+        (void)TileProvider::WebMercator(
+            "bad", "Bad", "https://example.test/{z}/{x}/{y}.png",
+            "Tests/1.0", "", "", TileAddressingScheme::Xyz, 5, 3),
+        InvalidArgument);
+}
+
+TEST(TileProvider, MapsLonLatForNonMercatorProjections)
+{
+    GdalEnvironment::Initialize();
+    const std::vector<TileMatrix> matrices{
+        {0, 256, 256, 2, 1, {-180.0, -90.0, 180.0, 90.0}}};
+    const TileProvider geographic(
+        "geographic", "Geographic", "https://example.test/{z}/{x}/{y}.png",
+        "Tests/1.0", "", "", 4326, TileAddressingScheme::Xyz, matrices);
+
+    const auto point = geographic.LonLatToMap(45.0, 30.0);
+    ASSERT_TRUE(point.has_value());
+    EXPECT_NEAR(point->x, 45.0, 1e-6);
+    EXPECT_NEAR(point->y, 30.0, 1e-6);
+
+    const auto coordinate = geographic.CoordinateFromLonLat(0, 45.0, 30.0);
+    ASSERT_TRUE(coordinate.has_value());
+    EXPECT_EQ(coordinate->matrixLevel, 0);
+    EXPECT_EQ(coordinate->column, 1);
+    EXPECT_EQ(coordinate->row, 0);
 }

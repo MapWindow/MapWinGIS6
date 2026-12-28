@@ -28,6 +28,10 @@ namespace mwg
         double reprojectionErrorPixels = 0.5;
         int maximumReprojectionDepth = 5;
         std::size_t maximumVisibleTiles = 256;
+        /// Optional restriction of the selectable provider matrix levels.
+        /// Unset values leave the provider range unrestricted.
+        std::optional<int> minimumLevel;
+        std::optional<int> maximumLevel;
     };
 
     /// Reusable asynchronous background tile model for one provider.

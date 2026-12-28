@@ -18,6 +18,8 @@
 #include <set>
 #include <utility>
 
+#include <windows.h>
+
 #include "mapwingis/core/Error.h"
 #include "mapwingis/gdal/GdalEnvironment.h"
 
@@ -26,6 +28,14 @@ namespace mwg
     namespace
     {
         constexpr std::size_t kMaximumFailureRecords = 4096;
+        constexpr std::size_t kMaximumVisibleTiles = 100'000;
+        constexpr double kWebMercatorRadius = 20'037'508.342789244;
+
+        struct TileMeshKey
+        {
+            TileKey tile;
+            std::int64_t worldCopy = 0;
+        };
 
         struct TileKeyLess
         {
@@ -49,6 +59,138 @@ namespace mwg
             }
         };
 
+        struct TileMeshKeyLess
+        {
+            [[nodiscard]] bool operator()(
+                const TileMeshKey& left,
+                const TileMeshKey& right) const noexcept
+            {
+                const TileKeyLess less;
+                if (less(left.tile, right.tile))
+                    return true;
+                if (less(right.tile, left.tile))
+                    return false;
+                return left.worldCopy < right.worldCopy;
+            }
+        };
+
+        struct TilePlacement
+        {
+            TileCoordinate coordinate;
+            Extent extent;
+            std::int64_t worldCopy = 0;
+        };
+
+        [[nodiscard]] bool IsGlobalWebMercatorMatrix(
+            const TileProvider& provider, const TileMatrix& matrix) noexcept
+        {
+            constexpr double tolerance = 0.01;
+            return provider.ProjectionEpsg() == 3857 &&
+                   std::abs(matrix.extent.xMin + kWebMercatorRadius) <=
+                       tolerance &&
+                   std::abs(matrix.extent.xMax - kWebMercatorRadius) <=
+                       tolerance;
+        }
+
+        [[nodiscard]] std::int64_t CheckedWorldCopy(const long double value)
+        {
+            constexpr long double limit = 9'223'372'036'854'775'808.0L;
+            if (!std::isfinite(value) ||
+                value < -limit || value >= limit)
+            {
+                throw InvalidArgument(
+                    "Visible tile extent spans too many wrapped worlds");
+            }
+            return static_cast<std::int64_t>(value);
+        }
+
+        [[nodiscard]] std::vector<TilePlacement> VisibleTilePlacements(
+            const TileProvider& provider,
+            const int level,
+            const Extent& requestedExtent)
+        {
+            const std::vector<TileCoordinate> coordinates =
+                provider.VisibleCoordinates(level, requestedExtent);
+            const std::optional<TileMatrix> matrix = provider.Matrix(level);
+            const bool wraps =
+                matrix.has_value() &&
+                IsGlobalWebMercatorMatrix(provider, *matrix);
+            const double worldWidth =
+                wraps ? matrix->extent.Width() : 0.0;
+            std::vector<TilePlacement> placements;
+            placements.reserve(coordinates.size());
+            for (const TileCoordinate& coordinate : coordinates)
+            {
+                const std::optional<Extent> tileExtent =
+                    provider.TileExtent(coordinate);
+                if (!tileExtent.has_value())
+                    continue;
+
+                std::int64_t firstCopy = 0;
+                std::int64_t lastCopy = 0;
+                if (wraps)
+                {
+                    const long double first =
+                        std::floor(
+                            (static_cast<long double>(requestedExtent.xMin) -
+                             tileExtent->xMax) /
+                            worldWidth) +
+                        1.0L;
+                    const long double last =
+                        std::ceil(
+                            (static_cast<long double>(requestedExtent.xMax) -
+                             tileExtent->xMin) /
+                            worldWidth) -
+                        1.0L;
+                    firstCopy = CheckedWorldCopy(first);
+                    lastCopy = CheckedWorldCopy(last);
+                    if (lastCopy < firstCopy)
+                        continue;
+                    const long double copyCountValue =
+                        static_cast<long double>(lastCopy) -
+                        static_cast<long double>(firstCopy) + 1.0L;
+                    if (copyCountValue >
+                            static_cast<long double>(kMaximumVisibleTiles) ||
+                        placements.size() >
+                            kMaximumVisibleTiles -
+                                static_cast<std::size_t>(copyCountValue))
+                    {
+                        throw InvalidArgument(
+                            "Visible tile range is too large");
+                    }
+                }
+
+                for (std::int64_t copy = firstCopy; copy <= lastCopy; ++copy)
+                {
+                    const double offset =
+                        static_cast<double>(copy) * worldWidth;
+                    Extent placedExtent = *tileExtent;
+                    placedExtent.xMin += offset;
+                    placedExtent.xMax += offset;
+                    if (!placedExtent.IsValid())
+                        throw InvalidArgument("Wrapped tile extent is invalid");
+                    placements.push_back(
+                        {coordinate, placedExtent, copy});
+                    if (copy == std::numeric_limits<std::int64_t>::max())
+                        break;
+                }
+            }
+            return placements;
+        }
+
+        void ReportDiagnosticFailure(const std::string_view message) noexcept
+        {
+            try
+            {
+                GdalEnvironment::ReportDiagnostic(LogLevel::Warning, message);
+            }
+            catch (...)
+            {
+                ::OutputDebugStringA(
+                    "The GDAL diagnostic handler also failed.\n");
+            }
+        }
+
         [[nodiscard]] bool IsUsableImage(const TileImage& image) noexcept
         {
             return image.width > 0 && image.height > 0 &&
@@ -66,6 +208,27 @@ namespace mwg
             double& y)
         {
             return !transform.has_value() || (*transform)(x, y);
+        }
+
+        void ReportTileDiagnostic(
+            const TileLayerOptions& options,
+            const std::string_view message) noexcept
+        {
+            if (!options.manager.diagnosticCallback || message.empty())
+                return;
+            try
+            {
+                options.manager.diagnosticCallback(message);
+            }
+            catch (const std::exception& error)
+            {
+                ReportDiagnosticFailure(error.what());
+            }
+            catch (...)
+            {
+                ReportDiagnosticFailure(
+                    "Tile diagnostic callback threw a non-standard exception");
+            }
         }
 
         [[nodiscard]] bool ImagesEqual(
@@ -301,12 +464,13 @@ namespace mwg
         {
             std::mutex mutex;
             std::map<TileKey, CachedImage, TileKeyLess> images;
-            std::map<TileKey,
+            std::map<TileMeshKey,
                      std::shared_ptr<const rendering::TileRenderMesh>,
-                     TileKeyLess> meshes;
+                     TileMeshKeyLess> meshes;
             std::set<TileKey, TileKeyLess> requested;
             std::map<TileKey, std::int64_t, TileKeyLess> retryAfter;
             std::set<TileKey, TileKeyLess> visibleKeys;
+            std::set<TileMeshKey, TileMeshKeyLess> visibleMeshKeys;
             Projection meshProjection;
             double meshMapUnitsPerPixel = 0.0;
             std::uint64_t useSequence = 0;
@@ -348,6 +512,13 @@ namespace mwg
             {
                 throw InvalidArgument(
                     "Tile layer visible tile limit must be positive");
+            }
+            if (options.minimumLevel.has_value() &&
+                options.maximumLevel.has_value() &&
+                *options.minimumLevel > *options.maximumLevel)
+            {
+                throw InvalidArgument(
+                    "Tile layer minimum level must not exceed the maximum level");
             }
         }
 
@@ -413,8 +584,10 @@ namespace mwg
             const Projection& displayProjection)
         {
             auto scene = std::make_shared<rendering::TileRenderScene>();
+            std::optional<int> previousSelectedMatrixLevel;
             {
                 const std::lock_guard lock(state->mutex);
+                previousSelectedMatrixLevel = state->selectedMatrixLevel;
                 state->selectedMatrixLevel.reset();
                 if (!state->visible || !viewport.IsValid() ||
                     displayProjection.IsEmpty())
@@ -439,6 +612,10 @@ namespace mwg
                     if (!displayProjection.TransformTo(providerProjection)
                              .TransformBounds(displayExtent, providerExtent))
                     {
+                        ReportTileDiagnostic(
+                            options,
+                            "Tile state: display extent cannot be transformed "
+                            "to the provider projection");
                         return scene;
                     }
                 }
@@ -448,6 +625,11 @@ namespace mwg
                         LogLevel::Warning,
                         std::string(
                             "Cannot transform the display extent for background tiles: ") +
+                            error.what());
+                    ReportTileDiagnostic(
+                        options,
+                        std::string(
+                            "Tile state: cannot transform display extent: ") +
                             error.what());
                     return scene;
                 }
@@ -463,55 +645,77 @@ namespace mwg
                              static_cast<double>(viewport.Width()),
                          providerExtent.Height() /
                              static_cast<double>(viewport.Height()));
-            const auto level = provider.BestMatrixLevel(providerResolution);
+            const auto level = provider.BestMatrixLevel(
+                providerResolution, options.minimumLevel, options.maximumLevel);
             if (!level.has_value())
             {
+                ReportTileDiagnostic(
+                    options,
+                    "Tile state: viewport resolution is outside the provider "
+                    "matrix levels");
                 return scene;
             }
+            const bool selectedMatrixLevelChanged =
+                previousSelectedMatrixLevel != level;
             {
                 const std::lock_guard lock(state->mutex);
                 state->selectedMatrixLevel = *level;
             }
-            std::vector<TileCoordinate> coordinates =
-                provider.VisibleCoordinates(*level, providerExtent);
-            if (coordinates.size() > options.maximumVisibleTiles)
+            std::vector<TilePlacement> placements;
+            try
+            {
+                placements =
+                    VisibleTilePlacements(provider, *level, providerExtent);
+            }
+            catch (const std::exception& error)
+            {
+                GdalEnvironment::ReportDiagnostic(
+                    LogLevel::Warning,
+                    std::string(
+                        "Cannot enumerate visible background tiles: ") +
+                        error.what());
+                ReportTileDiagnostic(
+                    options,
+                    std::string(
+                        "Tile state: cannot enumerate visible tiles: ") +
+                        error.what());
+                return scene;
+            }
+            if (placements.size() > options.maximumVisibleTiles)
             {
                 const std::pair<double, double> providerExtentCenter{
                     providerExtent.CenterX(), providerExtent.CenterY()};
                 const auto distanceFromCenter =
-                    [this, providerExtentCenter](
-                        const TileCoordinate& coordinate)
+                    [providerExtentCenter](const TilePlacement& placement)
                     {
-                        const auto extent = provider.TileExtent(coordinate);
-                        if (!extent.has_value())
-                        {
-                            return std::numeric_limits<double>::infinity();
-                        }
                         const double dx =
-                            extent->CenterX() - providerExtentCenter.first;
+                            placement.extent.CenterX() -
+                            providerExtentCenter.first;
                         const double dy =
-                            extent->CenterY() - providerExtentCenter.second;
+                            placement.extent.CenterY() -
+                            providerExtentCenter.second;
                         return dx * dx + dy * dy;
                     };
                 std::sort(
-                    coordinates.begin(),
-                    coordinates.end(),
-                    [&distanceFromCenter](const TileCoordinate& left,
-                                          const TileCoordinate& right)
+                    placements.begin(),
+                    placements.end(),
+                    [&distanceFromCenter](const TilePlacement& left,
+                                          const TilePlacement& right)
                     {
                         return distanceFromCenter(left) <
                                distanceFromCenter(right);
                     });
-                coordinates.resize(options.maximumVisibleTiles);
+                placements.resize(options.maximumVisibleTiles);
             }
             std::set<TileKey, TileKeyLess> visibleKeys;
-            for (const TileCoordinate& coordinate : coordinates)
+            std::set<TileMeshKey, TileMeshKeyLess> visibleMeshKeys;
+            for (const TilePlacement& placement : placements)
             {
-                if (provider.TileExtent(coordinate).has_value())
-                {
-                    visibleKeys.emplace(
-                        std::string(provider.Id()), coordinate);
-                }
+                const TileKey key{
+                    std::string(provider.Id()), placement.coordinate};
+                visibleKeys.insert(key);
+                visibleMeshKeys.insert(
+                    TileMeshKey{key, placement.worldCopy});
             }
             const std::int64_t now =
                 std::chrono::duration_cast<std::chrono::seconds>(
@@ -532,6 +736,7 @@ namespace mwg
                         }
                     }
                     state->visibleKeys = visibleKeys;
+                    state->visibleMeshKeys = visibleMeshKeys;
                     for (auto image = state->images.begin();
                          image != state->images.end();)
                     {
@@ -548,18 +753,22 @@ namespace mwg
                             ++image;
                         }
                     }
-                    for (auto mesh = state->meshes.begin();
-                         mesh != state->meshes.end();)
+                }
+                else
+                {
+                    state->visibleMeshKeys = visibleMeshKeys;
+                }
+                for (auto mesh = state->meshes.begin();
+                     mesh != state->meshes.end();)
+                {
+                    if (state->visibleMeshKeys.find(mesh->first) ==
+                        state->visibleMeshKeys.end())
                     {
-                        if (state->visibleKeys.find(mesh->first) ==
-                            state->visibleKeys.end())
-                        {
-                            mesh = state->meshes.erase(mesh);
-                        }
-                        else
-                        {
-                            ++mesh;
-                        }
+                        mesh = state->meshes.erase(mesh);
+                    }
+                    else
+                    {
+                        ++mesh;
                     }
                 }
                 for (auto retry = state->retryAfter.begin();
@@ -594,6 +803,20 @@ namespace mwg
                     state->meshMapUnitsPerPixel = *resolution;
                 }
             }
+            if (selectedMatrixLevelChanged || visibleSetChanged)
+            {
+                const std::optional<int> displayEpsg =
+                    displayProjection.Epsg();
+                ReportTileDiagnostic(
+                    options,
+                    "Tile scene: display EPSG " +
+                        (displayEpsg.has_value()
+                             ? std::to_string(*displayEpsg)
+                             : std::string{"unknown"}) +
+                        ", zoom " + std::to_string(*level) +
+                        ", viewport uses " +
+                        std::to_string(visibleKeys.size()) + " visible tile(s)");
+            }
             if (!obsoleteKeys.empty())
             {
                 manager.CancelTiles(obsoleteKeys);
@@ -618,19 +841,22 @@ namespace mwg
                         std::string(
                             "Cannot transform background tiles to the display projection: ") +
                             error.what());
+                    ReportTileDiagnostic(
+                        options,
+                        std::string(
+                            "Tile state: cannot create display transform: ") +
+                            error.what());
                     return scene;
                 }
             }
             std::vector<TileRequest> requests;
-            requests.reserve(coordinates.size());
-            for (const TileCoordinate& coordinate : coordinates)
+            requests.reserve(placements.size());
+            for (const TilePlacement& placement : placements)
             {
-                const auto extent = provider.TileExtent(coordinate);
-                if (!extent.has_value())
-                {
-                    continue;
-                }
+                const TileCoordinate& coordinate = placement.coordinate;
+                const Extent& extent = placement.extent;
                 const TileKey key{std::string(provider.Id()), coordinate};
+                const TileMeshKey meshKey{key, placement.worldCopy};
                 bool available = false;
                 bool request = false;
                 bool refresh = false;
@@ -670,8 +896,10 @@ namespace mwg
 
                 if (request)
                 {
-                    const double dx = extent->CenterX() - providerExtent.CenterX();
-                    const double dy = extent->CenterY() - providerExtent.CenterY();
+                    const double dx =
+                        extent.CenterX() - providerExtent.CenterX();
+                    const double dy =
+                        extent.CenterY() - providerExtent.CenterY();
                     requests.push_back({coordinate, dx * dx + dy * dy});
                 }
                 if (!available)
@@ -682,7 +910,7 @@ namespace mwg
                 std::shared_ptr<const rendering::TileRenderMesh> mesh;
                 {
                     const std::lock_guard lock(state->mutex);
-                    const auto cachedMesh = state->meshes.find(key);
+                    const auto cachedMesh = state->meshes.find(meshKey);
                     if (cachedMesh != state->meshes.end())
                     {
                         mesh = cachedMesh->second;
@@ -691,7 +919,7 @@ namespace mwg
                 if (mesh == nullptr)
                 {
                     auto built = BuildMesh(
-                        *extent,
+                        extent,
                         transform,
                         options.reprojectionErrorPixels,
                         options.maximumReprojectionDepth,
@@ -702,7 +930,7 @@ namespace mwg
                             std::move(*built));
                         const std::lock_guard lock(state->mutex);
                         const auto inserted =
-                            state->meshes.emplace(key, mesh).first;
+                            state->meshes.emplace(meshKey, mesh).first;
                         mesh = inserted->second;
                     }
                 }
@@ -716,6 +944,11 @@ namespace mwg
 
             if (!requests.empty())
             {
+                ReportTileDiagnostic(
+                    options,
+                    "Tile scene: requesting " +
+                        std::to_string(requests.size()) +
+                        " missing or stale tile(s)");
                 const std::weak_ptr<State> weak = state;
                 try
                 {

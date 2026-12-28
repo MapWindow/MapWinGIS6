@@ -53,6 +53,19 @@ Choose `Backend` to cycle the rendering preference through Automatic, GDI,
 and OpenGL. Choose `Repaint` to request a redraw. Choose `Recreate` to dispose
 of the control and create it again.
 
+## Debug a map
+
+The `Debug log` panel records host actions, map-projection probes, dataset
+load results, navigation requests, tile eligibility, selected tile zoom,
+cache hits, HTTP requests, OpenStreetMap tile URLs, response status codes,
+and tile failures. Messages are timestamped and drained from the control's
+thread-safe native diagnostic queue every 250 ms.
+
+Use `Clear` to empty the panel and the pending native messages. Use `Copy all`
+to copy the current log to the clipboard for an issue report. The panel keeps
+a bounded amount of recent text so a long interactive session cannot grow the
+window indefinitely.
+
 ## Test rendering backends
 
 The status bar shows the active rendering backend and rendering status. Automated mode selects GDI, then requests OpenGL. The OpenGL request can fall back to GDI when the scene or system does not support OpenGL.

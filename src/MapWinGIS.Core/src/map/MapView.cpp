@@ -8,14 +8,22 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
+#include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <string>
 #include <utility>
 #include <variant>
+#include <vector>
+
+#include <windows.h>
 
 #include "mapwingis/core/Error.h"
 #include "mapwingis/diagnostics/PerformanceDiagnostics.h"
+#include "mapwingis/gdal/GdalEnvironment.h"
 #include "mapwingis/vector/VectorDataset.h"
 #include "internal/VectorLayerAccess.h"
 #include "internal/VectorRenderSceneBuilder.h"
@@ -35,17 +43,135 @@ namespace mwg
             }
         }
 
+        void ReportDiagnosticFailure(const std::string_view message) noexcept
+        {
+            try
+            {
+                GdalEnvironment::ReportDiagnostic(LogLevel::Warning, message);
+            }
+            catch (...)
+            {
+                ::OutputDebugStringA(
+                    "The GDAL diagnostic handler also failed.\n");
+            }
+        }
+
+        [[nodiscard]] std::pair<std::optional<int>, std::optional<int>>
+            ClampTileZoomRange(
+                const TileProvider& provider,
+                const std::optional<int> minimumLevel,
+                const std::optional<int> maximumLevel,
+                const bool chooseNearestWhenDisjoint)
+        {
+            std::vector<int> levels;
+            for (const TileMatrix& matrix : provider.Matrices())
+                levels.push_back(matrix.level);
+            if (levels.empty())
+                throw CoreError("Tile provider has no matrix levels");
+
+            std::optional<int> minimum = minimumLevel;
+            if (minimum.has_value())
+            {
+                const auto level = std::lower_bound(
+                    levels.begin(), levels.end(), *minimum);
+                minimum = level == levels.end() ? levels.back() : *level;
+            }
+
+            std::optional<int> maximum = maximumLevel;
+            if (maximum.has_value())
+            {
+                const auto level = std::upper_bound(
+                    levels.begin(), levels.end(), *maximum);
+                maximum = level == levels.begin()
+                    ? levels.front()
+                    : *std::prev(level);
+            }
+
+            if (minimum.has_value() && maximum.has_value() &&
+                *minimum > *maximum)
+            {
+                if (!chooseNearestWhenDisjoint)
+                {
+                    throw InvalidArgument(
+                        "Tile zoom range does not include a provider matrix level");
+                }
+                const long double midpoint =
+                    (static_cast<long double>(*minimumLevel) +
+                     static_cast<long double>(*maximumLevel)) /
+                    2.0L;
+                const int nearest = *std::min_element(
+                    levels.begin(), levels.end(),
+                    [midpoint](const int left, const int right)
+                    {
+                        return std::abs(static_cast<long double>(left) - midpoint) <
+                               std::abs(static_cast<long double>(right) - midpoint);
+                    });
+                minimum = nearest;
+                maximum = nearest;
+            }
+            return {minimum, maximum};
+        }
+
     }
 
     class MapView::Impl
     {
     public:
+        struct DiagnosticState
+        {
+            std::mutex mutex;
+            std::deque<std::string> messages;
+        };
+
         explicit Impl(
             std::shared_ptr<TileHttpClient> tileHttpClient = {})
             : _tileProvider(TileProvider::OpenStreetMap(
                   "MapWinGIS6/6.0 (OpenStreetMap interactive map)")),
               _tileHttpClient(std::move(tileHttpClient))
         {
+            _tileProviders.emplace(_tileProvider.Id(), _tileProvider);
+            _tileLayerOptions.manager.memoryCache =
+                std::make_shared<TileMemoryCache>(
+                    _tileLayerOptions.manager.memoryCacheBytes);
+            const std::shared_ptr<DiagnosticState> diagnostics = _diagnostics;
+            _tileLayerOptions.manager.diagnosticCallback =
+                [diagnostics](const std::string_view message)
+                {
+                    if (message.empty())
+                        return;
+                    const std::lock_guard lock(diagnostics->mutex);
+                    diagnostics->messages.emplace_back(message);
+                    constexpr std::size_t kMaximumDiagnosticMessages = 2048;
+                    if (diagnostics->messages.size() >
+                        kMaximumDiagnosticMessages)
+                    {
+                        diagnostics->messages.pop_front();
+                    }
+                };
+        }
+
+        void ReportTileState(const std::string_view message) noexcept
+        {
+            try
+            {
+                if (message == _lastTileState)
+                    return;
+                _lastTileState.assign(message);
+                if (_tileLayerOptions.manager.diagnosticCallback)
+                {
+                    _tileLayerOptions.manager.diagnosticCallback(
+                        "Tile state: " + _lastTileState);
+                }
+            }
+            catch (const std::exception& error)
+            {
+                ReportDiagnosticFailure(error.what());
+            }
+            catch (...)
+            {
+                ReportDiagnosticFailure(
+                    "Tile state diagnostic failed with a non-standard exception");
+            }
         }
 
         /// A fit that waits for the viewport to get a size.
@@ -136,6 +262,7 @@ namespace mwg
         Map _map;
         Viewport _viewport;
         TileProvider _tileProvider;
+        std::map<std::string, TileProvider, std::less<>> _tileProviders;
         TileLayerOptions _tileLayerOptions;
         std::shared_ptr<TileHttpClient> _tileHttpClient;
         std::unique_ptr<TileLayer> _tileLayer;
@@ -143,9 +270,12 @@ namespace mwg
         void* _tileUpdateContext = nullptr;
         bool _tileLayerVisible = true;
         bool _tileLayerEnabled = false;
+        std::shared_ptr<DiagnosticState> _diagnostics =
+            std::make_shared<DiagnosticState>();
         std::map<LayerId, CachedLayerScene> _layerScenes;
         rendering::MapRenderScene _scene;
         bool _sceneStale = false;
+        std::string _lastTileState;
         std::optional<PendingFit> _pendingFit;
     };
 
@@ -180,6 +310,8 @@ namespace mwg
             return false;
         }
         _impl->_tileLayerVisible = visible;
+        _impl->ReportTileState(
+            visible ? "visible" : "hidden");
         if (_impl->_tileLayer)
         {
             (void)_impl->_tileLayer->SetVisible(visible);
@@ -195,6 +327,7 @@ namespace mwg
     void MapView::EnableTileLayer() noexcept
     {
         _impl->_tileLayerEnabled = true;
+        _impl->ReportTileState("enabled; waiting for a projected view");
     }
 
     bool MapView::IsTileLayerEnabled() const noexcept
@@ -212,9 +345,114 @@ namespace mwg
         return _impl->_tileProvider;
     }
 
+    bool MapView::RegisterTileProvider(TileProvider provider)
+    {
+        const std::string id(provider.Id());
+        const auto inserted = _impl->_tileProviders.emplace(id, std::move(provider));
+        if (!inserted.second)
+        {
+            return false;
+        }
+        _impl->ReportTileState("provider registered: " + inserted.first->first);
+        return true;
+    }
+
+    std::size_t MapView::TileProviderCount() const noexcept
+    {
+        return _impl->_tileProviders.size();
+    }
+
+    std::optional<std::string> MapView::TileProviderId(const std::size_t index) const
+    {
+        if (index >= _impl->_tileProviders.size())
+        {
+            return std::nullopt;
+        }
+        auto position = _impl->_tileProviders.begin();
+        std::advance(position, static_cast<std::ptrdiff_t>(index));
+        return position->first;
+    }
+
+    bool MapView::SetTileProvider(const std::string_view providerId)
+    {
+        const auto found = _impl->_tileProviders.find(providerId);
+        if (found == _impl->_tileProviders.end())
+        {
+            return false;
+        }
+        if (found->second.Id() == _impl->_tileProvider.Id())
+        {
+            return true;
+        }
+        const auto [minimumLevel, maximumLevel] = ClampTileZoomRange(
+            found->second,
+            _impl->_tileLayerOptions.minimumLevel,
+            _impl->_tileLayerOptions.maximumLevel,
+            true);
+        _impl->_tileProvider = found->second;
+        if (_impl->_tileLayer)
+        {
+            _impl->_tileLayer->CancelPending();
+            _impl->_tileLayer.reset();
+        }
+        _impl->_scene.backgroundTiles.reset();
+        _impl->ReportTileState(
+            "provider selected: " + found->first +
+            ", zoom range: minimum=" +
+            (minimumLevel.has_value()
+                 ? std::to_string(*minimumLevel)
+                 : std::string{"unrestricted"}) +
+            ", maximum=" +
+            (maximumLevel.has_value()
+                 ? std::to_string(*maximumLevel)
+                 : std::string{"unrestricted"}));
+        return true;
+    }
+
+    bool MapView::SetTileZoomRange(
+        const std::optional<int> minimumLevel,
+        const std::optional<int> maximumLevel)
+    {
+        if (minimumLevel.has_value() && maximumLevel.has_value() &&
+            *minimumLevel > *maximumLevel)
+        {
+            throw InvalidArgument(
+                "Minimum tile zoom level must not exceed the maximum level");
+        }
+        TileLayerOptions& options = _impl->_tileLayerOptions;
+        if (options.minimumLevel == minimumLevel &&
+            options.maximumLevel == maximumLevel)
+        {
+            return false;
+        }
+        options.minimumLevel = minimumLevel;
+        options.maximumLevel = maximumLevel;
+        if (_impl->_tileLayer)
+        {
+            _impl->_tileLayer->CancelPending();
+            _impl->_tileLayer.reset();
+        }
+        _impl->_scene.backgroundTiles.reset();
+        _impl->ReportTileState(
+            "zoom range changed: minimum=" +
+            (minimumLevel.has_value()
+                 ? std::to_string(*minimumLevel)
+                 : std::string{"unrestricted"}) +
+            ", maximum=" +
+            (maximumLevel.has_value()
+                 ? std::to_string(*maximumLevel)
+                 : std::string{"unrestricted"}));
+        return true;
+    }
+
     const TileManagerOptions& MapView::GetTileCacheOptions() const noexcept
     {
         return _impl->_tileLayerOptions.manager;
+    }
+
+    const TileLayerOptions& MapView::GetTileLayerOptions() const noexcept
+    {
+        return _impl->_tileLayerOptions;
     }
 
     std::optional<int> MapView::GetSelectedTileMatrixLevel() const noexcept
@@ -234,6 +472,8 @@ namespace mwg
         std::filesystem::path diskCachePath)
     {
         TileManagerOptions& options = _impl->_tileLayerOptions.manager;
+        const bool memoryCacheChanged =
+            options.memoryCacheBytes != memoryCacheBytes;
         if (options.memoryCacheBytes == memoryCacheBytes &&
             options.diskCacheBytes == diskCacheBytes &&
             options.diskCachePath == diskCachePath)
@@ -243,12 +483,18 @@ namespace mwg
         options.memoryCacheBytes = memoryCacheBytes;
         options.diskCacheBytes = diskCacheBytes;
         options.diskCachePath = std::move(diskCachePath);
+        if (memoryCacheChanged)
+        {
+            options.memoryCache =
+                std::make_shared<TileMemoryCache>(memoryCacheBytes);
+        }
         if (_impl->_tileLayer)
         {
             _impl->_tileLayer->CancelPending();
             _impl->_tileLayer.reset();
         }
         _impl->_scene.backgroundTiles.reset();
+        _impl->ReportTileState("cache configuration changed");
         return true;
     }
 
@@ -278,6 +524,11 @@ namespace mwg
             cache.Clear();
         }
         _impl->_scene.backgroundTiles.reset();
+        if (!_impl->_tileLayer)
+        {
+            _impl->_tileLayerOptions.manager.memoryCache->Clear();
+        }
+        _impl->ReportTileState("cache cleared");
     }
 
     void MapView::CancelTileRequests() noexcept
@@ -285,6 +536,66 @@ namespace mwg
         if (_impl->_tileLayer)
         {
             _impl->_tileLayer->CancelPending();
+        }
+        _impl->ReportTileState("pending requests cancelled");
+    }
+
+    void MapView::LogDiagnostic(const std::string_view message) noexcept
+    {
+        try
+        {
+            const std::lock_guard lock(_impl->_diagnostics->mutex);
+            if (!message.empty())
+            {
+                _impl->_diagnostics->messages.emplace_back(message);
+                constexpr std::size_t kMaximumDiagnosticMessages = 2048;
+                if (_impl->_diagnostics->messages.size() >
+                    kMaximumDiagnosticMessages)
+                {
+                    _impl->_diagnostics->messages.pop_front();
+                }
+            }
+        }
+        catch (const std::exception& error)
+        {
+            ReportDiagnosticFailure(error.what());
+        }
+        catch (...)
+        {
+            ReportDiagnosticFailure(
+                "Diagnostic queue update failed with a non-standard exception");
+        }
+    }
+
+    std::vector<std::string> MapView::DrainDiagnostics()
+    {
+        std::lock_guard lock(_impl->_diagnostics->mutex);
+        std::vector<std::string> messages;
+        messages.reserve(_impl->_diagnostics->messages.size());
+        while (!_impl->_diagnostics->messages.empty())
+        {
+            messages.push_back(
+                std::move(_impl->_diagnostics->messages.front()));
+            _impl->_diagnostics->messages.pop_front();
+        }
+        return messages;
+    }
+
+    void MapView::ClearDiagnostics() noexcept
+    {
+        try
+        {
+            const std::lock_guard lock(_impl->_diagnostics->mutex);
+            _impl->_diagnostics->messages.clear();
+        }
+        catch (const std::exception& error)
+        {
+            ReportDiagnosticFailure(error.what());
+        }
+        catch (...)
+        {
+            ReportDiagnosticFailure(
+                "Diagnostic queue clear failed with a non-standard exception");
         }
     }
 
@@ -673,9 +984,17 @@ namespace mwg
         {
             if (!_impl->_tileLayer)
             {
+                TileLayerOptions layerOptions = _impl->_tileLayerOptions;
+                const auto [minimumLevel, maximumLevel] = ClampTileZoomRange(
+                    _impl->_tileProvider,
+                    layerOptions.minimumLevel,
+                    layerOptions.maximumLevel,
+                    true);
+                layerOptions.minimumLevel = minimumLevel;
+                layerOptions.maximumLevel = maximumLevel;
                 _impl->_tileLayer = std::make_unique<TileLayer>(
                     _impl->_tileProvider,
-                    _impl->_tileLayerOptions,
+                    layerOptions,
                     _impl->_tileHttpClient);
                 _impl->_tileLayer->SetUpdateCallback(
                     _impl->_tileUpdateCallback,
@@ -683,9 +1002,33 @@ namespace mwg
             }
             _impl->_scene.backgroundTiles =
                 _impl->_tileLayer->Scene(_impl->_viewport, *projection);
+            const std::optional<int> level =
+                _impl->_tileLayer->SelectedMatrixLevel();
+            _impl->ReportTileState(
+                level.has_value()
+                    ? "active; tile matrix selected"
+                    : "active; no tile matrix level selected");
         }
         else
         {
+            if (!_impl->_tileLayerEnabled)
+            {
+                _impl->ReportTileState("disabled");
+            }
+            else if (!_impl->_tileLayerVisible)
+            {
+                _impl->ReportTileState("hidden");
+            }
+            else if (!projection.has_value())
+            {
+                _impl->ReportTileState(
+                    "inactive: the map projection is unknown");
+            }
+            else if (!_impl->_viewport.IsValid())
+            {
+                _impl->ReportTileState(
+                    "inactive: the viewport has no valid view");
+            }
             _impl->_scene.backgroundTiles.reset();
         }
         return _impl->_scene;

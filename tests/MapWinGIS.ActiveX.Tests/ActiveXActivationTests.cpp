@@ -2466,7 +2466,9 @@ TEST_F(ActiveXMapTest, ReportsAutomationErrorInformation)
                            &__uuidof(IMapWinGISControl3), &__uuidof(IMapWinGISControl4),
                            &__uuidof(IMapWinGISControlGdal),
                            &__uuidof(IMapWinGISControlProjection),
-                           &__uuidof(IMapWinGISControlTiles)})
+                           &__uuidof(IMapWinGISControlTiles),
+                           &__uuidof(IMapWinGISControlTiles2),
+                           &__uuidof(IMapWinGISControlDiagnostics)})
     {
         EXPECT_EQ(support->InterfaceSupportsErrorInfo(*iid), S_OK);
     }
@@ -2499,6 +2501,45 @@ TEST_F(ActiveXMapTest, ReportsAutomationErrorInformation)
     ASSERT_EQ(GetErrorInfo(0, &error), S_OK);
     ASSERT_EQ(error->GetGUID(&source), S_OK);
     EXPECT_TRUE(IsEqualIID(source, __uuidof(IMapWinGISControl)));
+}
+
+TEST_F(ActiveXMapTest, ExposesDiagnosticsAutomation)
+{
+    ComPtr<IMapWinGISControlDiagnostics> diagnostics;
+    ASSERT_EQ(_control.As(&diagnostics), S_OK);
+    ASSERT_EQ(diagnostics->ClearDiagnosticMessages(), S_OK);
+    ASSERT_EQ(
+        diagnostics->LogDiagnostic(ATL::CComBSTR(L"host diagnostic")),
+        S_OK);
+
+    SAFEARRAY* rawMessages = nullptr;
+    ASSERT_EQ(
+        diagnostics->DrainDiagnosticMessages(&rawMessages),
+        S_OK);
+    ASSERT_NE(rawMessages, nullptr);
+    using SafeArrayPtr =
+        std::unique_ptr<SAFEARRAY, decltype(&SafeArrayDestroy)>;
+    SafeArrayPtr messages(rawMessages, &SafeArrayDestroy);
+    LONG lower = 0;
+    LONG upper = -1;
+    ASSERT_EQ(SafeArrayGetLBound(messages.get(), 1, &lower), S_OK);
+    ASSERT_EQ(SafeArrayGetUBound(messages.get(), 1, &upper), S_OK);
+    ASSERT_EQ(upper - lower, 0);
+
+    BSTR text = nullptr;
+    ASSERT_EQ(SafeArrayGetElement(messages.get(), &lower, &text), S_OK);
+    ATL::CComBSTR retained(text);
+    SysFreeString(text);
+    EXPECT_STREQ(retained, L"host diagnostic");
+
+    ASSERT_EQ(diagnostics->DrainDiagnosticMessages(&rawMessages), S_OK);
+    EXPECT_EQ(rawMessages, nullptr);
+    ASSERT_EQ(
+        diagnostics->LogDiagnostic(ATL::CComBSTR(L"discarded")),
+        S_OK);
+    ASSERT_EQ(diagnostics->ClearDiagnosticMessages(), S_OK);
+    ASSERT_EQ(diagnostics->DrainDiagnosticMessages(&rawMessages), S_OK);
+    EXPECT_EQ(rawMessages, nullptr);
 }
 
 TEST_F(ActiveXMapTest, ExposesTileAutomationAndAttributionMetadata)
@@ -2588,6 +2629,110 @@ TEST_F(ActiveXMapTest, ExposesTileAutomationAndAttributionMetadata)
             tiles->GetIDsOfNames(
                 IID_NULL,
                 &name,
+                1,
+                LOCALE_USER_DEFAULT,
+                &dispatchId),
+            S_OK) << member.name;
+        EXPECT_EQ(dispatchId, member.id) << member.name;
+    }
+}
+
+TEST_F(ActiveXMapTest, ExposesVersionedTileProviderAutomation)
+{
+    ComPtr<IMapWinGISControlTiles2> tiles;
+    ComPtr<IMapWinGISControlTiles> legacyTiles;
+    ASSERT_EQ(_control.As(&tiles), S_OK);
+    ASSERT_EQ(_control.As(&legacyTiles), S_OK);
+
+    LONG count = 0;
+    ASSERT_EQ(tiles->get_TileProviderCount(&count), S_OK);
+    EXPECT_EQ(count, 1);
+    ATL::CComBSTR providerId;
+    ASSERT_EQ(tiles->GetTileProviderId(0, &providerId), S_OK);
+    EXPECT_STREQ(providerId, L"openstreetmap");
+    EXPECT_EQ(tiles->GetTileProviderId(-1, &providerId), E_INVALIDARG);
+    EXPECT_EQ(tiles->GetTileProviderId(1, &providerId), E_INVALIDARG);
+
+    EXPECT_EQ(
+        tiles->RegisterTileProvider(
+            ATL::CComBSTR(L"invalid"),
+            ATL::CComBSTR(L"Invalid"),
+            ATL::CComBSTR(L"http://tiles.example.test:443/{z}/{x}/{y}.png"),
+            3857,
+            TileAddressingXyz,
+            3,
+            7,
+            ATL::CComBSTR(L""),
+            ATL::CComBSTR(L"")),
+        E_INVALIDARG);
+
+    const auto registerCustom = [&tiles]()
+    {
+        return tiles->RegisterTileProvider(
+            ATL::CComBSTR(L"custom"),
+            ATL::CComBSTR(L"Custom"),
+            ATL::CComBSTR(L"https://tiles.example.test/{z}/{x}/{y}.png"),
+            3857,
+            TileAddressingXyz,
+            3,
+            7,
+            ATL::CComBSTR(L"Custom attribution"),
+            ATL::CComBSTR(L""));
+    };
+    ASSERT_EQ(registerCustom(), S_OK);
+    EXPECT_EQ(registerCustom(), E_INVALIDARG);
+    ASSERT_EQ(tiles->get_TileProviderCount(&count), S_OK);
+    EXPECT_EQ(count, 2);
+    providerId.Empty();
+    ASSERT_EQ(tiles->GetTileProviderId(0, &providerId), S_OK);
+    EXPECT_STREQ(providerId, L"custom");
+
+    ASSERT_EQ(tiles->SelectTileProvider(ATL::CComBSTR(L"custom")), S_OK);
+    EXPECT_EQ(tiles->SelectTileProvider(ATL::CComBSTR(L"custom")), S_OK);
+    EXPECT_EQ(
+        tiles->SelectTileProvider(ATL::CComBSTR(L"missing")),
+        E_INVALIDARG);
+    providerId.Empty();
+    ASSERT_EQ(legacyTiles->get_TileProviderId(&providerId), S_OK);
+    EXPECT_STREQ(providerId, L"custom");
+
+    LONG zoom = -1;
+    ASSERT_EQ(tiles->put_TileZoomMin(30), S_OK);
+    ASSERT_EQ(tiles->get_TileZoomMin(&zoom), S_OK);
+    EXPECT_EQ(zoom, 30);
+    ASSERT_EQ(tiles->put_TileZoomMin(-1), S_OK);
+    ASSERT_EQ(tiles->put_TileZoomMax(1), S_OK);
+    ASSERT_EQ(tiles->get_TileZoomMax(&zoom), S_OK);
+    EXPECT_EQ(zoom, 1);
+    EXPECT_EQ(tiles->put_TileZoomMin(-2), E_INVALIDARG);
+    EXPECT_EQ(tiles->put_TileZoomMax(-2), E_INVALIDARG);
+    ASSERT_EQ(tiles->put_TileZoomMax(-1), S_OK);
+    ASSERT_EQ(tiles->put_TileZoomMin(5), S_OK);
+    EXPECT_EQ(tiles->put_TileZoomMax(4), E_INVALIDARG);
+    ASSERT_EQ(tiles->put_TileZoomMin(-1), S_OK);
+
+    struct Member
+    {
+        const wchar_t* name;
+        DISPID id;
+    };
+    const Member members[]{
+        {L"TileProviderCount", 11},
+        {L"GetTileProviderId", 12},
+        {L"SelectTileProvider", 13},
+        {L"RegisterTileProvider", 14},
+        {L"TileZoomMin", 15},
+        {L"TileZoomMax", 16},
+    };
+    for (const Member& member : members)
+    {
+        DISPID dispatchId = 0;
+        std::wstring name(member.name);
+        LPOLESTR namePointer = name.data();
+        ASSERT_EQ(
+            tiles->GetIDsOfNames(
+                IID_NULL,
+                &namePointer,
                 1,
                 LOCALE_USER_DEFAULT,
                 &dispatchId),
@@ -3081,6 +3226,7 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     ComPtr<IMapWinGISControl6> sixth;
     ComPtr<IMapWinGISControlProjection> projection;
     ComPtr<IMapWinGISControlTiles> tiles;
+    ComPtr<IMapWinGISControlTiles2> tiles2;
     ASSERT_EQ(_control.As(&first), S_OK);
     ASSERT_EQ(_control.As(&second), S_OK);
     ASSERT_EQ(_control.As(&third), S_OK);
@@ -3089,6 +3235,7 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     ASSERT_EQ(_control.As(&sixth), S_OK);
     ASSERT_EQ(_control.As(&projection), S_OK);
     ASSERT_EQ(_control.As(&tiles), S_OK);
+    ASSERT_EQ(_control.As(&tiles2), S_OK);
     ComPtr<IUnknown> identity;
     ASSERT_EQ(fourth.As(&identity), S_OK);
     ComPtr<IUnknown> other;
@@ -3105,6 +3252,9 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     EXPECT_EQ(identity.Get(), other.Get());
     other.Reset();
     ASSERT_EQ(sixth.As(&other), S_OK);
+    EXPECT_EQ(identity.Get(), other.Get());
+    other.Reset();
+    ASSERT_EQ(tiles2.As(&other), S_OK);
     EXPECT_EQ(identity.Get(), other.Get());
 
     const IID firstIid{0x1B6D4167, 0xB2D7, 0x4AE4, {0x8F, 0x88, 0x92, 0xC5, 0x75, 0xBF, 0x4A, 0xF7}};
@@ -3124,6 +3274,9 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     const IID tilesIid{0x269A47AB, 0xAE37, 0x418C,
                        {0xA1, 0x4D, 0x7F, 0xC8, 0xBC, 0x00, 0x15, 0x60}};
     EXPECT_TRUE(IsEqualIID(__uuidof(IMapWinGISControlTiles), tilesIid));
+    const IID tiles2Iid{0x8B4F46D9, 0xFD52, 0x4C6C,
+                        {0xA5, 0xC1, 0x3B, 0x6C, 0x5A, 0x0E, 0x2D, 0x17}};
+    EXPECT_TRUE(IsEqualIID(__uuidof(IMapWinGISControlTiles2), tiles2Iid));
 
     ComPtr<IDispatch> dispatch;
     ASSERT_EQ(_control.As(&dispatch), S_OK);

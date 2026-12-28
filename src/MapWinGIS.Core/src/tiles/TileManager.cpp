@@ -22,6 +22,8 @@
 #include <utility>
 #include <vector>
 
+#include <windows.h>
+
 #include "mapwingis/core/Error.h"
 #include "mapwingis/gdal/GdalEnvironment.h"
 
@@ -30,6 +32,19 @@ namespace mwg
     namespace
     {
         constexpr std::size_t kMaximumFailureRecords = 4096;
+
+        void ReportDiagnosticFailure(const std::string_view message) noexcept
+        {
+            try
+            {
+                GdalEnvironment::ReportDiagnostic(LogLevel::Warning, message);
+            }
+            catch (...)
+            {
+                ::OutputDebugStringA(
+                    "The GDAL diagnostic handler also failed.\n");
+            }
+        }
 
         struct TileKeyHash
         {
@@ -97,8 +112,13 @@ namespace mwg
                   source(
                       provider,
                       httpClient ? std::move(httpClient) :
-                                   std::make_shared<WinHttpTileClient>()),
-                  memoryCache(options.memoryCacheBytes)
+                                   std::make_shared<WinHttpTileClient>(),
+                      options.diagnosticCallback),
+                  memoryCache(
+                      options.memoryCache
+                          ? options.memoryCache
+                          : std::make_shared<TileMemoryCache>(
+                                options.memoryCacheBytes))
             {
                 if (options.workerCount == 0)
                     throw InvalidArgument("Tile manager requires at least one worker");
@@ -288,7 +308,7 @@ namespace mwg
             {
                 CancelAll();
                 const std::unique_lock commitLock(cacheCommitMutex);
-                memoryCache.Clear();
+                memoryCache->Clear();
                 std::shared_ptr<TileDiskCache> cache;
                 {
                     const std::lock_guard cacheLock(cacheMutex);
@@ -345,6 +365,8 @@ namespace mwg
                 }
                 catch (...)
                 {
+                    ReportDiagnosticFailure(
+                        "Could not format the tile disk-cache diagnostic");
                     return {};
                 }
             }
@@ -358,11 +380,83 @@ namespace mwg
                 }
                 try
                 {
+                    ReportDiagnostic(message);
                     GdalEnvironment::ReportDiagnostic(
                         LogLevel::Warning, message);
                 }
                 catch (...)
                 {
+                    ReportDiagnosticFailure(
+                        "Tile disk-cache diagnostic reporting failed");
+                }
+            }
+
+            void ReportDiagnostic(const std::string_view message) const noexcept
+            {
+                if (!options.diagnosticCallback || message.empty())
+                    return;
+                try
+                {
+                    options.diagnosticCallback(message);
+                }
+                catch (const std::exception& error)
+                {
+                    ReportDiagnosticFailure(error.what());
+                }
+                catch (...)
+                {
+                    ReportDiagnosticFailure(
+                        "Tile diagnostic callback threw a non-standard exception");
+                }
+            }
+
+            void ReportRequestResult(const TileRequestResult& result) const noexcept
+            {
+                try
+                {
+                    const TileCoordinate& coordinate = result.key.coordinate;
+                    std::string message =
+                        "Tile z=" + std::to_string(coordinate.matrixLevel) +
+                        " x=" + std::to_string(coordinate.column) +
+                        " y=" + std::to_string(coordinate.row) + ": ";
+                    switch (result.state)
+                    {
+                        case TileRequestState::Downloaded:
+                            message += "downloaded";
+                            break;
+                        case TileRequestState::MemoryCacheHit:
+                            message += "memory cache hit";
+                            break;
+                        case TileRequestState::DiskCacheHit:
+                            message += "disk cache hit";
+                            break;
+                        case TileRequestState::Revalidated:
+                            message += "HTTP cache revalidated";
+                            break;
+                        case TileRequestState::Failed:
+                            if (result.error.starts_with(
+                                    "Request skipped because"))
+                            {
+                                message += "skipped: " + result.error;
+                            }
+                            else
+                            {
+                                message += result.error.empty()
+                                    ? "failed"
+                                    : "failed: " + result.error;
+                            }
+                            break;
+                    }
+                    ReportDiagnostic(message);
+                }
+                catch (const std::exception& error)
+                {
+                    ReportDiagnosticFailure(error.what());
+                }
+                catch (...)
+                {
+                    ReportDiagnosticFailure(
+                        "Tile request diagnostic reporting failed");
                 }
             }
 
@@ -463,6 +557,10 @@ namespace mwg
 
                     const TileRequestResult result =
                         Process(item.key, *cancellation);
+                    if (!cancellation->IsCancellationRequested())
+                    {
+                        ReportRequestResult(result);
+                    }
                     std::vector<TileManager::Callback> callbacks;
                     const auto callbackGeneration = item.generation;
                     {
@@ -522,7 +620,7 @@ namespace mwg
             [[nodiscard]] std::optional<TileMemoryCacheEntry> GetMemory(
                 const TileKey& key, const std::int64_t now)
             {
-                return memoryCache.GetFreshEntry(key, now);
+                return memoryCache->GetFreshEntry(key, now);
             }
 
             void Commit(
@@ -567,7 +665,7 @@ namespace mwg
                         download.metadata.expiresAt > UnixNow() &&
                         image->ByteSize() <= options.memoryCacheBytes)
                     {
-                        memoryCache.Put(
+                        memoryCache->Put(
                             key, image, download.metadata.expiresAt);
                     }
                 }
@@ -686,7 +784,8 @@ namespace mwg
                     if (FailureIsRecent(key, UnixNow()))
                     {
                         result.error =
-                            "Tile request failed recently and will be retried later";
+                            "Request skipped because an earlier tile request "
+                            "is still within its retry window";
                         return result;
                     }
 
@@ -755,7 +854,7 @@ namespace mwg
             TileProvider provider;
             TileManagerOptions options;
             TileSource source;
-            TileMemoryCache memoryCache;
+            std::shared_ptr<TileMemoryCache> memoryCache;
             std::shared_ptr<TileDiskCache> diskCache;
 
             mutable std::mutex mutex;

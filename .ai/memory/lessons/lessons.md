@@ -191,3 +191,25 @@ until the first frame of a new layer set has been presented. See
 `CMapWinGISControl::DispatchFillMeshPreparation` in
 [MapWinGISControl.cpp](../../../src/MapWinGIS.ActiveX/MapWinGISControl.cpp)
 and `ActiveXMapTest.FillMeshCompletionBeforeTheFirstPaintWaitsForThatFrame`.
+
+## Do not include wininet.h next to winhttp.h
+
+**Problem:** Every HTTPS tile request failed. OpenStreetMap reset the
+connection (WinHTTP error 12152), and other HTTPS servers answered
+`400 The plain HTTP request was sent to HTTPS port`. Mock-client tests could
+not detect this.
+
+**Cause:** `TileSource.cpp` included `<wininet.h>` before `<winhttp.h>`. With
+both headers, `INTERNET_SCHEME_HTTPS` keeps the WinINet value 4, but
+`WinHttpCrackUrl` returns the WinHTTP value 2. The `WINHTTP_FLAG_SECURE`
+check was therefore always false.
+
+**Resolution:** Use only WinHTTP (`WinHttpTimeToSystemTime` replaces
+`InternetTimeToSystemTimeW`). `WinHttpTileClient.UsesTlsForHttpsUrls` checks
+that the first byte sent to an `https://` loopback URL is a TLS handshake
+record (0x16). The opt-in live test
+`TileManager.DownloadsAndCachesALiveOpenStreetMapTile`
+(`MWG_RUN_NETWORK_TILE_TESTS=1`) found the defect.
+
+See [TileSource.cpp](../../../src/MapWinGIS.Core/src/tiles/TileSource.cpp) and
+[TileManagerTests.cpp](../../../tests/MapWinGIS.Core.Tests/TileManagerTests.cpp).

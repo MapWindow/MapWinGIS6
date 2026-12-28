@@ -255,6 +255,12 @@ library MapWinGISActiveXLib
             [out, retval] LONG* epsg);
     };
 
+    typedef enum TileAddressingScheme
+    {
+        TileAddressingXyz = 0,
+        TileAddressingTms = 1
+    } TileAddressingScheme;
+
     [
         object,
         dual,
@@ -307,6 +313,79 @@ library MapWinGISActiveXLib
 
         [propget, id(10)]
         HRESULT TileAttributionUrl([out, retval] BSTR* url);
+
+    };
+
+    [
+        object,
+        dual,
+        oleautomation,
+        uuid(8B4F46D9-FD52-4C6C-A5C1-3B6C5A0E2D17),
+        pointer_default(unique)
+    ]
+    interface IMapWinGISControlTiles2 : IMapWinGISControlTiles
+    {
+        // Registered background tile providers, ordered by id.
+        [propget, id(11)]
+        HRESULT TileProviderCount([out, retval] LONG* count);
+
+        [id(12)]
+        HRESULT GetTileProviderId(
+            [in] LONG index,
+            [out, retval] BSTR* providerId);
+
+        // Selects a registered provider; fails when the id is unknown.
+        [id(13)]
+        HRESULT SelectTileProvider([in] BSTR providerId);
+
+        // Registers a custom XYZ or classic-TMS template provider with
+        // square power-of-two Web Mercator matrices (EPSG:3857) from
+        // minZoom to maxZoom. Fails when the id is already registered.
+        [id(14)]
+        HRESULT RegisterTileProvider(
+            [in] BSTR id,
+            [in] BSTR name,
+            [in] BSTR urlTemplate,
+            [in] LONG epsg,
+            [in, defaultvalue(TileAddressingXyz)] TileAddressingScheme addressingScheme,
+            [in, defaultvalue(0)] LONG minZoom,
+            [in, defaultvalue(19)] LONG maxZoom,
+            [in, defaultvalue("")] BSTR attribution,
+            [in, defaultvalue("")] BSTR attributionUrl);
+
+        // Zoom restriction for the active provider; -1 leaves a bound
+        // unrestricted. Values outside the provider levels are clamped.
+        [propget, id(15)]
+        HRESULT TileZoomMin([out, retval] LONG* zoom);
+
+        [propput, id(15)]
+        HRESULT TileZoomMin([in] LONG zoom);
+
+        [propget, id(16)]
+        HRESULT TileZoomMax([out, retval] LONG* zoom);
+
+        [propput, id(16)]
+        HRESULT TileZoomMax([in] LONG zoom);
+    };
+
+    [
+        object,
+        dual,
+        oleautomation,
+        uuid(BD5B2E12-2B7D-4D45-A80E-0A3D4F0C7B61),
+        pointer_default(unique)
+    ]
+    interface IMapWinGISControlDiagnostics : IDispatch
+    {
+        [id(1)]
+        HRESULT DrainDiagnosticMessages(
+            [out, retval] SAFEARRAY(BSTR)* messages);
+
+        [id(2)]
+        HRESULT ClearDiagnosticMessages();
+
+        [id(3)]
+        HRESULT LogDiagnostic([in] BSTR message);
     };
 
     // Keep event notifications separate from the control's automation
@@ -338,6 +417,8 @@ library MapWinGISActiveXLib
         interface IMapWinGISControlGdal;
         interface IMapWinGISControlProjection;
         interface IMapWinGISControlTiles;
+        interface IMapWinGISControlTiles2;
+        interface IMapWinGISControlDiagnostics;
         [default, source] dispinterface IMapWinGISControlEvents;
     };
 };
