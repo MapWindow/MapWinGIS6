@@ -12,15 +12,15 @@ At Phase 0, `MapWinGIS.Core.dll` was a native C++20 DLL with GDAL setup and
 execution support and OGR-backed vector dataset and layer access. Core had no
 COM, ATL, MFC, or rendering dependency.
 
-The public vector API can open a dataset, enumerate layers, inspect extents
-and attributes, and read feature geometry as WKT. It has no map/layer state
-model, raster-layer API, coordinate-level geometry API, or renderer. Tests can
-create a raster directly with GDAL, but this is test fixture code rather than
-a core raster API. GDAL must be initialized through `GdalEnvironment`.
+The public vector API could open a dataset, enumerate layers, inspect extents
+and attributes, and read feature geometry as WKT. It had no map/layer state
+model, raster-layer API, coordinate-level geometry API, or renderer. Tests
+could create a raster directly with GDAL, but this was test fixture code rather
+than a core raster API. GDAL had to be initialized through `GdalEnvironment`.
 
-The build already defines Debug and Release for Win32 and x64 and uses vcpkg
-for GDAL, GEOS, and GoogleTest. Pull requests build and test Debug and full-driver
-Release for x64. Pushes to `main` also cover Win32.
+The build already defined Debug and Release for Win32 and x64 and used vcpkg
+for GDAL, GEOS, and GoogleTest. Pull requests built and tested Debug and
+full-driver Release for x64. Pushes to `main` also covered Win32.
 
 ## MapWinGIS 5 reference
 

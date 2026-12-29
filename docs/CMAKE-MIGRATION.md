@@ -125,6 +125,7 @@ hides what each target uses. From the sources and `dumpbin /dependents`:
 | Core | `GDAL::GDAL`, `GEOS::geos_c` (`GdalEnvironment.cpp` includes `geos_c.h` and calls `GEOSversion()`), `earcut_hpp`, `unofficial::sqlite3::sqlite3`, and WinHTTP (through a source-level `#pragma comment`). PROJ is reached only through GDAL/OGR (`OSRSetPROJSearchPaths`). |
 | ActiveX | Core, `ole32`, `oleaut32`, `uuid`, `user32`, `gdi32`, `advapi32`, and `msimg32`; `shell32`, `Oleacc`, and `opengl32` are linked from implementation pragmas. Static ATL is used for the COM wrapper. No direct GDAL use. |
 | Core.Tests | Core, `GDAL::GDAL`, `GTest::gtest` (not `gtest_main`: `Main.cpp` defines `main`). |
+| Core.GdalInitialization.Tests | Core, `GDAL::GDAL`, `GTest::gtest` (not `gtest_main`: `Main.cpp` defines `main`). |
 | ActiveX.Tests | Core, `GDAL::GDAL`, `GTest::gtest`, ATL headers (`atlbase.h`, `atlhost.h`), `ole32`, `oleaut32`, `uuid`, `user32`, `gdi32`, `opengl32`, `psapi`. |
 | Sample | Core only. |
 

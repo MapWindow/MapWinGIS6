@@ -44,6 +44,7 @@ Write a JUnit-style test report when needed:
 
 ```powershell
 bin\Debug\x64\MapWinGIS.Core.Tests.exe --gtest_output=xml:testresults.xml
+bin\Debug\x64\MapWinGIS.Core.GdalInitialization.Tests.exe --gtest_output=xml:gdal-initialization-testresults.xml
 bin\Debug\x64\MapWinGIS.ActiveX.Tests.exe --gtest_output=xml:activex-testresults.xml
 ```
 

@@ -97,10 +97,10 @@ SQLite opens lazily on a worker's first request unless an explicit cache clear
 opens it on the caller's thread. Renderers must consume shared decoded images
 on their own thread-safe boundary. `MapView` also owns a provider registry
 seeded with OpenStreetMap, provider selection, and selectable zoom bounds;
-choosing a provider discards the active layer but retains provider-keyed cache
-entries. Its bounded diagnostic queue carries host and tile messages without
-moving HTTP or database work into ActiveX. Attribution remains an ActiveX
-drawing concern.
+choosing a provider discards the active background tile layer but retains
+provider-keyed cache entries. Its bounded diagnostic queue carries host and
+tile messages without moving HTTP or database work into ActiveX. Attribution
+remains an ActiveX drawing concern.
 See `TileProvider.h`, `TileSource.h`, `TileCache.h`, `TileManager.h`,
 `TileLayer.h`, and `MapView.h`.
 

@@ -41,8 +41,8 @@ up automatically).
 
 ### CMake and CTest
 
-CTest discovers individual cases from both native suites. Core tests remain
-available when `MWG_BUILD_ACTIVEX` is disabled:
+CTest discovers individual cases from all enabled native test suites. Core
+tests remain available when `MWG_BUILD_ACTIVEX` is disabled:
 
 ```powershell
 cmake --preset x64-debug
