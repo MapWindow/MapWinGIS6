@@ -29,7 +29,10 @@ ctest --preset x64-debug
 
 The first configure installs GDAL and its dependencies and can take a while;
 later builds reuse the vcpkg binary cache. CTest runs both Core test executables
-and, when `MWG_BUILD_ACTIVEX` is enabled, the ActiveX test executable. See
+and, when `MWG_BUILD_ACTIVEX` is enabled, the ActiveX test executable and
+`MapWinGIS.Controls.Tests`. The .NET 10 managed projects build when the .NET
+SDK is available; the managed test command uses the same platform runtime
+directory as the native projects. See
 [Building with CMake](#building-with-cmake) for other presets, Visual Studio,
 and CLion.
 

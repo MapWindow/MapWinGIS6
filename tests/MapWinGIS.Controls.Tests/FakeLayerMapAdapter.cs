@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: MPL-2.0
+
+namespace MapWinGIS.Controls.Tests;
+
+internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
+{
+    private EventHandler? _layersChanged;
+    private EventHandler? _mapDisposed;
+    private readonly List<MapLayer> _layers;
+
+    public FakeLayerMapAdapter(params MapLayer[] layers)
+    {
+        _layers = [.. layers];
+    }
+
+    public event EventHandler? LayersChanged
+    {
+        add
+        {
+            _layersChanged += value;
+            SubscriptionCount++;
+        }
+        remove
+        {
+            _layersChanged -= value;
+            SubscriptionCount--;
+        }
+    }
+
+    public event EventHandler? MapDisposed
+    {
+        add
+        {
+            _mapDisposed += value;
+            SubscriptionCount++;
+        }
+        remove
+        {
+            _mapDisposed -= value;
+            SubscriptionCount--;
+        }
+    }
+
+    public int SubscriptionCount { get; private set; }
+
+    public int DisposeCalls { get; private set; }
+
+    public int SetVisibleCalls { get; private set; }
+
+    public int RenameCalls { get; private set; }
+
+    public int MoveCalls { get; private set; }
+
+    public int RemoveCalls { get; private set; }
+
+    public int ZoomCalls { get; private set; }
+
+    public IReadOnlyList<MapLayer> GetLayers() => _layers.OrderBy(layer => layer.Position).ToArray();
+
+    public void SetLayerVisible(long layerId, bool visible)
+    {
+        SetVisibleCalls++;
+        SetVisible(layerId, visible);
+        RaiseLayersChanged();
+    }
+
+    public void SetLayerName(long layerId, string name)
+    {
+        RenameCalls++;
+        Rename(layerId, name);
+        RaiseLayersChanged();
+    }
+
+    public void MoveLayer(long layerId, int newPosition)
+    {
+        MoveCalls++;
+        Move(layerId, newPosition);
+        RaiseLayersChanged();
+    }
+
+    public void RemoveLayer(long layerId)
+    {
+        RemoveCalls++;
+        _layers.RemoveAll(layer => layer.Id == layerId);
+        NormalizePositions();
+        RaiseLayersChanged();
+    }
+
+    public void ZoomToLayer(long layerId)
+    {
+        ZoomCalls++;
+    }
+
+    public void Dispose()
+    {
+        DisposeCalls++;
+    }
+
+    public void AddLayer(MapLayer layer)
+    {
+        _layers.Add(layer);
+    }
+
+    public void ClearLayers()
+    {
+        _layers.Clear();
+        RaiseLayersChanged();
+    }
+
+    public void Rename(long layerId, string name)
+    {
+        Replace(layerId, layer => new MapLayer(
+            layer.Id,
+            name,
+            layer.Position,
+            layer.Visible,
+            layer.GeometryType,
+            layer.FeatureCount,
+            layer.SourcePath,
+            layer.Kind));
+    }
+
+    public void Move(long layerId, int newPosition)
+    {
+        MapLayer layer = Find(layerId);
+        int oldPosition = layer.Position;
+        if (newPosition == oldPosition)
+        {
+            return;
+        }
+
+        foreach (MapLayer other in _layers.ToArray())
+        {
+            if (other.Id == layerId)
+            {
+                continue;
+            }
+
+            int adjustedPosition = other.Position;
+            if (oldPosition < newPosition && other.Position > oldPosition && other.Position <= newPosition)
+            {
+                adjustedPosition--;
+            }
+            else if (oldPosition > newPosition && other.Position >= newPosition && other.Position < oldPosition)
+            {
+                adjustedPosition++;
+            }
+
+            Replace(other.Id, value => WithPosition(value, adjustedPosition));
+        }
+
+        Replace(layerId, value => WithPosition(value, newPosition));
+    }
+
+    public void SetVisible(long layerId, bool visible)
+    {
+        Replace(layerId, layer => new MapLayer(
+            layer.Id,
+            layer.Name,
+            layer.Position,
+            visible,
+            layer.GeometryType,
+            layer.FeatureCount,
+            layer.SourcePath,
+            layer.Kind));
+    }
+
+    public void RaiseLayersChanged()
+    {
+        _layersChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void RaiseMapDisposed()
+    {
+        _mapDisposed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private MapLayer Find(long layerId) => _layers.Single(layer => layer.Id == layerId);
+
+    private void Replace(long layerId, Func<MapLayer, MapLayer> replacement)
+    {
+        int index = _layers.FindIndex(layer => layer.Id == layerId);
+        _layers[index] = replacement(_layers[index]);
+    }
+
+    private static MapLayer WithPosition(MapLayer layer, int position) =>
+        new(
+            layer.Id,
+            layer.Name,
+            position,
+            layer.Visible,
+            layer.GeometryType,
+            layer.FeatureCount,
+            layer.SourcePath,
+            layer.Kind);
+
+    private void NormalizePositions()
+    {
+        int position = 0;
+        foreach (MapLayer layer in _layers.OrderBy(value => value.Position).ToArray())
+        {
+            Replace(layer.Id, value => WithPosition(value, position++));
+        }
+    }
+}

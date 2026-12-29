@@ -1,0 +1,76 @@
+# MapWinGIS.Controls layer control
+
+`MapWinGIS.Controls` is a reusable .NET 10 Windows Forms library. Its
+`LayerControl` displays the vector layers exposed by the public
+`IMapWinGISControl7` ActiveX contract. It does not access the native Core API or
+create a map control.
+
+## Add the control
+
+Reference `MapWinGIS.Controls.dll`, add `using MapWinGIS.Controls;`, and place a
+`LayerControl` on a form. Bind it to the hosted ActiveX control after the OCX
+exists:
+
+```csharp
+var mapHost = new ActiveXHostControl
+{
+    Dock = DockStyle.Fill
+};
+var layers = new LayerControl
+{
+    Dock = DockStyle.Fill
+};
+
+mapHostPanel.Controls.Add(mapHost);
+layerPanel.Controls.Add(layers);
+layers.Map = mapHost;
+```
+
+The bound object can implement `IMapWinGISControl7` directly, or it can expose
+an `AutomationObject` property that returns the automation object. Passing the
+hosting control is preferred when it implements `IComponent`, because the
+layer control then observes host disposal and removes its COM event
+subscription. If the host supplies the raw automation object, set `Map = null`
+before disposing that object.
+
+## Selection and commands
+
+`SelectedLayer` is `null` or a snapshot containing the stable layer ID, name,
+position, visibility, geometry type, feature count, source path, and layer
+kind. Subscribe to `SelectedLayerChanged` to react to selection changes:
+
+```csharp
+layers.SelectedLayerChanged += (_, args) =>
+{
+    MapLayer? layer = args.SelectedLayer;
+    statusLabel.Text = layer is null ? "No layer" : layer.Name;
+};
+```
+
+The top row is the top of the drawing stack. Engine position 0 is at the
+bottom. The context menu supports zoom, rename, move up, move down, and remove.
+Press F2 or choose Rename to edit a layer name. The visibility check box calls
+the public visibility API.
+
+Set `ContextMenuEnabled` or `ReorderingEnabled` to `false` to disable the
+corresponding commands. Standard WinForms properties such as `Font`,
+`BackColor`, and `ForeColor` provide basic visual customization.
+
+## Synchronization and threading
+
+The COM control remains authoritative. The layer control refreshes from the
+automation API after add, remove, move, rename, visibility, and clear events.
+It suppresses UI feedback while applying a refresh, so one native operation
+does not cause a second operation.
+
+COM layer events can arrive on the OCX's control thread or another thread.
+The internal adapter marshals them to the WinForms thread before it touches
+the control. Set `Map` to another host to detach and switch subscriptions.
+Setting it to `null` detaches immediately.
+
+## Current scope
+
+The first release displays vector layers. Tile layers are managed outside the
+ordered Core map collection and are not shown. Unknown future layer or geometry
+types use a neutral icon and retain their numeric geometry value. Raster
+layers and layer groups remain out of scope until the engine exposes them.

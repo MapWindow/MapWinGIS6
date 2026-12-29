@@ -173,6 +173,12 @@ cmake --preset x64-debug -DMWG_BUILD_SAMPLES=ON
 cmake --build --preset x64-debug --target run_activex_host
 ```
 
+The reusable .NET 10 Windows Forms layer control is in
+[`MapWinGIS.Controls`](src/CSharp/MapWinGIS.Controls). See
+[Layer control integration](docs/LAYER-CONTROL.md) for binding, selection,
+customization, and synchronization details. It is built by the normal CMake
+and MSBuild configurations and has a managed MSTest suite.
+
 See the CMake section in the build guide for target names and additional commands.
 
 CI Release artifacts use the `full-drivers` feature. Their tests require

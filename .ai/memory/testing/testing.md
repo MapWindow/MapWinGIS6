@@ -38,6 +38,12 @@ The C# host calls ActiveX methods late-bound. An invalid layer ID surfaces as
 The host assertion accepts this mapping as well as `COMException`; see
 `samples/CSharp/ActiveXTestHost/MainForm.cs`.
 
+`MapWinGIS.Controls.Tests` uses MSTest on `net10.0-windows`. Its fake adapter
+implements the internal `ILayerMapAdapter` seam so synchronization, attach,
+detach, selection, and UI-thread tests remain registration-free. WinForms
+cases use `STATestMethod` and are serialized with `DoNotParallelize`; this
+avoids cross-thread WinForms lifetime failures in the test host.
+
 GeoPackage fixture layers need an explicit geometry type: a layer created with
 `wkbUnknown` maps to `ShapeType::NullShape` and is rejected as non-polygonal by
 scene creation, while `wkbMultiPolygon` layers map to `ShapeType::Polygon` and
