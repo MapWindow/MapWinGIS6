@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <map>
@@ -3522,6 +3523,50 @@ TEST_F(ActiveXMapTest, FailedNestedLoadPreservesOuterLayerAddedEvent)
         DVASPECT_CONTENT,
         0,
         nullptr), S_OK);
+}
+
+TEST_F(ActiveXMapTest, ViewChangeCallbackCanReleaseTheControlDuringLoad)
+{
+    class ReleaseControlSink final :
+        public Microsoft::WRL::RuntimeClass<
+            Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+            IAdviseSink>
+    {
+    public:
+        void STDMETHODCALLTYPE OnDataChange(FORMATETC*, STGMEDIUM*) override {}
+        void STDMETHODCALLTYPE OnViewChange(DWORD, LONG) override
+        {
+            auto callback = std::move(onViewChange);
+            if (callback)
+            {
+                callback();
+            }
+        }
+        void STDMETHODCALLTYPE OnRename(IMoniker*) override {}
+        void STDMETHODCALLTYPE OnSave() override {}
+        void STDMETHODCALLTYPE OnClose() override {}
+        std::function<void()> onViewChange;
+    };
+
+    const auto sink = Microsoft::WRL::Make<ReleaseControlSink>();
+    ASSERT_NE(sink, nullptr);
+    ASSERT_EQ(_viewObject->SetAdvise(
+        DVASPECT_CONTENT,
+        0,
+        sink.Get()), S_OK);
+    bool released = false;
+    sink->onViewChange = [this, &released]
+    {
+        released = true;
+        _control.Reset();
+        _window.Reset();
+        _viewObject.Reset();
+    };
+    ASSERT_EQ(LoadRectangles({{0, 0, 1, 1}}), S_OK);
+    EXPECT_TRUE(released);
+    EXPECT_EQ(_control.Get(), nullptr);
+    EXPECT_EQ(_window.Get(), nullptr);
+    EXPECT_EQ(_viewObject.Get(), nullptr);
 }
 
 TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)

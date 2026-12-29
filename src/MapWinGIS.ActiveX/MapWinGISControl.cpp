@@ -1366,6 +1366,7 @@ STDMETHODIMP CMapWinGISControl::get_CoreInitialized(VARIANT_BOOL* initialized)
 
 STDMETHODIMP CMapWinGISControl::LoadVectorDataset(BSTR path)
 {
+    ATL::CComPtr<CMapWinGISControl> lifetime(this);
     return LoadVectorDatasetImpl(path, nullptr, IID_IMapWinGISControl);
 }
 
@@ -1373,6 +1374,7 @@ STDMETHODIMP CMapWinGISControl::LoadVectorDatasetEx(
     BSTR path,
     LONGLONG* layerId)
 {
+    ATL::CComPtr<CMapWinGISControl> lifetime(this);
     if (layerId == nullptr)
     {
         return SetControlComErrorInfo("The layer ID output pointer is null.", IID_IMapWinGISControl4, E_POINTER);
@@ -3194,6 +3196,7 @@ void CMapWinGISControl::CompleteVectorLoad(
 void CMapWinGISControl::CompleteVectorLoad(
     const std::uint64_t operationId) noexcept
 {
+    ATL::CComPtr<CMapWinGISControl> lifetime(this);
     const auto found = _vectorLoadOperations.find(operationId);
     if (found == _vectorLoadOperations.end())
     {
@@ -3402,6 +3405,7 @@ HRESULT CMapWinGISControl::LoadVectorDatasetImpl(
     LONGLONG* layerId,
     REFIID sourceIid)
 {
+    ATL::CComPtr<CMapWinGISControl> lifetime(this);
     const std::size_t firstPendingChange = _pendingLayerChanges.size();
     if (path == nullptr)
     {
@@ -3498,6 +3502,7 @@ HRESULT CMapWinGISControl::LoadVectorDatasetImpl(
 
 STDMETHODIMP CMapWinGISControl::ClearLayers()
 {
+    ATL::CComPtr<CMapWinGISControl> lifetime(this);
     if (_view.ClearLayers())
     {
         _featureCount = 0;
@@ -3739,6 +3744,7 @@ STDMETHODIMP CMapWinGISControl::GetLayerId(
 
 STDMETHODIMP CMapWinGISControl::RemoveLayer(const LONGLONG layerId)
 {
+    ATL::CComPtr<CMapWinGISControl> lifetime(this);
     if (layerId <= 0)
     {
         return SetControlComErrorInfo(
@@ -3804,6 +3810,7 @@ STDMETHODIMP CMapWinGISControl::MoveLayer(
     const LONGLONG layerId,
     const LONG newPosition)
 {
+    ATL::CComPtr<CMapWinGISControl> lifetime(this);
     if (layerId <= 0)
     {
         return SetControlComErrorInfo(
@@ -3963,6 +3970,7 @@ STDMETHODIMP CMapWinGISControl::SetLayerVisible(
     const LONGLONG layerId,
     const VARIANT_BOOL visible)
 {
+    ATL::CComPtr<CMapWinGISControl> lifetime(this);
     if (layerId <= 0)
     {
         return SetControlComErrorInfo(
