@@ -112,10 +112,13 @@ navigation, layer count, `LoadVectorDatasetEx`, and stable layer-ID lookup by
 0-based position. `IMapWinGISControl5` derives from it and adds asynchronous
 vector loading, cancellation, and result retrieval. It reuses the
 `GdalOperationCompleted` event and shares the dispatcher and operation limit
-with asynchronous GDAL calls. The default automation interface is
-`IMapWinGISControl6`; it adds `MouseMode` with v6 values `0=Pan`, `1=ZoomIn`,
-and `2=ZoomOut`. These deliberately differ from MapWinGIS 5 `tkCursorMode`
+with asynchronous GDAL calls. `IMapWinGISControl6` adds `MouseMode` with v6 values `0=Pan`, `1=ZoomIn`, and
+`2=ZoomOut`. These deliberately differ from MapWinGIS 5 `tkCursorMode`
 (`ZoomIn=0`, `ZoomOut=1`, `Pan=2`), because `MouseMode` is a new v6 contract.
+The default automation interface is `IMapWinGISControl7`. It extends layer
+management with stable-ID removal, reordering, presentation names, visibility,
+position and metadata reads, and the layer change event catalog. It does not
+modify any earlier interface or DISPID.
 The asynchronous worker prepares a candidate dataset and scene; the control
 commits them on its owning apartment before the completion event. Cancelling
 before completion leaves the map unchanged. The synchronous load methods retain

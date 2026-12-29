@@ -164,6 +164,79 @@ library MapWinGISActiveXLib
         HRESULT MouseMode([in] LONG mode);
     };
 
+    typedef enum LayerKind
+    {
+        LayerKindVector = 0
+    } LayerKind;
+
+    [
+        object,
+        dual,
+        oleautomation,
+        uuid(7C3D70B7-0EE5-4E60-9D2A-68B8E3F2C14A),
+        pointer_default(unique)
+    ]
+    interface IMapWinGISControl7 : IMapWinGISControl6
+    {
+        // Layer IDs remain stable while positions change. Position 0 is the
+        // bottom of the drawing order.
+        [id(22)]
+        HRESULT RemoveLayer([in] hyper layerId);
+
+        [id(23)]
+        HRESULT MoveLayer(
+            [in] hyper layerId,
+            [in] LONG newPosition);
+
+        // Layer names are map-level presentation values and do not modify the
+        // source. Empty names are rejected.
+        [id(24)]
+        HRESULT GetLayerName(
+            [in] hyper layerId,
+            [out, retval] BSTR* name);
+
+        [id(25)]
+        HRESULT SetLayerName(
+            [in] hyper layerId,
+            [in] BSTR name);
+
+        [id(26)]
+        HRESULT GetLayerVisible(
+            [in] hyper layerId,
+            [out, retval] VARIANT_BOOL* visible);
+
+        [id(27)]
+        HRESULT SetLayerVisible(
+            [in] hyper layerId,
+            [in] VARIANT_BOOL visible);
+
+        [id(28)]
+        HRESULT GetLayerPosition(
+            [in] hyper layerId,
+            [out, retval] LONG* position);
+
+        // Shape type values match the established v6 ShapeType values.
+        [id(29)]
+        HRESULT GetLayerGeometryType(
+            [in] hyper layerId,
+            [out, retval] LONG* geometryType);
+
+        [id(30)]
+        HRESULT GetLayerFeatureCount(
+            [in] hyper layerId,
+            [out, retval] hyper* count);
+
+        [id(31)]
+        HRESULT GetLayerSourcePath(
+            [in] hyper layerId,
+            [out, retval] BSTR* path);
+
+        [id(32)]
+        HRESULT GetLayerKind(
+            [in] hyper layerId,
+            [out, retval] LayerKind* kind);
+    };
+
     // GDAL operations are an independent capability, not a version of the
     // control's core automation contract. This interface is early-bound only:
     // SAFEARRAY(BSTR) arguments and hyper operation IDs are not suitable for
@@ -405,6 +478,29 @@ library MapWinGISActiveXLib
 
             [id(2)]
             void GdalOperationCompleted([in] hyper operationId);
+
+            [id(3)]
+            void LayerAdded([in] hyper layerId, [in] LONG position);
+
+            [id(4)]
+            void LayerRemoved([in] hyper layerId, [in] LONG position);
+
+            [id(5)]
+            void LayerMoved(
+                [in] hyper layerId,
+                [in] LONG oldPosition,
+                [in] LONG newPosition);
+
+            [id(6)]
+            void LayerVisibilityChanged(
+                [in] hyper layerId,
+                [in] VARIANT_BOOL visible);
+
+            [id(7)]
+            void LayerNameChanged([in] hyper layerId);
+
+            [id(8)]
+            void LayersCleared();
     };
 
     [
@@ -413,7 +509,8 @@ library MapWinGISActiveXLib
     ]
     coclass MapWinGISControl
     {
-        [default] interface IMapWinGISControl6;
+        [default] interface IMapWinGISControl7;
+        interface IMapWinGISControl6;
         interface IMapWinGISControlGdal;
         interface IMapWinGISControlProjection;
         interface IMapWinGISControlTiles;

@@ -694,6 +694,67 @@ TEST_F(MapViewTest, VisibilityChangesReuseCachedLayerScenes)
     EXPECT_EQ(driver.readCalls, readsAfterBuild);
 }
 
+TEST_F(MapViewTest, MovingLayersImmediatelyChangesRenderOrder)
+{
+    const auto dataset = OpenRectangles({{0, 0, 1, 1}});
+    const LayerId first = _view.AddLayer(dataset);
+    const LayerId second = _view.AddLayer(dataset);
+
+    ASSERT_EQ(_view.Scene().layers.size(), 2U);
+    EXPECT_EQ(_view.Scene().layers[0].layerId, first);
+    EXPECT_EQ(_view.Scene().layers[1].layerId, second);
+
+    ASSERT_TRUE(_view.MoveLayer(first, 1));
+    ASSERT_EQ(_view.Scene().layers.size(), 2U);
+    EXPECT_EQ(_view.Scene().layers[0].layerId, second);
+    EXPECT_EQ(_view.Scene().layers[1].layerId, first);
+}
+
+TEST_F(MapViewTest, PublishesLayerChangesAfterRenderSceneStateIsCoherent)
+{
+    const auto dataset = OpenRectangles({{0, 0, 1, 1}});
+    const auto prepared = std::make_shared<const rendering::VectorRenderScene>(
+        rendering::CreateVectorRenderScene(*dataset));
+    std::vector<std::vector<LayerId>> observedOrders;
+    (void)_view.AddLayerChangeObserver(
+        [&](const MapLayerChange& change)
+        {
+            if (change.type != MapLayerChangeType::Added &&
+                change.type != MapLayerChangeType::Moved &&
+                change.type != MapLayerChangeType::VisibilityChanged &&
+                change.type != MapLayerChangeType::Removed &&
+                change.type != MapLayerChangeType::Cleared)
+            {
+                return;
+            }
+            std::vector<LayerId> order;
+            for (const auto& layer : _view.Scene().layers)
+            {
+                order.push_back(layer.layerId);
+            }
+            observedOrders.push_back(std::move(order));
+        });
+
+    const LayerId first = _view.AddLayer(dataset, prepared);
+    const LayerId second = _view.AddLayer(dataset);
+    ASSERT_TRUE(_view.MoveLayer(first, 1));
+    ASSERT_TRUE(_view.SetLayerVisible(first, false));
+    ASSERT_TRUE(_view.RemoveLayer(second));
+    ASSERT_TRUE(_view.ClearLayers());
+
+    ASSERT_EQ(observedOrders.size(), 6U);
+    EXPECT_EQ(observedOrders[0], (std::vector<LayerId>{first}));
+    EXPECT_EQ(
+        observedOrders[1],
+        (std::vector<LayerId>{first, second}));
+    EXPECT_EQ(
+        observedOrders[2],
+        (std::vector<LayerId>{second, first}));
+    EXPECT_EQ(observedOrders[3], (std::vector<LayerId>{second}));
+    EXPECT_TRUE(observedOrders[4].empty());
+    EXPECT_TRUE(observedOrders[5].empty());
+}
+
 TEST_F(MapViewTest, HiddenLayerIsBuiltOnlyWhenFirstShown)
 {
     VectorReadTestDriver driver;

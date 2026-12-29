@@ -16,8 +16,10 @@
 
 #include <compare>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 
 #include "mapwingis/core/Api.h"
 #include "mapwingis/core/Extent.h"
@@ -53,6 +55,34 @@ namespace mwg
         AllLayers,
     };
 
+    /// One successful change to a map layer collection.
+    enum class MapLayerChangeType : int
+    {
+        Added,
+        Removed,
+        Moved,
+        VisibilityChanged,
+        NameChanged,
+        Cleared,
+    };
+
+    /// Describes a layer change raised after the map has committed it.
+    ///
+    /// Unused arguments are set to 0 or false. Positions are 0-based and
+    /// position 0 is the bottom layer.
+    struct MapLayerChange
+    {
+        MapLayerChangeType type;
+        LayerId layerId{};
+        int oldPosition = 0;
+        int newPosition = 0;
+        bool visible = false;
+    };
+
+    using MapLayerChangeObserverId = std::uint64_t;
+    using MapLayerChangeObserver =
+        std::function<void(const MapLayerChange&)>;
+
     /// One layer of a Map: a vector layer of a dataset plus map-level state.
     ///
     /// Owned by its Map. A MapLayer reference stays valid until that layer is
@@ -84,6 +114,9 @@ namespace mwg
         /// Layers are visible when added. Change visibility through
         /// Map::SetLayerVisible.
         [[nodiscard]] bool IsVisible() const noexcept;
+
+        /// Per-map display name. The default is the source layer name.
+        [[nodiscard]] const std::string& Name() const noexcept;
 
         /// Explicit display projection, or std::nullopt when the source CRS
         /// is used. Reprojection is display-only; editing remains in source
@@ -151,7 +184,14 @@ namespace mwg
         /// nothing, when the map has no such layer.
         bool RemoveLayer(LayerId id) noexcept;
 
-        /// Removes all layers. Identities of removed layers are not reused.
+        /// Moves a layer to a 0-based drawing position. Position 0 is the
+        /// bottom. Returns false for an unknown identity or a same-position
+        /// move. References to every MapLayer remain valid.
+        /// \throws InvalidArgument when newPosition is out of range.
+        bool MoveLayer(LayerId id, int newPosition);
+
+        /// Removes all layers. Raises no change notification when already
+        /// empty. Identities of removed layers are not reused.
         void Clear() noexcept;
 
         /// The current map projection, or std::nullopt if none was set or adopted.
@@ -181,6 +221,23 @@ namespace mwg
         /// Shows or hides a layer. Returns false when the map has no layer
         /// with this identity.
         bool SetLayerVisible(LayerId id, bool visible) noexcept;
+
+        /// Overrides the map-level display name without changing the source.
+        /// Returns false for an unknown identity or an unchanged name.
+        /// \throws InvalidArgument when name is empty.
+        bool SetLayerName(LayerId id, std::string name);
+
+        /// Adds an observer and returns its subscription identity.
+        /// Notifications run synchronously on the mutating thread after one
+        /// successful operation, in call order. The map is not thread-safe.
+        /// Observer exceptions cannot escape into the map operation. Reentrant
+        /// map mutation, subscription, and unsubscription are unsupported.
+        /// \throws CoreError when the observer identity space is exhausted.
+        [[nodiscard]] MapLayerChangeObserverId AddLayerChangeObserver(
+            MapLayerChangeObserver observer);
+
+        /// Removes a subscription. Returns false for an unknown identity.
+        bool RemoveLayerChangeObserver(MapLayerChangeObserverId observerId) noexcept;
 
         /// Sets a display-only projection for one layer. The stored dataset is
         /// not changed. Setting the source projection restores the default.

@@ -63,6 +63,12 @@ namespace
 {
     constexpr double kMouseWheelZoomFactor = 1.2;
     constexpr long kTileAttributionChild = 1;
+    constexpr DISPID kLayerAddedDispId = 3;
+    constexpr DISPID kLayerRemovedDispId = 4;
+    constexpr DISPID kLayerMovedDispId = 5;
+    constexpr DISPID kLayerVisibilityChangedDispId = 6;
+    constexpr DISPID kLayerNameChangedDispId = 7;
+    constexpr DISPID kLayersClearedDispId = 8;
 
     [[nodiscard]] bool IsAccessibleSelf(const VARIANT& child) noexcept
     {
@@ -457,6 +463,146 @@ CMapWinGISControl::CMapWinGISControl()
     _gdalEvents.SetCompletionCallback(
         &CMapWinGISControl::CompleteVectorLoad,
         this);
+    _layerChangeObserverId = _view.AddLayerChangeObserver(
+        [this](const mwg::MapLayerChange& change) noexcept
+        {
+            QueueLayerChange(change);
+        });
+}
+
+void CMapWinGISControl::DispatchLayerChange(
+    const mwg::MapLayerChange& change) noexcept
+{
+    DISPID eventId = DISPID_UNKNOWN;
+    VARIANTARG arguments[3]{};
+    UINT argumentCount = 0;
+    const auto layerId =
+        static_cast<LONGLONG>(change.layerId.value);
+
+    switch (change.type)
+    {
+    case mwg::MapLayerChangeType::Added:
+        eventId = kLayerAddedDispId;
+        argumentCount = 2;
+        arguments[0].vt = VT_I4;
+        arguments[0].lVal = static_cast<LONG>(change.newPosition);
+        arguments[1].vt = VT_I8;
+        arguments[1].llVal = layerId;
+        break;
+    case mwg::MapLayerChangeType::Removed:
+        eventId = kLayerRemovedDispId;
+        argumentCount = 2;
+        arguments[0].vt = VT_I4;
+        arguments[0].lVal = static_cast<LONG>(change.oldPosition);
+        arguments[1].vt = VT_I8;
+        arguments[1].llVal = layerId;
+        break;
+    case mwg::MapLayerChangeType::Moved:
+        eventId = kLayerMovedDispId;
+        argumentCount = 3;
+        arguments[0].vt = VT_I4;
+        arguments[0].lVal = static_cast<LONG>(change.newPosition);
+        arguments[1].vt = VT_I4;
+        arguments[1].lVal = static_cast<LONG>(change.oldPosition);
+        arguments[2].vt = VT_I8;
+        arguments[2].llVal = layerId;
+        break;
+    case mwg::MapLayerChangeType::VisibilityChanged:
+        eventId = kLayerVisibilityChangedDispId;
+        argumentCount = 2;
+        arguments[0].vt = VT_BOOL;
+        arguments[0].boolVal = change.visible ? VARIANT_TRUE : VARIANT_FALSE;
+        arguments[1].vt = VT_I8;
+        arguments[1].llVal = layerId;
+        break;
+    case mwg::MapLayerChangeType::NameChanged:
+        eventId = kLayerNameChangedDispId;
+        argumentCount = 1;
+        arguments[0].vt = VT_I8;
+        arguments[0].llVal = layerId;
+        break;
+    case mwg::MapLayerChangeType::Cleared:
+        eventId = kLayersClearedDispId;
+        break;
+    }
+    if (eventId == DISPID_UNKNOWN)
+    {
+        return;
+    }
+
+    try
+    {
+        std::vector<ATL::CComPtr<IUnknown>> sinks;
+        sinks.reserve(static_cast<std::size_t>(m_vec.GetSize()));
+        for (int index = 0; index < m_vec.GetSize(); ++index)
+        {
+            if (IUnknown* sink = m_vec.GetAt(index); sink != nullptr)
+            {
+                sinks.emplace_back(sink);
+            }
+        }
+        for (const ATL::CComPtr<IUnknown>& sink : sinks)
+        {
+            ATL::CComQIPtr<IDispatch> dispatch(sink);
+            if (dispatch == nullptr)
+            {
+                continue;
+            }
+            DISPPARAMS parameters{
+                argumentCount == 0 ? nullptr : arguments,
+                nullptr,
+                argumentCount,
+                0};
+            if (FAILED(dispatch->Invoke(
+                    eventId,
+                    IID_NULL,
+                    LOCALE_USER_DEFAULT,
+                    DISPATCH_METHOD,
+                    &parameters,
+                    nullptr,
+                    nullptr,
+                    nullptr)))
+            {
+                _view.LogDiagnostic(
+                    "A layer change COM event sink returned an error.");
+            }
+        }
+    }
+    catch (...)
+    {
+        ::OutputDebugStringW(
+            L"MapWinGIS: failed to deliver a layer change COM event.\n");
+    }
+}
+
+void CMapWinGISControl::QueueLayerChange(
+    const mwg::MapLayerChange& change) noexcept
+{
+    try
+    {
+        _pendingLayerChanges.push_back(change);
+    }
+    catch (...)
+    {
+        _view.LogDiagnostic(
+            "A map layer change event could not be queued for COM delivery.");
+    }
+}
+
+void CMapWinGISControl::FlushLayerChanges() noexcept
+{
+    std::vector<mwg::MapLayerChange> changes;
+    changes.swap(_pendingLayerChanges);
+    ATL::CComPtr<CMapWinGISControl> lifetime(this);
+    for (const mwg::MapLayerChange& change : changes)
+    {
+        DispatchLayerChange(change);
+    }
+}
+
+void CMapWinGISControl::DiscardLayerChanges() noexcept
+{
+    _pendingLayerChanges.clear();
 }
 
 STDMETHODIMP CMapWinGISControl::Load(IStream* stream)
@@ -488,6 +634,7 @@ STDMETHODIMP CMapWinGISControl::InterfaceSupportsErrorInfo(REFIID interfaceId)
         IsEqualIID(interfaceId, IID_IMapWinGISControl4) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControl5) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControl6) ||
+        IsEqualIID(interfaceId, IID_IMapWinGISControl7) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlGdal) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlProjection) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlTiles) ||
@@ -3022,6 +3169,7 @@ void CMapWinGISControl::CompleteVectorLoad(
 void CMapWinGISControl::CompleteVectorLoad(
     const std::uint64_t operationId) noexcept
 {
+    DiscardLayerChanges();
     const auto found = _vectorLoadOperations.find(operationId);
     if (found == _vectorLoadOperations.end())
     {
@@ -3121,9 +3269,11 @@ void CMapWinGISControl::CompleteVectorLoad(
         PrepareFillMeshesInBackground();
         InvalidateLayerCache();
         FireViewChange();
+        FlushLayerChanges();
     }
     catch (const std::bad_alloc&)
     {
+        DiscardLayerChanges();
         result.succeeded = false;
         result.cancelled = false;
         result.summary.clear();
@@ -3151,6 +3301,7 @@ void CMapWinGISControl::CompleteVectorLoad(
     }
     catch (const std::exception& exception)
     {
+        DiscardLayerChanges();
         result.succeeded = false;
         result.cancelled = false;
         try
@@ -3178,6 +3329,7 @@ void CMapWinGISControl::CompleteVectorLoad(
     }
     catch (...)
     {
+        DiscardLayerChanges();
         result.succeeded = false;
         result.cancelled = false;
         try
@@ -3211,6 +3363,7 @@ HRESULT CMapWinGISControl::LoadVectorDatasetImpl(
     LONGLONG* layerId,
     REFIID sourceIid)
 {
+    DiscardLayerChanges();
     if (path == nullptr)
     {
         return SetControlComErrorInfo("The dataset path is null.", sourceIid, E_INVALIDARG);
@@ -3248,6 +3401,7 @@ HRESULT CMapWinGISControl::LoadVectorDatasetImpl(
         if (layerId != nullptr && FAILED(CopyLayerId(id, &convertedId)))
         {
             (void)_view.RollbackLayerAdd(id, previousProjection);
+            DiscardLayerChanges();
             return SetControlComErrorInfo("The layer ID could not be represented as a COM integer.", sourceIid, E_UNEXPECTED);
         }
         try
@@ -3269,18 +3423,22 @@ HRESULT CMapWinGISControl::LoadVectorDatasetImpl(
         PrepareFillMeshesInBackground();
         InvalidateLayerCache();
         FireViewChange();
+        FlushLayerChanges();
         return S_OK;
     }
     catch (const std::bad_alloc&)
     {
+        DiscardLayerChanges();
         return SetControlComErrorInfo("Out of memory while loading the vector dataset.", sourceIid, E_OUTOFMEMORY);
     }
     catch (const std::exception& exception)
     {
+        DiscardLayerChanges();
         return SetControlComErrorInfo(exception.what(), sourceIid, E_FAIL);
     }
     catch (...)
     {
+        DiscardLayerChanges();
         return SetControlComErrorInfo("An unexpected error occurred while loading the vector dataset.", sourceIid, E_UNEXPECTED);
     }
 }
@@ -3294,6 +3452,7 @@ STDMETHODIMP CMapWinGISControl::ClearLayers()
         FireViewChange();
     }
     _renderer.InvalidateSceneCache();
+    FlushLayerChanges();
     return S_OK;
 }
 
@@ -3522,6 +3681,439 @@ STDMETHODIMP CMapWinGISControl::GetLayerId(
     return FAILED(result)
         ? SetControlComErrorInfo("The layer ID could not be represented as a COM integer.", IID_IMapWinGISControl4, result)
         : S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::RemoveLayer(const LONGLONG layerId)
+{
+    if (layerId <= 0)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID must be positive.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    const mwg::LayerId id{static_cast<std::uint64_t>(layerId)};
+    const mwg::MapLayer* layer = _view.GetMap().FindLayer(id);
+    if (layer == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID was not found.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+
+    try
+    {
+        const std::int64_t removedFeatureCount = layer->Source().FeatureCount();
+        if (!_view.RemoveLayer(id))
+        {
+            return SetControlComErrorInfo(
+                "Layer ID was not found.",
+                IID_IMapWinGISControl7,
+                E_INVALIDARG);
+        }
+        _featureCount = (std::max)(
+            0LL,
+            _featureCount - static_cast<LONGLONG>(removedFeatureCount));
+        _renderer.InvalidateSceneCache();
+        InvalidateLayerCache();
+        FireViewChange();
+        FlushLayerChanges();
+        return S_OK;
+    }
+    catch (const std::exception& exception)
+    {
+        return SetControlComErrorInfo(
+            exception.what(),
+            IID_IMapWinGISControl7,
+            E_FAIL);
+    }
+    catch (...)
+    {
+        return SetControlComErrorInfo(
+            "An unexpected error occurred while removing the layer.",
+            IID_IMapWinGISControl7,
+            E_UNEXPECTED);
+    }
+}
+
+STDMETHODIMP CMapWinGISControl::MoveLayer(
+    const LONGLONG layerId,
+    const LONG newPosition)
+{
+    if (layerId <= 0)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID must be positive.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    const mwg::LayerId id{static_cast<std::uint64_t>(layerId)};
+    if (_view.GetMap().FindLayer(id) == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID was not found.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    if (newPosition < 0 || newPosition >= _view.GetMap().LayerCount())
+    {
+        return SetControlComErrorInfo(
+            "The new layer position is out of range.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+
+    try
+    {
+        if (_view.MoveLayer(id, static_cast<int>(newPosition)))
+        {
+            _renderer.InvalidateSceneCache();
+            InvalidateLayerCache();
+            FireViewChange();
+            FlushLayerChanges();
+        }
+        return S_OK;
+    }
+    catch (const std::exception& exception)
+    {
+        return SetControlComErrorInfo(
+            exception.what(),
+            IID_IMapWinGISControl7,
+            E_FAIL);
+    }
+}
+
+STDMETHODIMP CMapWinGISControl::GetLayerName(
+    const LONGLONG layerId,
+    BSTR* name)
+{
+    if (name == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The layer name output pointer is null.",
+            IID_IMapWinGISControl7,
+            E_POINTER);
+    }
+    *name = nullptr;
+    if (layerId <= 0)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID must be positive.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    const mwg::MapLayer* layer =
+        _view.GetMap().FindLayer(mwg::LayerId{static_cast<std::uint64_t>(layerId)});
+    if (layer == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID was not found.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    const HRESULT result = Utf8ToBstr(layer->Name(), name);
+    return FAILED(result)
+        ? SetControlComErrorInfo(
+            "The layer name could not be converted to a BSTR.",
+            IID_IMapWinGISControl7,
+            result)
+        : S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::SetLayerName(
+    const LONGLONG layerId,
+    BSTR name)
+{
+    if (layerId <= 0 || name == nullptr || ::SysStringLen(name) == 0)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID must be positive and the layer name must not be empty.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    const mwg::LayerId id{static_cast<std::uint64_t>(layerId)};
+    if (_view.GetMap().FindLayer(id) == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID was not found.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+
+    try
+    {
+        std::string converted;
+        const HRESULT conversion = BstrToUtf8(name, converted);
+        if (FAILED(conversion))
+        {
+            return SetControlComErrorInfo(
+                "The layer name could not be converted from a BSTR.",
+                IID_IMapWinGISControl7,
+                conversion);
+        }
+        (void)_view.SetLayerName(id, std::move(converted));
+        FlushLayerChanges();
+        return S_OK;
+    }
+    catch (const std::exception& exception)
+    {
+        return SetControlComErrorInfo(
+            exception.what(),
+            IID_IMapWinGISControl7,
+            E_FAIL);
+    }
+}
+
+STDMETHODIMP CMapWinGISControl::GetLayerVisible(
+    const LONGLONG layerId,
+    VARIANT_BOOL* visible)
+{
+    if (visible == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The layer visibility output pointer is null.",
+            IID_IMapWinGISControl7,
+            E_POINTER);
+    }
+    *visible = VARIANT_FALSE;
+    if (layerId <= 0)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID must be positive.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    const mwg::MapLayer* layer =
+        _view.GetMap().FindLayer(mwg::LayerId{static_cast<std::uint64_t>(layerId)});
+    if (layer == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID was not found.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    *visible = layer->IsVisible() ? VARIANT_TRUE : VARIANT_FALSE;
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::SetLayerVisible(
+    const LONGLONG layerId,
+    const VARIANT_BOOL visible)
+{
+    if (layerId <= 0)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID must be positive.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    if (visible != VARIANT_TRUE && visible != VARIANT_FALSE)
+    {
+        return SetControlComErrorInfo(
+            "Layer visibility must be VARIANT_TRUE or VARIANT_FALSE.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    const mwg::LayerId id{static_cast<std::uint64_t>(layerId)};
+    if (_view.GetMap().FindLayer(id) == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID was not found.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    if (_view.SetLayerVisible(id, visible == VARIANT_TRUE))
+    {
+        InvalidateLayerCache();
+        FireViewChange();
+        FlushLayerChanges();
+    }
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::GetLayerPosition(
+    const LONGLONG layerId,
+    LONG* position)
+{
+    if (position == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The layer position output pointer is null.",
+            IID_IMapWinGISControl7,
+            E_POINTER);
+    }
+    *position = -1;
+    if (layerId <= 0)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID must be positive.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    const std::optional<int> found = _view.GetMap().LayerPosition(
+        mwg::LayerId{static_cast<std::uint64_t>(layerId)});
+    if (!found.has_value())
+    {
+        return SetControlComErrorInfo(
+            "Layer ID was not found.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    *position = static_cast<LONG>(*found);
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::GetLayerGeometryType(
+    const LONGLONG layerId,
+    LONG* geometryType)
+{
+    if (geometryType == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The layer geometry type output pointer is null.",
+            IID_IMapWinGISControl7,
+            E_POINTER);
+    }
+    *geometryType = static_cast<LONG>(mwg::ShapeType::NullShape);
+    if (layerId <= 0)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID must be positive.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    const mwg::MapLayer* layer =
+        _view.GetMap().FindLayer(mwg::LayerId{static_cast<std::uint64_t>(layerId)});
+    if (layer == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID was not found.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    *geometryType = static_cast<LONG>(layer->Source().Type());
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::GetLayerFeatureCount(
+    const LONGLONG layerId,
+    LONGLONG* count)
+{
+    if (count == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The layer feature count output pointer is null.",
+            IID_IMapWinGISControl7,
+            E_POINTER);
+    }
+    *count = 0;
+    if (layerId <= 0)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID must be positive.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    const mwg::MapLayer* layer =
+        _view.GetMap().FindLayer(mwg::LayerId{static_cast<std::uint64_t>(layerId)});
+    if (layer == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID was not found.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    try
+    {
+        *count = static_cast<LONGLONG>(layer->Source().FeatureCount());
+        return S_OK;
+    }
+    catch (const std::exception& exception)
+    {
+        return SetControlComErrorInfo(
+            exception.what(),
+            IID_IMapWinGISControl7,
+            E_FAIL);
+    }
+}
+
+STDMETHODIMP CMapWinGISControl::GetLayerSourcePath(
+    const LONGLONG layerId,
+    BSTR* path)
+{
+    if (path == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The layer source path output pointer is null.",
+            IID_IMapWinGISControl7,
+            E_POINTER);
+    }
+    *path = nullptr;
+    if (layerId <= 0)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID must be positive.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    const mwg::MapLayer* layer =
+        _view.GetMap().FindLayer(mwg::LayerId{static_cast<std::uint64_t>(layerId)});
+    if (layer == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID was not found.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    try
+    {
+        const HRESULT result =
+            CopyToBstr(layer->Dataset().Path().native(), path);
+        return FAILED(result)
+            ? SetControlComErrorInfo(
+                "The layer source path could not be converted to a BSTR.",
+                IID_IMapWinGISControl7,
+                result)
+            : S_OK;
+    }
+    catch (const std::exception& exception)
+    {
+        return SetControlComErrorInfo(
+            exception.what(),
+            IID_IMapWinGISControl7,
+            E_FAIL);
+    }
+}
+
+STDMETHODIMP CMapWinGISControl::GetLayerKind(
+    const LONGLONG layerId,
+    LayerKind* kind)
+{
+    if (kind == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The layer kind output pointer is null.",
+            IID_IMapWinGISControl7,
+            E_POINTER);
+    }
+    *kind = LayerKindVector;
+    if (layerId <= 0)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID must be positive.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    if (_view.GetMap().FindLayer(
+            mwg::LayerId{static_cast<std::uint64_t>(layerId)}) == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID was not found.",
+            IID_IMapWinGISControl7,
+            E_INVALIDARG);
+    }
+    return S_OK;
 }
 
 bool CMapWinGISControl::ResizeView(const LONG width, const LONG height) noexcept
@@ -5447,6 +6039,7 @@ LRESULT CMapWinGISControl::OnEraseBkgnd(
 
 CMapWinGISControl::~CMapWinGISControl()
 {
+    (void)_view.RemoveLayerChangeObserver(_layerChangeObserverId);
     CancelMousePan();
     CancelMouseZoom();
     _renderer.InvalidateSceneCache();

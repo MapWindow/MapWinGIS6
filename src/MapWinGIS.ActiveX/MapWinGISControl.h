@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 #include <atlbase.h>
 #include <atlcom.h>
@@ -63,8 +64,8 @@ class ATL_NO_VTABLE CMapWinGISControl :
     // Load the default dispatch type information from this OCX, not a
     // potentially older registered copy of the same type library.
     public ATL::IDispatchImpl<
-        IMapWinGISControl6,
-        &IID_IMapWinGISControl6,
+        IMapWinGISControl7,
+        &IID_IMapWinGISControl7,
         &LIBID_MapWinGISActiveXLib,
         0xFFFF,
         0xFFFF>,
@@ -101,6 +102,7 @@ public:
     DECLARE_PROTECT_FINAL_CONSTRUCT()
 
     BEGIN_COM_MAP(CMapWinGISControl)
+        COM_INTERFACE_ENTRY(IMapWinGISControl7)
         COM_INTERFACE_ENTRY(IMapWinGISControl6)
         COM_INTERFACE_ENTRY(IMapWinGISControl5)
         COM_INTERFACE_ENTRY(IMapWinGISControl4)
@@ -118,7 +120,7 @@ public:
         COM_INTERFACE_ENTRY(IProvideClassInfo2)
         COM_INTERFACE_ENTRY(IPersistPropertyBag)
         COM_INTERFACE_ENTRY(IConnectionPointContainer)
-        COM_INTERFACE_ENTRY2(IDispatch, IMapWinGISControl6)
+        COM_INTERFACE_ENTRY2(IDispatch, IMapWinGISControl7)
         COM_INTERFACE_ENTRY(IViewObjectEx)
         COM_INTERFACE_ENTRY(IViewObject2)
         COM_INTERFACE_ENTRY(IViewObject)
@@ -221,6 +223,17 @@ public:
         BSTR* summary,
         BSTR* diagnostics) override;
     STDMETHOD(GetLayerId)(LONG index, LONGLONG* layerId) override;
+    STDMETHOD(RemoveLayer)(LONGLONG layerId) override;
+    STDMETHOD(MoveLayer)(LONGLONG layerId, LONG newPosition) override;
+    STDMETHOD(GetLayerName)(LONGLONG layerId, BSTR* name) override;
+    STDMETHOD(SetLayerName)(LONGLONG layerId, BSTR name) override;
+    STDMETHOD(GetLayerVisible)(LONGLONG layerId, VARIANT_BOOL* visible) override;
+    STDMETHOD(SetLayerVisible)(LONGLONG layerId, VARIANT_BOOL visible) override;
+    STDMETHOD(GetLayerPosition)(LONGLONG layerId, LONG* position) override;
+    STDMETHOD(GetLayerGeometryType)(LONGLONG layerId, LONG* geometryType) override;
+    STDMETHOD(GetLayerFeatureCount)(LONGLONG layerId, LONGLONG* count) override;
+    STDMETHOD(GetLayerSourcePath)(LONGLONG layerId, BSTR* path) override;
+    STDMETHOD(GetLayerKind)(LONGLONG layerId, LayerKind* kind) override;
     STDMETHOD(get_MapProjection)(BSTR* wkt) override;
     STDMETHOD(put_MapProjection)(BSTR wkt) override;
     STDMETHOD(get_MapEpsg)(LONG* epsg) override;
@@ -308,6 +321,10 @@ public:
     LRESULT OnEraseBkgnd(UINT, WPARAM, LPARAM, BOOL& handled);
     static void DispatchGdalNotifications(void* control) noexcept;
     static void DispatchFillMeshPreparation(void* control) noexcept;
+    void DispatchLayerChange(const mwg::MapLayerChange& change) noexcept;
+    void QueueLayerChange(const mwg::MapLayerChange& change) noexcept;
+    void FlushLayerChanges() noexcept;
+    void DiscardLayerChanges() noexcept;
     HRESULT OnDraw(ATL_DRAWINFO& drawInfo);
     ~CMapWinGISControl();
 
@@ -405,6 +422,8 @@ private:
     std::shared_ptr<mwg::activex::GdalDispatchWindow> _tileUpdateDispatch;
     mwg::activex::VectorLayerRenderer _renderer;
     mwg::activex::GdalEventSource _gdalEvents;
+    mwg::MapLayerChangeObserverId _layerChangeObserverId = 0;
+    std::vector<mwg::MapLayerChange> _pendingLayerChanges;
     std::unordered_map<
         std::uint64_t,
         std::shared_ptr<VectorLoadState>> _vectorLoadOperations;

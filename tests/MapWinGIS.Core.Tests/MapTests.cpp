@@ -249,6 +249,123 @@ TEST_F(MapTest, AppendsNewLayersOnTop)
     EXPECT_EQ(_map.LayerPosition(top), 2);
 }
 
+TEST_F(MapTest, MovesLayersWithoutChangingTheirIdentitiesOrReferences)
+{
+    const LayerId bottom = _map.AddLayer(OpenRectangles({{0, 0, 1, 1}}));
+    const LayerId middle = _map.AddLayer(OpenRectangles({{2, 2, 3, 3}}));
+    const LayerId top = _map.AddLayer(OpenRectangles({{4, 4, 5, 5}}));
+    const MapLayer* middleLayer = _map.FindLayer(middle);
+
+    ASSERT_TRUE(_map.MoveLayer(bottom, 2));
+    EXPECT_EQ(_map.Layer(0).Id(), middle);
+    EXPECT_EQ(_map.Layer(1).Id(), top);
+    EXPECT_EQ(_map.Layer(2).Id(), bottom);
+    EXPECT_EQ(_map.FindLayer(middle), middleLayer);
+    EXPECT_EQ(_map.LayerPosition(middle), 0);
+
+    ASSERT_TRUE(_map.MoveLayer(bottom, 0));
+    EXPECT_EQ(_map.Layer(0).Id(), bottom);
+    EXPECT_EQ(_map.LayerPosition(bottom), 0);
+    EXPECT_FALSE(_map.MoveLayer(bottom, 0));
+    EXPECT_FALSE(_map.MoveLayer(LayerId{42}, 1));
+    EXPECT_THROW((void)_map.MoveLayer(bottom, -1), InvalidArgument);
+    EXPECT_THROW((void)_map.MoveLayer(bottom, 3), InvalidArgument);
+}
+
+TEST_F(MapTest, UsesAndOverridesTheSourceLayerDisplayName)
+{
+    const LayerId id = _map.AddLayer(OpenRectangles({{0, 0, 1, 1}}));
+    const MapLayer* layer = _map.FindLayer(id);
+    ASSERT_NE(layer, nullptr);
+    EXPECT_EQ(layer->Name(), "rectangles");
+    EXPECT_EQ(layer->Source().Name(), "rectangles");
+
+    ASSERT_TRUE(_map.SetLayerName(id, "Presentation name"));
+    EXPECT_EQ(layer->Name(), "Presentation name");
+    EXPECT_EQ(layer->Source().Name(), "rectangles");
+    EXPECT_EQ(layer->Id(), id);
+    EXPECT_FALSE(_map.SetLayerName(id, "Presentation name"));
+    EXPECT_THROW((void)_map.SetLayerName(id, ""), InvalidArgument);
+    EXPECT_FALSE(_map.SetLayerName(LayerId{42}, "Missing"));
+}
+
+TEST_F(MapTest, PublishesSuccessfulLayerChangesInOrder)
+{
+    std::vector<MapLayerChange> changes;
+    const MapLayerChangeObserverId observer =
+        _map.AddLayerChangeObserver([&](const MapLayerChange& change)
+        {
+            changes.push_back(change);
+        });
+
+    const LayerId first = _map.AddLayer(OpenRectangles({{0, 0, 1, 1}}));
+    const LayerId second = _map.AddLayer(OpenRectangles({{2, 2, 3, 3}}));
+    ASSERT_TRUE(_map.MoveLayer(first, 1));
+    ASSERT_TRUE(_map.SetLayerName(first, "Renamed"));
+    ASSERT_TRUE(_map.SetLayerVisible(first, false));
+    ASSERT_TRUE(_map.RemoveLayer(second));
+    _map.Clear();
+
+    ASSERT_EQ(changes.size(), 7U);
+    EXPECT_EQ(changes[0].type, MapLayerChangeType::Added);
+    EXPECT_EQ(changes[0].layerId, first);
+    EXPECT_EQ(changes[0].newPosition, 0);
+    EXPECT_EQ(changes[1].type, MapLayerChangeType::Added);
+    EXPECT_EQ(changes[1].layerId, second);
+    EXPECT_EQ(changes[1].newPosition, 1);
+    EXPECT_EQ(changes[2].type, MapLayerChangeType::Moved);
+    EXPECT_EQ(changes[2].layerId, first);
+    EXPECT_EQ(changes[2].oldPosition, 0);
+    EXPECT_EQ(changes[2].newPosition, 1);
+    EXPECT_EQ(changes[3].type, MapLayerChangeType::NameChanged);
+    EXPECT_EQ(changes[4].type, MapLayerChangeType::VisibilityChanged);
+    EXPECT_FALSE(changes[4].visible);
+    EXPECT_EQ(changes[5].type, MapLayerChangeType::Removed);
+    EXPECT_EQ(changes[5].oldPosition, 0);
+    EXPECT_EQ(changes[6].type, MapLayerChangeType::Cleared);
+
+    ASSERT_TRUE(_map.RemoveLayerChangeObserver(observer));
+    EXPECT_FALSE(_map.RemoveLayerChangeObserver(observer));
+    (void)_map.AddLayer(OpenRectangles({{8, 8, 9, 9}}));
+    EXPECT_EQ(changes.size(), 7U);
+}
+
+TEST_F(MapTest, DoesNotPublishChangesForFailedOrNoOpOperations)
+{
+    std::vector<MapLayerChange> changes;
+    (void)_map.AddLayerChangeObserver([&](const MapLayerChange& change)
+    {
+        changes.push_back(change);
+    });
+    (void)_map.AddLayer(OpenRectangles({{0, 0, 1, 1}}));
+    changes.clear();
+
+    EXPECT_FALSE(_map.RemoveLayer(LayerId{42}));
+    EXPECT_TRUE(_map.SetLayerVisible(LayerId{42}, false) == false);
+    EXPECT_FALSE(_map.SetLayerName(LayerId{42}, "Missing"));
+    EXPECT_FALSE(_map.MoveLayer(LayerId{42}, 0));
+    EXPECT_TRUE(changes.empty());
+
+    Map empty;
+    (void)empty.AddLayerChangeObserver([&](const MapLayerChange& change)
+    {
+        changes.push_back(change);
+    });
+    empty.Clear();
+    EXPECT_TRUE(changes.empty());
+}
+
+TEST_F(MapTest, ObserverExceptionsDoNotUndoCommittedChanges)
+{
+    (void)_map.AddLayerChangeObserver([](const MapLayerChange&)
+    {
+        throw std::runtime_error("observer failure");
+    });
+
+    EXPECT_TRUE(_map.AddLayer(OpenRectangles({{0, 0, 1, 1}})).IsValid());
+    EXPECT_EQ(_map.LayerCount(), 1);
+}
+
 TEST_F(MapTest, RejectsMissingDatasetAndOutOfRangeLayerIndex)
 {
     const std::shared_ptr<VectorDataset> dataset = OpenRectangles({{0, 0, 1, 1}});

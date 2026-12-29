@@ -79,6 +79,13 @@ construction must not replace a layer's cached full extent or feature count
 with the selected subset. See `VectorRenderSceneOptions`,
 `VectorLayerAccess::ForEachGeometry`, and `MapView.cpp`.
 
+`Map` owns stable `LayerId` values, map-level display names, visibility, and
+the ordered vector-layer collection. `MoveLayer` reorders `unique_ptr`
+elements so references survive, and a removable `std::function` observer
+stream reports committed collection changes synchronously on the mutating
+thread. Core remains non-thread-safe; reentrant map mutation from an observer
+is unsupported. See `Map.h`, `Map.cpp`, and the Map notification tests.
+
 A `MapLayer` can set an independent display projection without modifying its
 dataset. Scene construction inverse-transforms display-space spatial filters
 to source coordinates, then transforms point, polyline, and polygon

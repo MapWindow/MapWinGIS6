@@ -198,6 +198,11 @@ namespace mwg
         /// Removes a layer; see Map::RemoveLayer. The view is kept.
         bool RemoveLayer(LayerId id) noexcept;
 
+        /// Moves one layer to a 0-based drawing position and invalidates the
+        /// assembled scene on success. References to the layer remain valid.
+        /// \throws InvalidArgument when newPosition is out of range.
+        bool MoveLayer(LayerId id, int newPosition);
+
         /// Rolls back a layer add after a post-add operation fails. Removes the
         /// layer and restores the projection that existed before the add.
         /// Returns false when the layer no longer exists.
@@ -211,6 +216,14 @@ namespace mwg
         /// Shows or hides a layer and returns true when its visibility
         /// changed. Returns false when the map has no such layer.
         bool SetLayerVisible(LayerId id, bool visible) noexcept;
+
+        /// Changes one layer's map-level display name.
+        /// \throws InvalidArgument when name is empty.
+        bool SetLayerName(LayerId id, std::string name);
+
+        [[nodiscard]] MapLayerChangeObserverId AddLayerChangeObserver(
+            MapLayerChangeObserver observer);
+        bool RemoveLayerChangeObserver(MapLayerChangeObserverId observerId) noexcept;
 
         /// Changes one layer's display-only projection and invalidates only
         /// that layer's cached scene when its displayed geometry changes.
@@ -308,6 +321,10 @@ namespace mwg
         bool InvalidateLayerScene(LayerId id) noexcept;
 
     private:
+        LayerId AddLayerWithoutNotification(
+            std::shared_ptr<VectorDataset> dataset,
+            int layerIndex);
+
         /// Clears a pending fit when changed is true and returns changed.
         bool ViewChanged(bool changed) noexcept;
 
