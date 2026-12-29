@@ -63,6 +63,8 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
 
     public bool ThrowOnCommands { get; set; }
 
+    public bool ThrowInvalidArgumentOnCommands { get; set; }
+
     public bool ThrowOnDispose { get; set; }
 
     public IReadOnlyList<MapLayer> GetLayers()
@@ -208,6 +210,11 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
 
     private void ThrowIfCommandFailure()
     {
+        if (ThrowInvalidArgumentOnCommands)
+        {
+            throw new ArgumentException("The layer argument is invalid.");
+        }
+
         if (ThrowOnCommands)
         {
             throw new System.Runtime.InteropServices.COMException("Command failed.");

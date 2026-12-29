@@ -309,6 +309,28 @@ public sealed class LayerControlTests
     }
 
     [STATestMethod]
+    public void InvalidArgumentUiCommandReportsErrorAndRestoresCheckbox()
+    {
+        var map = new FakeLayerMapAdapter(Layer(1, "One", 0))
+        {
+            ThrowInvalidArgumentOnCommands = true
+        };
+        using var control = new LayerControl();
+        Exception? reported = null;
+        control.Error += (_, args) => reported = args.Exception;
+        control.AttachAdapterForTesting(map);
+
+        control.SetLayerVisibleThroughUiForTesting(1, false);
+        PumpUi(() => reported is not null);
+
+        Assert.IsInstanceOfType<ArgumentException>(reported);
+        Assert.AreEqual(
+            unchecked((int)0x80070057),
+            reported?.HResult);
+        Assert.IsTrue(control.IsItemCheckedForTesting(1));
+    }
+
+    [STATestMethod]
     public void FailedQueuedRefreshReportsErrorWithoutUpdatingUi()
     {
         var map = new FakeLayerMapAdapter(Layer(1, "One", 0));

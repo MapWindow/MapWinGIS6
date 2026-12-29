@@ -14,6 +14,8 @@ public sealed class LayerControlErrorEventArgs(Exception exception) : EventArgs
 [DesignerCategory("Control")]
 public sealed class LayerControl : UserControl
 {
+    private const int InvalidArgumentHResult = unchecked((int)0x80070057);
+
     private enum ShapeType
     {
         Point = 1,
@@ -617,7 +619,8 @@ public sealed class LayerControl : UserControl
             return true;
         }
         catch (Exception ex) when (
-            ex is COMException or InvalidComObjectException or ObjectDisposedException)
+            ex is COMException or InvalidComObjectException or ObjectDisposedException ||
+            ex is ArgumentException { HResult: InvalidArgumentHResult })
         {
             Trace.TraceWarning($"The layer operation failed: {ex.Message}");
             Error?.Invoke(this, new LayerControlErrorEventArgs(ex));
