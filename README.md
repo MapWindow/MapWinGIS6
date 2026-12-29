@@ -137,8 +137,9 @@ CTest runs the CMake-built test cases:
 ctest --preset x64-debug
 ```
 
-CTest discovers both native suites when ActiveX is enabled. Core tests remain
-available when configuring with `-DMWG_BUILD_ACTIVEX=OFF`.
+CTest discovers both Core test executables and, when ActiveX is enabled, the
+ActiveX test executable. Core tests remain available when configuring with
+`-DMWG_BUILD_ACTIVEX=OFF`.
 
 For the legacy MSBuild build, run its test executables from the repository root:
 

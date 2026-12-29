@@ -28,8 +28,8 @@ ctest --preset x64-debug
 ```
 
 The first configure installs GDAL and its dependencies and can take a while;
-later builds reuse the vcpkg binary cache. CTest runs the Core suite and, when
-`MWG_BUILD_ACTIVEX` is enabled, the ActiveX suite. See
+later builds reuse the vcpkg binary cache. CTest runs both Core test executables
+and, when `MWG_BUILD_ACTIVEX` is enabled, the ActiveX test executable. See
 [Building with CMake](#building-with-cmake) for other presets, Visual Studio,
 and CLion.
 
@@ -359,11 +359,11 @@ hardcode a Visual Studio installation path in repository files.
 
 ### Building with CMake
 
-The CMake build covers `MapWinGIS.Core.dll`, `MapWinGIS.ocx`, and both native
-GoogleTest suites. Core tests remain available when `MWG_BUILD_ACTIVEX=OFF`;
-the ActiveX suite and OCX require ActiveX to be enabled. CTest labels the
-registration-based ActiveX activation check `interactive`, so the standard
-test preset excludes it. Set
+The CMake build covers `MapWinGIS.Core.dll`, `MapWinGIS.ocx`, and all three
+native GoogleTest executables. Core tests remain available when
+`MWG_BUILD_ACTIVEX=OFF`; the ActiveX suite and OCX require ActiveX to be
+enabled. CTest labels the registration-based ActiveX activation check
+`interactive`; the standard test preset excludes it. Set
 `MWG_BUILD_SAMPLES=ON` to add the `translate` sample and, when .NET and
 PowerShell 7 are installed, targets to build and launch the C# ActiveX test
 host. The OCX needs the **C++ ATL for latest v145 build tools** component for
