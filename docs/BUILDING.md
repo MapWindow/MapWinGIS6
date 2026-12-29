@@ -129,7 +129,7 @@ registration-based test.
 
 ### Validating both native architectures
 
-Build and run both native test executables for each platform. Use `-restore` when
+Build and run all three native test executables for each platform. Use `-restore` when
 alternating architectures so the matching vcpkg triplet and managed host
 assets are restored:
 
