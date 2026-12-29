@@ -108,6 +108,7 @@ public sealed class LayerControl : UserControl
         get => _map;
         set
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (ReferenceEquals(_map, value) &&
                 (value is null ||
                  _adapter is not ComLayerMapAdapter comAdapter ||

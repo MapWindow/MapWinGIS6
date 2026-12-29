@@ -228,6 +228,16 @@ public sealed class LayerControlTests
     }
 
     [STATestMethod]
+    public void MapAssignmentAfterDisposeIsRejected()
+    {
+        var control = new LayerControl();
+        control.Dispose();
+
+        Assert.ThrowsExactly<ObjectDisposedException>(
+            () => control.Map = new object());
+    }
+
+    [STATestMethod]
     public void DisposedMapDetachesAndClearsTheControl()
     {
         var map = new FakeLayerMapAdapter(Layer(1, "One", 0));
