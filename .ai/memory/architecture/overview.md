@@ -14,8 +14,9 @@ boundary is more important than matching the legacy project's class layout.
   host's drawing surface and graphics backend. It uses Core rather than owning
   duplicate GIS state.
 - `MapWinGIS.ActiveX.Impl` contains native ActiveX implementation components
-  that are shared by the OCX and the ActiveX test executable. It is a static
-  library, not another public runtime layer.
+  shared by the OCX and ActiveX tests. MSBuild groups them in a static library;
+  CMake compiles the same declared source list into each consuming target.
+  This is an implementation grouping, not another public runtime layer.
 
 ## Where changes belong
 

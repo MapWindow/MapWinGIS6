@@ -144,13 +144,15 @@ For the legacy MSBuild build, run its test executables from the repository root:
 
 ```powershell
 bin\Debug\x64\MapWinGIS.Core.Tests.exe
+bin\Debug\x64\MapWinGIS.Core.GdalInitialization.Tests.exe
 bin\Debug\x64\MapWinGIS.ActiveX.Tests.exe
 ```
 
 Visual Studio's CMake project exposes discovered tests in Test Explorer. The
 legacy `.slnx` tests also remain available through Test Explorer. For a legacy
 Release build, run
-`bin\Release\x64\MapWinGIS.Core.Tests.exe` and
+`bin\Release\x64\MapWinGIS.Core.Tests.exe`,
+`bin\Release\x64\MapWinGIS.Core.GdalInitialization.Tests.exe`, and
 `bin\Release\x64\MapWinGIS.ActiveX.Tests.exe`.
 
 For additional configurations, dependency features, and troubleshooting, see

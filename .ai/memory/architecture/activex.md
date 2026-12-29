@@ -25,8 +25,16 @@ remain in Core.
   provider and selected zoom information, cache configuration and clearing,
   and attribution metadata. The control configures a per-user SQLite path and
   forwards tile state to the one Core `MapView`; it does not duplicate the tile
-  manager. The OSM attribution badge is drawn after backend/cached frame
-  composition and remains visible when tiles are hidden.
+  manager. The active provider's attribution badge is drawn after
+  backend/cached frame composition and remains visible when tiles are hidden.
+- `IMapWinGISControlTiles2` extends that interface with a new IID while
+  preserving the original interface and IID. It exposes registered-provider
+  enumeration and selection, custom Web Mercator XYZ/TMS registration, and
+  selectable zoom bounds. `MapView` owns the provider registry and active tile
+  model; ActiveX only marshals the automation contract.
+- `IMapWinGISControlDiagnostics` is a separate dispatch capability for draining,
+  clearing, and logging the bounded diagnostic stream used by the control and
+  tile subsystem. Tile diagnostics remain backend-neutral in Core.
 - These are new v6 interfaces, not the MapWinGIS 5 type-library contracts.
   The current control does not claim v5 binary compatibility.
 - Keep COM conversions and COM error translation at this boundary. Core
@@ -84,9 +92,10 @@ bottom-up DIB without a CPU row reversal. See
 `OpenGlVectorLayerRenderer.cpp`.
 
 Core objects are not thread-safe by default. The control serializes their use.
-ActiveX-specific implementation units are also compiled into
-`MapWinGIS.ActiveX.Impl.lib`, allowing native tests to exercise them without
-requiring COM activation.
+MSBuild compiles ActiveX-specific implementation units into
+`MapWinGIS.ActiveX.Impl.lib`; CMake compiles the same shared source list into
+the native test executable. Both paths allow renderer and conversion tests
+without requiring COM activation.
 
 Alternate-size draws (printing, scaled metafiles) fit the live visible extent
 into the target size, so they show what the screen shows instead of the

@@ -135,10 +135,13 @@ and layer WKT, EPSG values, a read-only dataset probe, and display
 reprojection operations. `IMapWinGISControlTiles` is also independent rather
 than a new derived version of the main control contract. It exposes the
 minimum tile automation needed by a host: visibility, active provider metadata,
-selected zoom, cache configuration and clearing, and OSM attribution text and
-URL. Existing interfaces and IIDs remain unchanged. Attribution is a v6 host
-integration feature and is not claimed to reproduce the MapWinGIS 5 tile
-window or COM hierarchy.
+selected zoom, cache configuration and clearing, and active-provider attribution
+text and URL. Existing interfaces and IIDs remain unchanged. Attribution is a
+v6 host integration feature and is not claimed to reproduce the MapWinGIS 5
+tile window or COM hierarchy. `IMapWinGISControlTiles2` derives from the
+original tile interface with a new IID and adds provider enumeration, custom
+XYZ/classic-TMS registration and selection, and minimum/maximum zoom
+restrictions.
 
 | Navigation member | Coordinates and factors |
 |---|---|

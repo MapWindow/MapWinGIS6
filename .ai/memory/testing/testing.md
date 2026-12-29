@@ -10,13 +10,15 @@ The solution builds three native GoogleTest executables:
   Core call in `MapWinGIS.Core.Tests` initializes GDAL implicitly. Its shared
   `Main.cpp` must not initialize GDAL. Add new once-only initialization tests
   here, not to `MapWinGIS.Core.Tests` (PR #76). CTest runs each test in its
-  own process, while the MSBuild job runs them all in one, so each test must
-  work in both. A test host handler must be installed with
+  own process, while the MSBuild job launches each test executable once, so
+  tests within an executable share process state. Each test must work in both
+  modes. A test host handler must be installed with
   `CPLSetErrorHandler` before `GdalEnvironment` initializes; installed later,
   it replaces Core's handler instead of being forwarded to.
 - `MapWinGIS.ActiveX.Tests` tests COM-facing behavior and native ActiveX
-  components. ActiveX implementation units are also built as
-  `MapWinGIS.ActiveX.Impl.lib`, so renderer and conversion code can be tested
+  components. MSBuild groups the implementation units in
+  `MapWinGIS.ActiveX.Impl.lib`; CMake compiles the same shared source list into
+  the OCX and test executable, so renderer and conversion code can be tested
   without activating the OCX.
 
 Shared generated fixtures and temporary-directory support are in
@@ -59,7 +61,7 @@ keeps it (PR #75). Direct `OGRLayer` use in tests needs `<ogrsf_frmts.h>`;
 ## References
 
 - [Testing guide](../../../docs/TESTING.md)
-- [Build guide test commands](../../../docs/BUILDING.md#running-the-tests)
+- [Build guide test commands](../../../docs/BUILDING.md#running-the-legacy-msbuild-tests)
 - [Shared fixtures](../../../tests/MapWinGIS.Core.Tests/TestData.h)
 - [Core test project](../../../tests/MapWinGIS.Core.Tests/MapWinGIS.Core.Tests.vcxproj)
 - [GDAL initialization test project](../../../tests/MapWinGIS.Core.Tests/MapWinGIS.Core.GdalInitialization.Tests.vcxproj)

@@ -7,7 +7,7 @@ deliberate and explained in the PR.
 
 The figures below come from the MSBuild baseline (`Debug|x64` and
 `Release|x64`, VS 2026 18.11 MSBuild, MSVC 14.51, Windows SDK 10.0.28000.0),
-collected with [`build/scripts/Compare-CompileCommands.ps1`](#parity-measurement-d6).
+collected with [`build/scripts/Compare-CompileCommands.ps1`](#d6-parity-measurement).
 
 ## Targets
 
@@ -16,6 +16,7 @@ collected with [`build/scripts/Compare-CompileCommands.ps1`](#parity-measurement
 | `src/MapWinGIS.Core/MapWinGIS.Core.vcxproj` | `MapWinGIS.Core.dll` (+ `.lib`, `.pdb`) | DLL, subsystem `WINDOWS` | `MapWinGIS.Core` |
 | `src/MapWinGIS.ActiveX/MapWinGIS.ActiveX.vcxproj` | `MapWinGIS.ocx` (+ `.lib`, `.pdb`, `MapWinGIS.ActiveX.tlb`) | DLL, subsystem `WINDOWS`, `UseOfAtl=Static` | `MapWinGIS.ActiveX.Interface` (MIDL) + `MapWinGIS.ActiveX` |
 | `tests/MapWinGIS.Core.Tests/MapWinGIS.Core.Tests.vcxproj` | `MapWinGIS.Core.Tests.exe` | Console | `MapWinGIS.Core.Tests` |
+| `tests/MapWinGIS.Core.Tests/MapWinGIS.Core.GdalInitialization.Tests.vcxproj` | `MapWinGIS.Core.GdalInitialization.Tests.exe` | Console | `MapWinGIS.Core.GdalInitialization.Tests` |
 | `tests/MapWinGIS.ActiveX.Tests/MapWinGIS.ActiveX.Tests.vcxproj` | `MapWinGIS.ActiveX.Tests.exe` | Console | `MapWinGIS.ActiveX.Tests` |
 | `samples/Cpp/Translate.vcxproj` (project name `TranslateSample`) | `translate.exe` | Console | `MapWinGIS.Samples.Translate` (`OUTPUT_NAME translate`) |
 | `samples/CSharp/ActiveXTestHost/ActiveXTestHost.csproj` | `ActiveXTestHost.exe` | .NET 10 WinForms | custom targets around `dotnet build` |
@@ -25,32 +26,20 @@ All native projects build `Debug` and `Release` for `x64` and `Win32`.
 ### Sources
 
 **MapWinGIS.Core** — `MWG_CORE_BUILD`; include directories `include` (public)
-and `src` (private).
-
-- Public headers: `include/mapwingis/core/{Api,Enums,Error,Extent}.h`,
-  `include/mapwingis/gdal/{GdalEnvironment,GdalConfig,GdalDiagnostics,GdalProgress,GdalOperationResult,GdalAlgorithmRunner,GdalTypedOptions,GdalModern,GdalUtils}.h`,
-  `include/mapwingis/vector/{FieldInfo,VectorDataset}.h`,
-  `include/mapwingis/rendering/VectorRenderScene.h`.
-- Private headers: `src/internal/{GdalExecution,GdalProgressAdapterAccess,Utf8,VectorLayerAccess}.h`.
-- Sources: `src/gdal/{GdalAlgorithmRunner,GdalEnvironment,GdalModern,GdalOperationResult,GdalRuntime,GdalTypedOptions,GdalUtils}.cpp`,
-  `src/vector/VectorDataset.cpp`, `src/rendering/VectorRenderScene.cpp`.
-- No public header includes a GDAL, GEOS or Windows header, so GDAL and GEOS
-  can be `PRIVATE` dependencies of the DLL.
+and `src` (private). Its authoritative source lists are the target definitions
+in `src/MapWinGIS.Core/MapWinGIS.Core.vcxproj` and
+`src/MapWinGIS.Core/CMakeLists.txt`. Public headers group Core, diagnostics,
+GDAL, map, projection, rendering, tile, and vector APIs. No public header
+includes a GDAL, GEOS, SQLite, or Windows header, so those implementation
+dependencies can remain `PRIVATE`.
 
 **MapWinGIS.ActiveX** — `_ATL_APARTMENT_THREADED`; include directories
 `src/MapWinGIS.Core/include` and the MIDL output directory (`$(IntDir)`).
+The OCX project and implementation static library list its current control,
+rendering, interaction, and dispatcher sources; CMake keeps the shared source
+list in `src/MapWinGIS.ActiveX/CMakeLists.txt`.
 
-- Headers: `ActiveXModule.h`, `ComConversion.h`, `GdalDispatchWindow.h`
-  (header-only, not listed in the vcxproj), `GdalEventSource.h`,
-  `GdalOperationDispatcher.h`, `GdiVectorLayerRenderer.h`,
-  `MapWinGISControl.h`, `OpenGlVectorLayerRenderer.h`, `VectorLayerRenderer.h`,
-  `VectorRenderBackend.h`, `ViewTransform.h`, `resource.h`.
-- Sources: `ActiveXModule.cpp`, `ComConversion.cpp`,
-  `GdalOperationDispatcher.cpp`, `GdalEventSource.cpp`,
-  `GdiVectorLayerRenderer.cpp`, `MapWinGISControl.cpp`,
-  `OpenGlVectorLayerRenderer.cpp`, `VectorLayerRenderer.cpp`,
-  `ViewTransform.cpp`, plus the generated `MapWinGIS.ActiveX_i.c` (compiled as
-  C, `/std:c17 /TC`).
+- The generated `MapWinGIS.ActiveX_i.c` is compiled as C (`/std:c17 /TC`).
 - Other inputs: `MapWinGIS.ActiveX.idl` (MIDL), `MapWinGIS.ActiveX.rc`
   (embeds `MapWinGISControl.rgs` as `REGISTRY` and the type library as
   `1 TYPELIB "MapWinGIS.ActiveX.tlb"`), `MapWinGIS.ActiveX.def` (linker
@@ -59,25 +48,18 @@ and `src` (private).
 - No `.manifest` file; the linker embeds its default manifest.
 
 **MapWinGIS.Core.Tests** — include directory `src/MapWinGIS.Core/include`.
-
-- Headers: `TestData.h`.
-- Sources: `GdalAlgorithmRunnerTests.cpp`, `GdalEnvironmentTests.cpp`,
-  `GdalModernCapabilitiesTests.cpp`, `GdalRuntimeTests.cpp`,
-  `GdalTypedOptionsTests.cpp`, `GdalUtilsTests.cpp`, `Main.cpp` (defines
-  `main`), `MapRenderSceneTests.cpp`, `MapTests.cpp`, `MapViewTests.cpp`,
-  `PolygonTriangulationTests.cpp`, `TestData.cpp`, `VectorDatasetTests.cpp`,
-  `VectorLayerTests.cpp`, `VectorRenderSceneTests.cpp`, and `ViewportTests.cpp`.
-- Project reference: Core.
+The main test executable uses the source list in its `.vcxproj` or
+`tests/MapWinGIS.Core.Tests/CMakeLists.txt`. The separate
+`MapWinGIS.Core.GdalInitialization.Tests` executable contains the first-call
+initialization cases and a shared `Main.cpp`, so process-wide GDAL state starts
+fresh. Both projects reference Core.
 
 **MapWinGIS.ActiveX.Tests** — `MWG_ENABLE_RENDERER_TEST_HOOKS`; include
 directories `src/MapWinGIS.Core/include`, `src/MapWinGIS.ActiveX`,
 `tests/MapWinGIS.Core.Tests` and the ActiveX MIDL output directory.
 
-- Sources: `ActiveXActivationTests.cpp`, `ComConversionTests.cpp`,
-  `FrameBufferTests.cpp`, `GdalOperationDispatcherTests.cpp`,
-  `Main.cpp` and `TestData.cpp` from Core.Tests, `RenderingBaselineTests.cpp`,
-  `VectorLayerRendererTests.cpp`, `FrameBuffer.cpp`, and the ActiveX shared
-  implementation sources.
+- Its project and CMake source lists define the current activation, rendering,
+  dispatch, interaction, and shared Core fixture sources.
 - Links Core, GDAL, GoogleTest and the COM, GDI, OpenGL and process-status
   libraries used by the tests. The OCX is a build-order dependency, not a
   linked library, so activation tests load the built control from the runtime
@@ -140,8 +122,8 @@ hides what each target uses. From the sources and `dumpbin /dependents`:
 
 | Target | Libraries |
 |---|---|
-| Core | `GDAL::GDAL`, `GEOS::geos_c` (`GdalEnvironment.cpp` includes `geos_c.h` and calls `GEOSversion()`). PROJ is reached only through GDAL/OGR (`OSRSetPROJSearchPaths`). Windows: `kernel32` only. |
-| ActiveX | Core, `ole32`, `oleaut32`, `uuid`, `user32`, `gdi32`, `advapi32` (registration), `opengl32` (through `#pragma comment(lib, ...)` in `OpenGlVectorLayerRenderer.cpp`), static ATL. No direct GDAL use. |
+| Core | `GDAL::GDAL`, `GEOS::geos_c` (`GdalEnvironment.cpp` includes `geos_c.h` and calls `GEOSversion()`), `earcut_hpp`, `unofficial::sqlite3::sqlite3`, and WinHTTP (through a source-level `#pragma comment`). PROJ is reached only through GDAL/OGR (`OSRSetPROJSearchPaths`). |
+| ActiveX | Core, `ole32`, `oleaut32`, `uuid`, `user32`, `gdi32`, `advapi32`, and `msimg32`; `shell32`, `Oleacc`, and `opengl32` are linked from implementation pragmas. Static ATL is used for the COM wrapper. No direct GDAL use. |
 | Core.Tests | Core, `GDAL::GDAL`, `GTest::gtest` (not `gtest_main`: `Main.cpp` defines `main`). |
 | ActiveX.Tests | Core, `GDAL::GDAL`, `GTest::gtest`, ATL headers (`atlbase.h`, `atlhost.h`), `ole32`, `oleaut32`, `uuid`, `user32`, `gdi32`, `opengl32`, `psapi`. |
 | Sample | Core only. |
@@ -206,7 +188,7 @@ as include paths.
 These assume `<repo>/bin/<Config>/<Platform>`:
 
 - `samples/CSharp/ActiveXTestHost/Run-ActiveXTestHost.ps1`
-- `tests/MapWinGIS.Core.Tests/Verify-ActiveXActivation.ps1` (OCX and test executable)
+- `tests/MapWinGIS.ActiveX.Tests/Verify-ActiveXActivation.ps1` (OCX and test executable)
 - `samples/CSharp/ActiveXTestHost/ActiveXTestHost.csproj` (`OutputPath`)
 - `.github/workflows/build.yml` (test executable, Release artifact upload)
 
@@ -266,7 +248,7 @@ output location.
 
 ### D4. ActiveX sources compiled into the tests
 
-Option (a): one source-list variable for the six shared ActiveX sources,
+Option (a): one source-list variable for the shared ActiveX sources,
 compiled once into the OCX and once into the test executable with
 `MWG_ENABLE_RENDERER_TEST_HOOKS`. This matches the MSBuild build and needs no
 production code change. Making the hooks a runtime switch is out of scope.

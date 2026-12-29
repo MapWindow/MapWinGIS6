@@ -32,6 +32,7 @@ bin\Debug\x64\MapWinGIS.Core.Tests.exe
 bin\Debug\x64\MapWinGIS.Core.GdalInitialization.Tests.exe
 bin\Debug\x64\MapWinGIS.ActiveX.Tests.exe
 bin\Release\x64\MapWinGIS.Core.Tests.exe --gtest_output=xml:testresults.xml   # CI
+bin\Release\x64\MapWinGIS.Core.GdalInitialization.Tests.exe --gtest_output=xml:gdal-initialization-testresults.xml
 bin\Release\x64\MapWinGIS.ActiveX.Tests.exe --gtest_output=xml:activex-testresults.xml
 ```
 

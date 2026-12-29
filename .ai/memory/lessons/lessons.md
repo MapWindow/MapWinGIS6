@@ -100,23 +100,6 @@ thread-safe. See [VectorDataset.cpp](../../../src/MapWinGIS.Core/src/vector/Vect
 [VectorLayerTests.cpp](../../../tests/MapWinGIS.Core.Tests/VectorLayerTests.cpp),
 and [PR #47](https://github.com/MapWindow/MapWinGIS6/pull/47).
 
-## vcpkg feature switches need explicit install tracking
-
-**Problem:** Changing an MSBuild-selected vcpkg feature can otherwise leave
-the existing manifest install in place.
-
-**Cause:** vcpkg's manifest stamp does not include the repository's
-`MwgVcpkgFeatures` property.
-
-**Resolution:** `Directory.Build.targets` records the feature set with the
-install stamp and invalidates the stamp when a later build requests another
-set. This keeps feature changes effective across configurations sharing the
-same platform install tree.
-
-**References:** [Directory.Build.targets](../../../Directory.Build.targets),
-[build guide](../../../docs/BUILDING.md#dependencies), and
-[PR #26](https://github.com/MapWindow/MapWinGIS6/pull/26).
-
 ## Pixel checks must sample the host window
 
 **Problem:** A screen-based pixel assertion can inspect a different window

@@ -1,12 +1,13 @@
 # Dependency and runtime details
 
-Dependencies are declared in `vcpkg.json`; GDAL and GEOS are production
-dependencies, and GoogleTest is supplied by the `tests` feature. The optional
-`full-drivers` feature adds a larger set of GDAL drivers. The manifest baseline
-and GDAL minimum version must be considered together when updating GDAL.
+Dependencies are declared in `vcpkg.json`; GDAL, GEOS, earcut, and SQLite are
+production dependencies, and GoogleTest is supplied by the `tests` feature.
+The optional `full-drivers` feature adds a larger set of GDAL drivers. The
+manifest baseline and GDAL minimum version must be considered together when
+updating GDAL.
 
-`earcut-hpp` 3.2.4 is an ISC-licensed, header-only production dependency used
-internally by Core polygon triangulation. CMake discovers the baseline port with
+`earcut-hpp` is a production dependency used internally by Core polygon
+triangulation. CMake discovers the baseline port with
 `find_package(earcut_hpp CONFIG REQUIRED)` and links
 `earcut_hpp::earcut_hpp`; vcpkg supplies the include path to MSBuild. Keep
 earcut behind the `TriangulatePolygon` entry point and retain GEOS as the
@@ -26,8 +27,7 @@ install directory.
 
 In a git worktree under `.worktrees\<name>`, the sibling `..\vcpkg` resolves
 inside `.worktrees`, so set `MWG_VCPKG_ROOT` to the real vcpkg root before
-configuring. On the primary development machine `VCPKG_ROOT` points to an
-unrelated vcpkg checkout and must not be used.
+configuring.
 
 The build deploys GDAL and PROJ runtime data beside the output binaries.
 Only the Core project's target deploys this shared data. Consumer projects
@@ -48,27 +48,22 @@ smaller package cache first, and the Release job could not replace it with the
 `development`-scoped caches, so it must save its own.
 
 An exact cache-key hit does not mean vcpkg reuses the packages. Package ABIs
-include vcpkg's own scripts, and an unpinned vcpkg clone (vcpkg master moved
-past `builtin-baseline`) changed every ABI: run `43765171463` hit all caches
-but rebuilt GDAL and its dependencies for 30-86 minutes per job, and the
-save-on-miss-only rule never refreshed the stale caches. CI therefore runs
-`bootstrap-vcpkg.ps1 -Baseline` (vcpkg at the manifest baseline, full clone
-because vcpkg reads older port versions from git history; a depth-1 clone fails
-to load `gdal@3.12.4`). Separate per-leg dependency jobs save caches under unique
-`<prefix><run_id>-<run_attempt>` keys. The sync script prunes unused archives
-only after a successful install; after a failed install it retains all
-archives, including packages not reached in the install plan. Pull requests
-save only when vcpkg added packages; pushes also refresh stale-prefix caches.
-An archive is named by the SHA-256 of `share/<port>/vcpkg_abi_info.txt` in the
-install tree (verified locally). Each consumer waits only for its matching
-platform and configuration dependency job; Release jobs use `-release`
-triplets.
+include vcpkg's own scripts, so CI runs `bootstrap-vcpkg.ps1 -Baseline` to use
+the manifest baseline. The clone keeps full history because vcpkg resolves
+older port versions from git history. Separate per-leg dependency jobs save
+caches under unique `<prefix><run_id>-<run_attempt>` keys. The sync script
+prunes unused archives only after a successful install; after a failed install
+it retains all archives. Pull requests save only when vcpkg added packages;
+pushes also refresh stale-prefix caches. An archive is named by the SHA-256 of
+`share/<port>/vcpkg_abi_info.txt` in the install tree. Each consumer waits only
+for its matching platform and configuration dependency job; Release jobs use
+`-release` triplets.
 
 The MSBuild parity step must not rebuild on its own: `Compare-CompileCommands.ps1`
 without `-MSBuildLog` rebuilds with the default features, which in a
-full-driver Release job reinstalled GDAL without `full-drivers` (+25 minutes)
-and left the tests and artifacts on the reduced driver set. CI passes the build
-step's detailed log instead. See
+full-driver Release job can reinstall GDAL without `full-drivers` and leave
+the tests and artifacts on the reduced driver set. CI passes the build step's
+detailed log instead. See
 [`build.yml`](../../../.github/workflows/build.yml).
 
 ## References

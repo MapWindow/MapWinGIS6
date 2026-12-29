@@ -136,10 +136,12 @@ assets are restored:
 ```powershell
 msbuild MapWinGIS6.slnx -restore -p:Configuration=Debug -p:Platform=x64 -m
 bin\Debug\x64\MapWinGIS.Core.Tests.exe
+bin\Debug\x64\MapWinGIS.Core.GdalInitialization.Tests.exe
 bin\Debug\x64\MapWinGIS.ActiveX.Tests.exe
 
 msbuild MapWinGIS6.slnx -restore -p:Configuration=Debug -p:Platform=Win32 -m
 bin\Debug\Win32\MapWinGIS.Core.Tests.exe
+bin\Debug\Win32\MapWinGIS.Core.GdalInitialization.Tests.exe
 bin\Debug\Win32\MapWinGIS.ActiveX.Tests.exe
 ```
 
@@ -295,6 +297,7 @@ These commands run the MSBuild test executables:
 
 ```powershell
 bin\Debug\x64\MapWinGIS.Core.Tests.exe
+bin\Debug\x64\MapWinGIS.Core.GdalInitialization.Tests.exe
 bin\Debug\x64\MapWinGIS.ActiveX.Tests.exe
 ```
 
@@ -305,6 +308,7 @@ For CI, write a JUnit-style report:
 
 ```powershell
 bin\Release\x64\MapWinGIS.Core.Tests.exe --gtest_output=xml:core-testresults.xml
+bin\Release\x64\MapWinGIS.Core.GdalInitialization.Tests.exe --gtest_output=xml:core-gdal-init-testresults.xml
 bin\Release\x64\MapWinGIS.ActiveX.Tests.exe --gtest_output=xml:activex-testresults.xml
 ```
 
@@ -316,7 +320,7 @@ bin\Release\x64\MapWinGIS.ActiveX.Tests.exe --gtest_output=xml:activex-testresul
 | `MwgVcpkgRoot` | resolved (see above) | vcpkg location |
 | `MwgVcpkgFeatures` | `tests` | Semicolon-separated manifest features |
 | `MwgEnableAsan` | `false` | Adds `/fsanitize=address` |
-| `MwgEnableActiveXTestHooks` | `true` | Exports test-only hooks from `MapWinGIS.ocx`. Set `false` for distributed binaries. CMake: `MWG_ENABLE_ACTIVEX_TEST_HOOKS`, which defaults to `MWG_BUILD_TESTS` |
+| `MwgEnableActiveXTestHooks` | `true` for Debug, `false` for Release | Exports test-only hooks from `MapWinGIS.ocx`. Set `false` for distributed binaries. CMake: `MWG_ENABLE_ACTIVEX_TEST_HOOKS`, which defaults to `MWG_BUILD_TESTS` |
 | `MwgVcpkgReleaseOnly` | `false` | Uses release-only vcpkg triplets (`<triplet>-release`) and a separate install tree. Non-Debug configurations only |
 | `MwgDeployRuntimeData` | `true` for Core, `false` otherwise | Copies `gdal-data` and `proj` to the output folder |
 
