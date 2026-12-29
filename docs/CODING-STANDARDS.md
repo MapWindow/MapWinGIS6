@@ -43,10 +43,12 @@ new code is indistinguishable from existing code.
 ## API shape
 
 - All public API is in `namespace mwg` and exported with `MWG_CORE_API`.
-- PImpl: declare `class Impl;` privately, construct via
+- For stateful implementation classes that hide dependencies behind the DLL
+  boundary, use PImpl: declare `class Impl;` privately, construct via
   `explicit X(std::unique_ptr<Impl>)`, store as `std::unique_ptr<Impl> _impl`.
   Delete copy constructor and assignment; add move semantics only when there
-  is a real need.
+  is a real need. Keep small, dependency-free value types as ordinary values
+  rather than applying PImpl mechanically.
 - Mark every non-void query `[[nodiscard]]`.
 - Return `std::optional` for possibly-absent values, `std::unique_ptr` for
   owning factory results; take paths as `std::filesystem::path` and read-only

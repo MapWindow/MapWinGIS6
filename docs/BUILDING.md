@@ -28,8 +28,8 @@ ctest --preset x64-debug
 ```
 
 The first configure installs GDAL and its dependencies and can take a while;
-later builds reuse the vcpkg binary cache. CTest runs the Core suite and, when
-`MWG_BUILD_ACTIVEX` is enabled, the ActiveX suite. See
+later builds reuse the vcpkg binary cache. CTest runs both Core test executables
+and, when `MWG_BUILD_ACTIVEX` is enabled, the ActiveX test executable. See
 [Building with CMake](#building-with-cmake) for other presets, Visual Studio,
 and CLion.
 
@@ -129,17 +129,19 @@ registration-based test.
 
 ### Validating both native architectures
 
-Build and run both native test executables for each platform. Use `-restore` when
+Build and run all three native test executables for each platform. Use `-restore` when
 alternating architectures so the matching vcpkg triplet and managed host
 assets are restored:
 
 ```powershell
 msbuild MapWinGIS6.slnx -restore -p:Configuration=Debug -p:Platform=x64 -m
 bin\Debug\x64\MapWinGIS.Core.Tests.exe
+bin\Debug\x64\MapWinGIS.Core.GdalInitialization.Tests.exe
 bin\Debug\x64\MapWinGIS.ActiveX.Tests.exe
 
 msbuild MapWinGIS6.slnx -restore -p:Configuration=Debug -p:Platform=Win32 -m
 bin\Debug\Win32\MapWinGIS.Core.Tests.exe
+bin\Debug\Win32\MapWinGIS.Core.GdalInitialization.Tests.exe
 bin\Debug\Win32\MapWinGIS.ActiveX.Tests.exe
 ```
 
@@ -295,6 +297,7 @@ These commands run the MSBuild test executables:
 
 ```powershell
 bin\Debug\x64\MapWinGIS.Core.Tests.exe
+bin\Debug\x64\MapWinGIS.Core.GdalInitialization.Tests.exe
 bin\Debug\x64\MapWinGIS.ActiveX.Tests.exe
 ```
 
@@ -305,6 +308,7 @@ For CI, write a JUnit-style report:
 
 ```powershell
 bin\Release\x64\MapWinGIS.Core.Tests.exe --gtest_output=xml:core-testresults.xml
+bin\Release\x64\MapWinGIS.Core.GdalInitialization.Tests.exe --gtest_output=xml:core-gdal-init-testresults.xml
 bin\Release\x64\MapWinGIS.ActiveX.Tests.exe --gtest_output=xml:activex-testresults.xml
 ```
 
@@ -316,7 +320,7 @@ bin\Release\x64\MapWinGIS.ActiveX.Tests.exe --gtest_output=xml:activex-testresul
 | `MwgVcpkgRoot` | resolved (see above) | vcpkg location |
 | `MwgVcpkgFeatures` | `tests` | Semicolon-separated manifest features |
 | `MwgEnableAsan` | `false` | Adds `/fsanitize=address` |
-| `MwgEnableActiveXTestHooks` | `true` | Exports test-only hooks from `MapWinGIS.ocx`. Set `false` for distributed binaries. CMake: `MWG_ENABLE_ACTIVEX_TEST_HOOKS`, which defaults to `MWG_BUILD_TESTS` |
+| `MwgEnableActiveXTestHooks` | `true` for Debug, `false` for Release | Exports test-only hooks from `MapWinGIS.ocx`. Set `false` for distributed binaries. CMake: `MWG_ENABLE_ACTIVEX_TEST_HOOKS`, which defaults to `MWG_BUILD_TESTS` |
 | `MwgVcpkgReleaseOnly` | `false` | Uses release-only vcpkg triplets (`<triplet>-release`) and a separate install tree. Non-Debug configurations only |
 | `MwgDeployRuntimeData` | `true` for Core, `false` otherwise | Copies `gdal-data` and `proj` to the output folder |
 
@@ -355,11 +359,11 @@ hardcode a Visual Studio installation path in repository files.
 
 ### Building with CMake
 
-The CMake build covers `MapWinGIS.Core.dll`, `MapWinGIS.ocx`, and both native
-GoogleTest suites. Core tests remain available when `MWG_BUILD_ACTIVEX=OFF`;
-the ActiveX suite and OCX require ActiveX to be enabled. CTest labels the
-registration-based ActiveX activation check `interactive`, so the standard
-test preset excludes it. Set
+The CMake build covers `MapWinGIS.Core.dll`, `MapWinGIS.ocx`, and all three
+native GoogleTest executables. Core tests remain available when
+`MWG_BUILD_ACTIVEX=OFF`; the ActiveX suite and OCX require ActiveX to be
+enabled. CTest labels the registration-based ActiveX activation check
+`interactive`; the standard test preset excludes it. Set
 `MWG_BUILD_SAMPLES=ON` to add the `translate` sample and, when .NET and
 PowerShell 7 are installed, targets to build and launch the C# ActiveX test
 host. The OCX needs the **C++ ATL for latest v145 build tools** component for

@@ -126,9 +126,9 @@ path, cache clearing, and attribution metadata to the one Core `MapView`.
 `IMapWinGISControlTiles2` adds provider registration, enumeration and selection,
 plus zoom restrictions without changing the original interface identity. The
 ActiveX control selects a default per-user SQLite path and draws a clickable
-OSM attribution badge after the cached or rendered layer frame. Attribution
-remains visible when tile images are hidden and is not stored in either
-renderer's cache.
+badge for the active provider's attribution after the cached or rendered layer
+frame. Attribution remains visible when tile images are hidden and is not
+stored in either renderer's cache.
 
 `MapView` owns a registry of `TileProvider` values seeded with the default
 OpenStreetMap preset. Core hosts register custom providers with
@@ -454,10 +454,10 @@ because that choice is an application policy.
 
 Rendering consumes backend-neutral input prepared from core data; neither the
 coordinator nor a backend loads datasets or implements GIS rules. For each
-visible map layer, Core sequentially reads Polygon, MultiPolygon,
-CurvePolygon, and MultiSurface features into an owned vector scene,
-linearizing curved geometries. Scene creation preserves source rings and
-rendering metadata without triangulating polygons. A caller can explicitly
+visible map layer, Core sequentially reads supported point, polyline, and
+polygon families, including multipart and curved forms, into an owned vector
+scene, linearizing curved geometries. Scene creation preserves source ranges
+and polygon rings without triangulating polygons. A caller can explicitly
 request fill-mesh preparation when a fill operation needs indexed,
 backend-neutral triangles; a polygon that cannot be triangulated keeps its
 rings and has no mesh. `ViewTransform` captures the `Viewport` once
@@ -543,9 +543,10 @@ These rendering properties are on `IMapWinGISControl2`, which derives from
 `IMapWinGISControl`. `IMapWinGISControl3` adds `ClearLayers` at DISPID 8.
 `IMapWinGISControl4` derives from `IMapWinGISControl3` and adds map navigation,
 layer count, and stable layer IDs at DISPIDs 9-17. The coclass default is
-`IMapWinGISControl5`, which derives from `IMapWinGISControl4` and adds
-asynchronous vector loading at DISPIDs 18-20. The earlier interfaces, their
-DISPIDs, and their IIDs remain unchanged.
+`IMapWinGISControl6`. `IMapWinGISControl5`, from which it derives, adds
+asynchronous vector loading at DISPIDs 18-20; `IMapWinGISControl6` adds
+`MouseMode` at DISPID 21. The earlier interfaces, their DISPIDs, and their IIDs
+remain unchanged.
 OpenGL capability detection checks framebuffer-object entry points, the
 maximum renderbuffer size, and the maximum viewport dimensions at runtime;
 targets exceeding either limit use GDI. CPU staging for OpenGL readback is
@@ -611,13 +612,13 @@ with `EndLoadVectorDataset`. `CancelLoadVectorDataset` does not block. If
 cancellation is accepted before the completion event is delivered, the
 candidate is discarded and the map is unchanged. The original synchronous
 `LoadVectorDataset` and `LoadVectorDatasetEx` methods keep their behavior.
-The layer must be polygon-compatible: a dataset whose first layer has another
-geometry type fails to load and is not added, even if a later layer is
-polygonal. An empty polygon layer loads but draws nothing. The control reads
+The first layer must have point, polygon, or polyline geometry. An unsupported
+geometry family fails to load and is not added, even if a later layer is
+supported. An empty supported layer loads but draws nothing. The control reads
 and validates the candidate layer before adding it, so a rejected load cannot
-change the live viewport or schedule a fit. The control transfers the validated
-scene into `MapView`. Loading another layer and drawing the first frame reuse
-the prepared geometry of existing layers.
+change the live viewport or schedule a fit. The control transfers the
+validated scene into `MapView`. Loading another layer and drawing the first
+frame reuse the prepared geometry of existing layers.
 `LayerLoaded` reports whether the map has any layer, `LayerCount` reports its
 current layer total, and `FeatureCount` is the cached total over all loaded
 layers. The control updates the total after a successful load and resets it on
@@ -630,12 +631,13 @@ COM property reads do not scan datasets or rebuild the scene. `FitToMap`,
 `ZoomToLayer`, `ZoomIn`, `ZoomOut`, `ZoomAt`, and `Pan` forward navigation to
 the control's one `MapView` and request a redraw only when its view changes.
 Each successful load still fits the view to the combined map extent. Raster
-layers and other geometry types are not rendered. Hosts can use
+layers and geometry outside the supported point, polyline, and polygon
+families are not rendered. Hosts can use
 `IMapWinGISControlProjection` to reproject a loaded layer for display. This
 operation does not change the source dataset.
 
 For direct `CreateVectorRenderScene` and `CreateMapRenderScene` calls, Core
-prepares and retains the complete supported polygon scene in memory. `MapView`
+prepares and retains the complete supported vector scene in memory. `MapView`
 instead applies a padded visible-extent spatial filter to
 automatically prepared layers when the driver reports
 `OLCFastSpatialFilter`, while a caller-supplied prepared scene remains
@@ -676,14 +678,17 @@ each polygon. Both backends read the flat buffers directly. Triangulation
 accepts a view without reconstructing nested vectors. Standalone `Polygon`
 and `Ring` types remain available for caller-created triangulation input.
 
-There is no tiling or paging. GDI skips a layer whose device coordinates
-exceed its range. It clips drawing to the requested target rectangle and the
-host's existing clip region, then restores the device context. Fill
-triangulation runs when scene preparation explicitly requests it, during
-background preparation for the control, or when an explicit OpenGL draw first
-needs a missing mesh. View changes inside the scene's processing
-margin and redraws reuse retained meshes; changes outside the margin replace
-the affected scene and its backend mesh entry. The opt-in
+There is no vector tiling or paging. The separate OSM/custom raster-tile path
+described above caches and draws background tiles. GDI clips polygons and
+polylines to the supplied target bounds before conversion to device
+coordinates, while points are converted and then culled. Final drawing
+remains subject to the host's device-context clip region, and the control
+restores the saved device context afterward. Fill triangulation runs when scene
+preparation explicitly requests it, during background preparation for the
+control, or when an explicit OpenGL draw first needs a missing mesh. View
+changes inside the scene's processing margin and
+redraws reuse retained meshes; changes outside the margin replace the affected
+scene and its backend mesh entry. The opt-in
 rendering baseline (see [TESTING.md](TESTING.md#rendering-performance-baseline))
 tracks scene preparation, mesh storage, and backend frame costs on both a
 convex grid and a complex mix of concave, holed multipart, and many-vertex
@@ -699,7 +704,6 @@ and Release on Win32 and x64 in an interactive desktop session.
 Core navigation on the shared `MapView` (zoom to map and layer, zoom in and
 out, anchored zoom, and pan) is exposed through `IMapWinGISControl4`; the
 ActiveX control also supports left-button drag panning and cursor-anchored
-wheel zoom. Deep zoom can push a layer past the GDI coordinate range until
-clipping exists. Measure scene preparation with representative datasets
-before adding caching, paging, or broader OpenGL geometry support.
+wheel zoom. Measure scene preparation with representative datasets before
+adding caching, paging, or broader OpenGL geometry support.
 OpenCL and full MapWinGIS 5 API parity remain deferred.

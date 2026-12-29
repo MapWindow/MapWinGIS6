@@ -32,6 +32,7 @@ bin\Debug\x64\MapWinGIS.Core.Tests.exe
 bin\Debug\x64\MapWinGIS.Core.GdalInitialization.Tests.exe
 bin\Debug\x64\MapWinGIS.ActiveX.Tests.exe
 bin\Release\x64\MapWinGIS.Core.Tests.exe --gtest_output=xml:testresults.xml   # CI
+bin\Release\x64\MapWinGIS.Core.GdalInitialization.Tests.exe --gtest_output=xml:gdal-initialization-testresults.xml
 bin\Release\x64\MapWinGIS.ActiveX.Tests.exe --gtest_output=xml:activex-testresults.xml
 ```
 
@@ -40,8 +41,8 @@ up automatically).
 
 ### CMake and CTest
 
-CTest discovers individual cases from both native suites. Core tests remain
-available when `MWG_BUILD_ACTIVEX` is disabled:
+CTest discovers individual cases from all enabled native test suites. Core
+tests remain available when `MWG_BUILD_ACTIVEX` is disabled:
 
 ```powershell
 cmake --preset x64-debug

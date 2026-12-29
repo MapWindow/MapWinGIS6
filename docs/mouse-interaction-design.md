@@ -30,9 +30,10 @@ on mouse press, accepts Space through both window messages and
 focus loss. Cached monochrome cursors provide open and closed hands and
 zoom-in and zoom-out magnifiers, with system-cursor fallbacks.
 
-A new derived automation interface adds `MouseMode` without altering published
-interfaces or their DISPIDs. Its getter reports the selected mode; invalid and
-reserved modes are rejected. Only Pan, ZoomIn and ZoomOut are exposed as usable.
+The default `IMapWinGISControl6` automation interface derives from the previous
+contract and adds `MouseMode` without altering published interfaces or their
+DISPIDs. Its getter reports the selected mode; invalid and reserved modes are
+rejected. Only Pan, ZoomIn and ZoomOut are exposed as usable.
 
 Controller tests cover threshold, gesture cancellation, overrides and mode
 changes independently of Windows. ActiveX tests cover interface discovery,

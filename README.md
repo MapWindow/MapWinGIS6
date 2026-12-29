@@ -137,20 +137,23 @@ CTest runs the CMake-built test cases:
 ctest --preset x64-debug
 ```
 
-CTest discovers both native suites when ActiveX is enabled. Core tests remain
-available when configuring with `-DMWG_BUILD_ACTIVEX=OFF`.
+CTest discovers both Core test executables and, when ActiveX is enabled, the
+ActiveX test executable. Core tests remain available when configuring with
+`-DMWG_BUILD_ACTIVEX=OFF`.
 
 For the legacy MSBuild build, run its test executables from the repository root:
 
 ```powershell
 bin\Debug\x64\MapWinGIS.Core.Tests.exe
+bin\Debug\x64\MapWinGIS.Core.GdalInitialization.Tests.exe
 bin\Debug\x64\MapWinGIS.ActiveX.Tests.exe
 ```
 
 Visual Studio's CMake project exposes discovered tests in Test Explorer. The
 legacy `.slnx` tests also remain available through Test Explorer. For a legacy
 Release build, run
-`bin\Release\x64\MapWinGIS.Core.Tests.exe` and
+`bin\Release\x64\MapWinGIS.Core.Tests.exe`,
+`bin\Release\x64\MapWinGIS.Core.GdalInitialization.Tests.exe`, and
 `bin\Release\x64\MapWinGIS.ActiveX.Tests.exe`.
 
 For additional configurations, dependency features, and troubleshooting, see

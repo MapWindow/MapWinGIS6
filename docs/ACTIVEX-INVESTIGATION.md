@@ -1,25 +1,26 @@
 # ActiveX and Rendering Investigation
 
-Phase 0 findings for the ActiveX Control and Modern Rendering Architecture
-plan. These findings describe the current code and the MapWinGIS 5 reference;
-they do not define the final architecture.
+Historical Phase 0 findings for the ActiveX Control and Modern Rendering
+Architecture plan. This file preserves the pre-implementation evidence and
+decisions. It describes the code as it existed before the ActiveX rendering
+work; see [ARCHITECTURE.md](ARCHITECTURE.md) and [BUILDING.md](BUILDING.md) for
+the implemented state.
 
-## What exists
+## What existed
 
-`MapWinGIS.Core.dll` is a native C++20 DLL with GDAL setup and execution support
-and OGR-backed vector dataset and layer access. The solution contains the Core
-and ActiveX projects and the GoogleTest project; Core has no COM, ATL, MFC, or
-rendering dependency.
+At Phase 0, `MapWinGIS.Core.dll` was a native C++20 DLL with GDAL setup and
+execution support and OGR-backed vector dataset and layer access. Core had no
+COM, ATL, MFC, or rendering dependency.
 
-The public vector API can open a dataset, enumerate layers, inspect extents
-and attributes, and read feature geometry as WKT. It has no map/layer state
-model, raster-layer API, coordinate-level geometry API, or renderer. Tests can
-create a raster directly with GDAL, but this is test fixture code rather than
-a core raster API. GDAL must be initialized through `GdalEnvironment`.
+The public vector API could open a dataset, enumerate layers, inspect extents
+and attributes, and read feature geometry as WKT. It had no map/layer state
+model, raster-layer API, coordinate-level geometry API, or renderer. Tests
+could create a raster directly with GDAL, but this was test fixture code rather
+than a core raster API. GDAL had to be initialized through `GdalEnvironment`.
 
-The build already defines Debug and Release for Win32 and x64 and uses vcpkg
-for GDAL, GEOS, and GoogleTest. Pull requests build and test Debug and full-driver
-Release for x64. Pushes to `main` also cover Win32.
+The build already defined Debug and Release for Win32 and x64 and used vcpkg
+for GDAL, GEOS, and GoogleTest. Pull requests built and tested Debug and
+full-driver Release for x64. Pushes to `main` also covered Win32.
 
 ## MapWinGIS 5 reference
 
@@ -43,7 +44,7 @@ the control derives from `COleControl`. Do not copy its project settings
 without reconciling that configuration against the chosen modern COM
 implementation.
 
-## Gaps and implementation path
+## Gaps and implementation path at Phase 0
 
 The first map-rendering slice can reuse `VectorDataset`, `VectorLayer`, GDAL
 initialization, and the generated vector fixtures. It still needs a map model
@@ -62,9 +63,7 @@ control in a supported host, resize/repaint/cleanup behavior is covered, and a
 rendering test draws a real vector fixture. Complete these checks before
 starting OpenGL work.
 
-The plan establishes that COM belongs outside the core and that OpenGL and
-CPU rendering need a replaceable boundary. It does not settle whether the
-new control should use ATL or MFC, or which legacy dispatch members should be
-implemented first. Those choices must be made explicitly before adding the
-ActiveX project or publishing compatible COM interfaces; the investigation
-does not assume either from the legacy source.
+The implemented result kept COM outside Core, used static ATL for the control,
+and introduced replaceable GDI and OpenGL backends. The current automation
+surface, map state, supported geometry, and validation paths are documented in
+[ARCHITECTURE.md](ARCHITECTURE.md).
