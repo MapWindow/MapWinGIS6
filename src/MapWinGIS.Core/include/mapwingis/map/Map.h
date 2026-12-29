@@ -68,8 +68,10 @@ namespace mwg
 
     /// Describes a layer change raised after the map has committed it.
     ///
-    /// Unused arguments are set to 0 or false. Positions are 0-based and
-    /// position 0 is the bottom layer.
+    /// Added uses newPosition, Removed uses oldPosition, Moved uses both
+    /// positions, VisibilityChanged uses visible, and the other types do not
+    /// use those fields. Positions are 0-based and position 0 is the bottom
+    /// layer.
     struct MapLayerChange
     {
         MapLayerChangeType type;
@@ -218,8 +220,8 @@ namespace mwg
         /// has no layer with this identity.
         [[nodiscard]] std::optional<int> LayerPosition(LayerId id) const noexcept;
 
-        /// Shows or hides a layer. Returns false when the map has no layer
-        /// with this identity.
+        /// Shows or hides a layer. Returns false when the map has no such
+        /// layer or the visibility is already the requested value.
         bool SetLayerVisible(LayerId id, bool visible) noexcept;
 
         /// Overrides the map-level display name without changing the source.
@@ -232,6 +234,7 @@ namespace mwg
         /// successful operation, in call order. The map is not thread-safe.
         /// Observer exceptions cannot escape into the map operation. Reentrant
         /// map mutation, subscription, and unsubscription are unsupported.
+        /// \throws InvalidArgument when observer is empty.
         /// \throws CoreError when the observer identity space is exhausted.
         [[nodiscard]] MapLayerChangeObserverId AddLayerChangeObserver(
             MapLayerChangeObserver observer);

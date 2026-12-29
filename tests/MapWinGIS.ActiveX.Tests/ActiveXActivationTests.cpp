@@ -3418,6 +3418,112 @@ TEST_F(ActiveXMapTest, ExposesLayerManagementMetadataMutationsAndEvents)
             {1, 1}, {2, 2}, {0, 0}}));
 }
 
+TEST_F(ActiveXMapTest, DeliversReentrantLayerChangesToAllSinksInOrder)
+{
+    GdalEventSubscription first(_control.Get());
+    GdalEventSubscription second(_control.Get());
+    ASSERT_EQ(first.Result(), S_OK);
+    ASSERT_EQ(second.Result(), S_OK);
+
+    struct RenameOnAdd final
+    {
+        IMapWinGISControl7* control = nullptr;
+        HRESULT result = S_OK;
+        bool renamed = false;
+
+        static HRESULT Observe(
+            void* const context,
+            const DISPID eventId) noexcept
+        {
+            auto& observation = *static_cast<RenameOnAdd*>(context);
+            if (eventId != 3 || observation.renamed)
+            {
+                return S_OK;
+            }
+            observation.renamed = true;
+            LONGLONG layerId = 0;
+            observation.result = observation.control->GetLayerId(0, &layerId);
+            if (FAILED(observation.result))
+            {
+                return observation.result;
+            }
+            observation.result = observation.control->SetLayerName(
+                layerId,
+                ATL::CComBSTR(L"Renamed during event"));
+            return observation.result;
+        }
+    };
+
+    ComPtr<IMapWinGISControl7> control;
+    ASSERT_EQ(_control.As(&control), S_OK);
+    RenameOnAdd observation{control.Get()};
+    first.Sink()->SetLayerEventCallback(
+        &RenameOnAdd::Observe,
+        &observation);
+
+    ASSERT_EQ(LoadRectangles({{0, 0, 1, 1}}), S_OK);
+    EXPECT_EQ(observation.result, S_OK);
+    EXPECT_TRUE(observation.renamed);
+
+    const auto firstEvents = first.Sink()->LayerEvents();
+    const auto secondEvents = second.Sink()->LayerEvents();
+    ASSERT_EQ(firstEvents.size(), 2U);
+    ASSERT_EQ(secondEvents.size(), 2U);
+    EXPECT_EQ(firstEvents[0].eventId, 3);
+    EXPECT_EQ(firstEvents[1].eventId, 7);
+    EXPECT_EQ(secondEvents[0].eventId, 3);
+    EXPECT_EQ(secondEvents[1].eventId, 7);
+}
+
+TEST_F(ActiveXMapTest, FailedNestedLoadPreservesOuterLayerAddedEvent)
+{
+    class NestedLoadSink final :
+        public Microsoft::WRL::RuntimeClass<
+            Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+            IAdviseSink>
+    {
+    public:
+        void STDMETHODCALLTYPE OnDataChange(FORMATETC*, STGMEDIUM*) override {}
+        void STDMETHODCALLTYPE OnViewChange(DWORD, LONG) override
+        {
+            ++changes;
+            if (changes == 1)
+            {
+                nestedResult = control->LoadVectorDataset(nullptr);
+            }
+        }
+        void STDMETHODCALLTYPE OnRename(IMoniker*) override {}
+        void STDMETHODCALLTYPE OnSave() override {}
+        void STDMETHODCALLTYPE OnClose() override {}
+
+        IMapWinGISControl* control = nullptr;
+        HRESULT nestedResult = S_OK;
+        int changes = 0;
+    };
+
+    GdalEventSubscription events(_control.Get());
+    ASSERT_EQ(events.Result(), S_OK);
+    const auto sink = Microsoft::WRL::Make<NestedLoadSink>();
+    ASSERT_NE(sink, nullptr);
+    sink->control = _control.Get();
+    ASSERT_EQ(_viewObject->SetAdvise(
+        DVASPECT_CONTENT,
+        0,
+        sink.Get()), S_OK);
+
+    ASSERT_EQ(LoadRectangles({{0, 0, 1, 1}}), S_OK);
+    EXPECT_EQ(sink->nestedResult, E_INVALIDARG);
+    EXPECT_EQ(sink->changes, 1);
+    const auto layerEvents = events.Sink()->LayerEvents();
+    ASSERT_EQ(layerEvents.size(), 1U);
+    EXPECT_EQ(layerEvents[0].eventId, 3);
+
+    ASSERT_EQ(_viewObject->SetAdvise(
+        DVASPECT_CONTENT,
+        0,
+        nullptr), S_OK);
+}
+
 TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
 {
     ComPtr<IMapWinGISControl> first;

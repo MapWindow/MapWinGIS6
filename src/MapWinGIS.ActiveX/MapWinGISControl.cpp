@@ -591,18 +591,43 @@ void CMapWinGISControl::QueueLayerChange(
 
 void CMapWinGISControl::FlushLayerChanges() noexcept
 {
-    std::vector<mwg::MapLayerChange> changes;
-    changes.swap(_pendingLayerChanges);
-    ATL::CComPtr<CMapWinGISControl> lifetime(this);
-    for (const mwg::MapLayerChange& change : changes)
+    // Host callbacks can release the final reference. This method must be the
+    // last control operation at each call site before returning.
+    if (_flushingLayerChanges)
     {
-        DispatchLayerChange(change);
+        return;
+    }
+
+    ATL::CComPtr<CMapWinGISControl> lifetime(this);
+    _flushingLayerChanges = true;
+    struct FlushGuard final
+    {
+        bool& flushing;
+
+        ~FlushGuard()
+        {
+            flushing = false;
+        }
+    } flushGuard{_flushingLayerChanges};
+
+    while (!_pendingLayerChanges.empty())
+    {
+        std::vector<mwg::MapLayerChange> changes;
+        changes.swap(_pendingLayerChanges);
+        for (const mwg::MapLayerChange& change : changes)
+        {
+            DispatchLayerChange(change);
+        }
     }
 }
 
-void CMapWinGISControl::DiscardLayerChanges() noexcept
+void CMapWinGISControl::DiscardLayerChanges(
+    const std::size_t firstChange) noexcept
 {
-    _pendingLayerChanges.clear();
+    if (firstChange < _pendingLayerChanges.size())
+    {
+        _pendingLayerChanges.resize(firstChange);
+    }
 }
 
 STDMETHODIMP CMapWinGISControl::Load(IStream* stream)
@@ -3169,7 +3194,6 @@ void CMapWinGISControl::CompleteVectorLoad(
 void CMapWinGISControl::CompleteVectorLoad(
     const std::uint64_t operationId) noexcept
 {
-    DiscardLayerChanges();
     const auto found = _vectorLoadOperations.find(operationId);
     if (found == _vectorLoadOperations.end())
     {
@@ -3194,6 +3218,7 @@ void CMapWinGISControl::CompleteVectorLoad(
         }
     } ownerFinalization{state->ownerFinalized};
 
+    const std::size_t firstPendingChange = _pendingLayerChanges.size();
     mwg::activex::GdalOperationSnapshot result;
     try
     {
@@ -3262,6 +3287,20 @@ void CMapWinGISControl::CompleteVectorLoad(
             throw;
         }
 
+        try
+        {
+            if (!_layerFeatureCounts.emplace(
+                    id.value, state->featureCount).second)
+            {
+                throw mwg::CoreError(
+                    "The committed layer feature count already exists.");
+            }
+        }
+        catch (...)
+        {
+            (void)_view.RollbackLayerAdd(id, previousProjection);
+            throw;
+        }
         _featureCount += state->featureCount;
         state->layerId = convertedId;
         state->committed = true;
@@ -3273,7 +3312,7 @@ void CMapWinGISControl::CompleteVectorLoad(
     }
     catch (const std::bad_alloc&)
     {
-        DiscardLayerChanges();
+        DiscardLayerChanges(firstPendingChange);
         result.succeeded = false;
         result.cancelled = false;
         result.summary.clear();
@@ -3301,7 +3340,7 @@ void CMapWinGISControl::CompleteVectorLoad(
     }
     catch (const std::exception& exception)
     {
-        DiscardLayerChanges();
+        DiscardLayerChanges(firstPendingChange);
         result.succeeded = false;
         result.cancelled = false;
         try
@@ -3329,7 +3368,7 @@ void CMapWinGISControl::CompleteVectorLoad(
     }
     catch (...)
     {
-        DiscardLayerChanges();
+        DiscardLayerChanges(firstPendingChange);
         result.succeeded = false;
         result.cancelled = false;
         try
@@ -3363,7 +3402,7 @@ HRESULT CMapWinGISControl::LoadVectorDatasetImpl(
     LONGLONG* layerId,
     REFIID sourceIid)
 {
-    DiscardLayerChanges();
+    const std::size_t firstPendingChange = _pendingLayerChanges.size();
     if (path == nullptr)
     {
         return SetControlComErrorInfo("The dataset path is null.", sourceIid, E_INVALIDARG);
@@ -3401,7 +3440,7 @@ HRESULT CMapWinGISControl::LoadVectorDatasetImpl(
         if (layerId != nullptr && FAILED(CopyLayerId(id, &convertedId)))
         {
             (void)_view.RollbackLayerAdd(id, previousProjection);
-            DiscardLayerChanges();
+            DiscardLayerChanges(firstPendingChange);
             return SetControlComErrorInfo("The layer ID could not be represented as a COM integer.", sourceIid, E_UNEXPECTED);
         }
         try
@@ -3415,6 +3454,20 @@ HRESULT CMapWinGISControl::LoadVectorDatasetImpl(
             throw;
         }
 
+        try
+        {
+            if (!_layerFeatureCounts.emplace(
+                    id.value, prepared.featureCount).second)
+            {
+                throw mwg::CoreError(
+                    "The committed layer feature count already exists.");
+            }
+        }
+        catch (...)
+        {
+            (void)_view.RollbackLayerAdd(id, previousProjection);
+            throw;
+        }
         _featureCount += prepared.featureCount;
         if (layerId != nullptr)
         {
@@ -3428,17 +3481,17 @@ HRESULT CMapWinGISControl::LoadVectorDatasetImpl(
     }
     catch (const std::bad_alloc&)
     {
-        DiscardLayerChanges();
+        DiscardLayerChanges(firstPendingChange);
         return SetControlComErrorInfo("Out of memory while loading the vector dataset.", sourceIid, E_OUTOFMEMORY);
     }
     catch (const std::exception& exception)
     {
-        DiscardLayerChanges();
+        DiscardLayerChanges(firstPendingChange);
         return SetControlComErrorInfo(exception.what(), sourceIid, E_FAIL);
     }
     catch (...)
     {
-        DiscardLayerChanges();
+        DiscardLayerChanges(firstPendingChange);
         return SetControlComErrorInfo("An unexpected error occurred while loading the vector dataset.", sourceIid, E_UNEXPECTED);
     }
 }
@@ -3448,6 +3501,7 @@ STDMETHODIMP CMapWinGISControl::ClearLayers()
     if (_view.ClearLayers())
     {
         _featureCount = 0;
+        _layerFeatureCounts.clear();
         InvalidateLayerCache();
         FireViewChange();
     }
@@ -3704,7 +3758,15 @@ STDMETHODIMP CMapWinGISControl::RemoveLayer(const LONGLONG layerId)
 
     try
     {
-        const std::int64_t removedFeatureCount = layer->Source().FeatureCount();
+        const auto featureCount = _layerFeatureCounts.find(id.value);
+        if (featureCount == _layerFeatureCounts.end())
+        {
+            return SetControlComErrorInfo(
+                "The committed layer feature count was not found.",
+                IID_IMapWinGISControl7,
+                E_UNEXPECTED);
+        }
+        const LONGLONG removedFeatureCount = featureCount->second;
         if (!_view.RemoveLayer(id))
         {
             return SetControlComErrorInfo(
@@ -3714,8 +3776,9 @@ STDMETHODIMP CMapWinGISControl::RemoveLayer(const LONGLONG layerId)
         }
         _featureCount = (std::max)(
             0LL,
-            _featureCount - static_cast<LONGLONG>(removedFeatureCount));
-        _renderer.InvalidateSceneCache();
+            _featureCount - removedFeatureCount);
+        _layerFeatureCounts.erase(featureCount);
+        _renderer.InvalidateLayerSceneCache(id);
         InvalidateLayerCache();
         FireViewChange();
         FlushLayerChanges();
@@ -3768,7 +3831,6 @@ STDMETHODIMP CMapWinGISControl::MoveLayer(
     {
         if (_view.MoveLayer(id, static_cast<int>(newPosition)))
         {
-            _renderer.InvalidateSceneCache();
             InvalidateLayerCache();
             FireViewChange();
             FlushLayerChanges();

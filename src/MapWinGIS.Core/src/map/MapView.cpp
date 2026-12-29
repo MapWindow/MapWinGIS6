@@ -271,9 +271,7 @@ namespace mwg
                 }
                 catch (const std::exception& error)
                 {
-                    ReportDiagnosticFailure(
-                        std::string("Map view layer change observer failed: ") +
-                        error.what());
+                    ReportDiagnosticFailure(error.what());
                 }
                 catch (...)
                 {
@@ -762,12 +760,10 @@ namespace mwg
     bool MapView::RemoveLayer(const LayerId id) noexcept
     {
         const std::optional<int> oldPosition = _impl->_map.LayerPosition(id);
-        if (!_impl->_map.RemoveLayer(id))
+        if (!RemoveLayerWithoutNotification(id))
         {
             return false;
         }
-        _impl->_layerScenes.erase(id);
-        _impl->_sceneStale = true;
         _impl->NotifyLayerChange({
             MapLayerChangeType::Removed,
             id,
@@ -799,7 +795,7 @@ namespace mwg
         const LayerId id,
         const std::optional<mwg::Projection>& previousProjection)
     {
-        if (!RemoveLayer(id))
+        if (_impl->_map.FindLayer(id) == nullptr)
         {
             return false;
         }
@@ -812,6 +808,18 @@ namespace mwg
         {
             _impl->_map.ClearProjection();
         }
+        return RemoveLayerWithoutNotification(id);
+    }
+
+    bool MapView::RemoveLayerWithoutNotification(
+        const LayerId id) noexcept
+    {
+        if (!_impl->_map.RemoveLayer(id))
+        {
+            return false;
+        }
+        _impl->_layerScenes.erase(id);
+        _impl->_sceneStale = true;
         return true;
     }
 

@@ -349,7 +349,7 @@ namespace mwg
 
         if ((*layer)->_impl->_visible == visible)
         {
-            return true;
+            return false;
         }
         (*layer)->_impl->_visible = visible;
         _impl->Notify({

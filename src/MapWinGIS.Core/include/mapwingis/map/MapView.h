@@ -221,8 +221,18 @@ namespace mwg
         /// \throws InvalidArgument when name is empty.
         bool SetLayerName(LayerId id, std::string name);
 
+        /// Adds an observer and returns its subscription identity.
+        /// Notifications run synchronously on the mutating thread after one
+        /// successful operation, in call order. The view is not thread-safe.
+        /// Observer exceptions cannot escape into the view operation.
+        /// Reentrant mutation, subscription, and unsubscription are unsupported.
+        /// \throws InvalidArgument when observer is empty.
+        /// \throws CoreError when the observer identity space is exhausted.
         [[nodiscard]] MapLayerChangeObserverId AddLayerChangeObserver(
             MapLayerChangeObserver observer);
+        /// Removes one observer. Returns false for an unknown identity.
+        /// This operation is subject to the same thread-safety and reentrancy
+        /// restrictions as AddLayerChangeObserver.
         bool RemoveLayerChangeObserver(MapLayerChangeObserverId observerId) noexcept;
 
         /// Changes one layer's display-only projection and invalidates only
@@ -324,6 +334,7 @@ namespace mwg
         LayerId AddLayerWithoutNotification(
             std::shared_ptr<VectorDataset> dataset,
             int layerIndex);
+        bool RemoveLayerWithoutNotification(LayerId id) noexcept;
 
         /// Clears a pending fit when changed is true and returns changed.
         bool ViewChanged(bool changed) noexcept;

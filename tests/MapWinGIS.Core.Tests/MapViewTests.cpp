@@ -357,6 +357,12 @@ TEST_F(MapViewTest, FailedInitialAddRestoresProjectionForTheNextLayer)
     driver.failExtent = true;
     MapView view;
     ASSERT_TRUE(view.Resize(200, 100));
+    std::vector<MapLayerChange> changes;
+    (void)view.AddLayerChangeObserver(
+        [&](const MapLayerChange& change)
+        {
+            changes.push_back(change);
+        });
 
     const GdalEnvironment::QuietScope quiet;
     EXPECT_THROW(
@@ -365,6 +371,7 @@ TEST_F(MapViewTest, FailedInitialAddRestoresProjectionForTheNextLayer)
         CoreError);
     EXPECT_EQ(view.GetMap().LayerCount(), 0);
     EXPECT_FALSE(view.GetMap().Projection().has_value());
+    EXPECT_TRUE(changes.empty());
 
     const std::shared_ptr<VectorDataset> projected =
         VectorDataset::Open(MakeSampleShapefile(_directory.Path()));

@@ -324,7 +324,7 @@ public:
     void DispatchLayerChange(const mwg::MapLayerChange& change) noexcept;
     void QueueLayerChange(const mwg::MapLayerChange& change) noexcept;
     void FlushLayerChanges() noexcept;
-    void DiscardLayerChanges() noexcept;
+    void DiscardLayerChanges(std::size_t firstChange = 0) noexcept;
     HRESULT OnDraw(ATL_DRAWINFO& drawInfo);
     ~CMapWinGISControl();
 
@@ -402,6 +402,7 @@ private:
     mwg::MapView _view;
     mwg::activex::MapInteractionController _interaction;
     LONGLONG _featureCount = 0;
+    std::unordered_map<std::uint64_t, LONGLONG> _layerFeatureCounts;
     mwg::activex::FrameBuffer _frameBuffer;
     mwg::activex::FrameBuffer _layerCache;
     mwg::Viewport _layerCacheViewport;
@@ -424,6 +425,7 @@ private:
     mwg::activex::GdalEventSource _gdalEvents;
     mwg::MapLayerChangeObserverId _layerChangeObserverId = 0;
     std::vector<mwg::MapLayerChange> _pendingLayerChanges;
+    bool _flushingLayerChanges = false;
     std::unordered_map<
         std::uint64_t,
         std::shared_ptr<VectorLoadState>> _vectorLoadOperations;

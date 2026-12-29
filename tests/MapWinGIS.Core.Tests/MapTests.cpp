@@ -337,11 +337,13 @@ TEST_F(MapTest, DoesNotPublishChangesForFailedOrNoOpOperations)
     {
         changes.push_back(change);
     });
-    (void)_map.AddLayer(OpenRectangles({{0, 0, 1, 1}}));
+    const LayerId existing =
+        _map.AddLayer(OpenRectangles({{0, 0, 1, 1}}));
     changes.clear();
 
     EXPECT_FALSE(_map.RemoveLayer(LayerId{42}));
-    EXPECT_TRUE(_map.SetLayerVisible(LayerId{42}, false) == false);
+    EXPECT_FALSE(_map.SetLayerVisible(LayerId{42}, false));
+    EXPECT_FALSE(_map.SetLayerVisible(existing, true));
     EXPECT_FALSE(_map.SetLayerName(LayerId{42}, "Missing"));
     EXPECT_FALSE(_map.MoveLayer(LayerId{42}, 0));
     EXPECT_TRUE(changes.empty());
