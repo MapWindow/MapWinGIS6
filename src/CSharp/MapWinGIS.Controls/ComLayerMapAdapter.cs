@@ -11,6 +11,7 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
 {
     private readonly ISynchronizeInvoke _synchronize;
     private readonly IComponent? _mapOwner;
+    private readonly object _automation;
     private readonly IMapWinGISControl7 _control;
     private readonly IConnectionPoint _connectionPoint;
     private readonly ComEventSink _eventSink;
@@ -20,12 +21,12 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
     public ComLayerMapAdapter(object map, ISynchronizeInvoke synchronize)
     {
         _synchronize = synchronize;
-        object automation = ResolveAutomationObject(map);
-        _control = automation as IMapWinGISControl7 ??
+        _automation = ResolveAutomationObject(map);
+        _control = _automation as IMapWinGISControl7 ??
             throw new ArgumentException(
                 "The map does not expose IMapWinGISControl7.",
                 nameof(map));
-        var container = automation as IConnectionPointContainer ??
+        var container = _automation as IConnectionPointContainer ??
             throw new ArgumentException(
                 "The map does not expose an ActiveX connection point.",
                 nameof(map));
@@ -44,6 +45,9 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
     public event EventHandler? LayersChanged;
 
     public event EventHandler? MapDisposed;
+
+    public bool IsBoundTo(object map) =>
+        ReferenceEquals(_automation, ResolveAutomationObject(map));
 
     public IReadOnlyList<MapLayer> GetLayers()
     {
@@ -119,7 +123,8 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
         {
             _connectionPoint.Unadvise(_eventCookie);
         }
-        catch (COMException ex)
+        catch (Exception ex) when (
+            ex is COMException or InvalidComObjectException or ObjectDisposedException)
         {
             Trace.TraceWarning($"The map event sink could not be detached: {ex.Message}");
         }

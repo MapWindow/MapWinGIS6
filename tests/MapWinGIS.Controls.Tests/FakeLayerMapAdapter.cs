@@ -55,10 +55,31 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
 
     public int ZoomCalls { get; private set; }
 
-    public IReadOnlyList<MapLayer> GetLayers() => _layers.OrderBy(layer => layer.Position).ToArray();
+    public int GetLayersCalls { get; private set; }
+
+    public int LastGetLayersThreadId { get; private set; }
+
+    public bool ThrowOnGetLayers { get; set; }
+
+    public bool ThrowOnCommands { get; set; }
+
+    public bool ThrowOnDispose { get; set; }
+
+    public IReadOnlyList<MapLayer> GetLayers()
+    {
+        GetLayersCalls++;
+        LastGetLayersThreadId = Environment.CurrentManagedThreadId;
+        if (ThrowOnGetLayers)
+        {
+            throw new System.Runtime.InteropServices.COMException("Refresh failed.");
+        }
+
+        return _layers.OrderBy(layer => layer.Position).ToArray();
+    }
 
     public void SetLayerVisible(long layerId, bool visible)
     {
+        ThrowIfCommandFailure();
         SetVisibleCalls++;
         SetVisible(layerId, visible);
         RaiseLayersChanged();
@@ -66,6 +87,7 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
 
     public void SetLayerName(long layerId, string name)
     {
+        ThrowIfCommandFailure();
         RenameCalls++;
         Rename(layerId, name);
         RaiseLayersChanged();
@@ -73,6 +95,7 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
 
     public void MoveLayer(long layerId, int newPosition)
     {
+        ThrowIfCommandFailure();
         MoveCalls++;
         Move(layerId, newPosition);
         RaiseLayersChanged();
@@ -80,6 +103,7 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
 
     public void RemoveLayer(long layerId)
     {
+        ThrowIfCommandFailure();
         RemoveCalls++;
         _layers.RemoveAll(layer => layer.Id == layerId);
         NormalizePositions();
@@ -88,12 +112,17 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
 
     public void ZoomToLayer(long layerId)
     {
+        ThrowIfCommandFailure();
         ZoomCalls++;
     }
 
     public void Dispose()
     {
         DisposeCalls++;
+        if (ThrowOnDispose)
+        {
+            throw new InvalidOperationException("Dispose failed.");
+        }
     }
 
     public void AddLayer(MapLayer layer)
@@ -176,6 +205,14 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
     }
 
     private MapLayer Find(long layerId) => _layers.Single(layer => layer.Id == layerId);
+
+    private void ThrowIfCommandFailure()
+    {
+        if (ThrowOnCommands)
+        {
+            throw new System.Runtime.InteropServices.COMException("Command failed.");
+        }
+    }
 
     private void Replace(long layerId, Func<MapLayer, MapLayer> replacement)
     {

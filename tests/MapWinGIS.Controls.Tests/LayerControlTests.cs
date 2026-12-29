@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 
+using System.Runtime.InteropServices;
+
 namespace MapWinGIS.Controls.Tests;
 
 [TestClass]
 [DoNotParallelize]
 public sealed class LayerControlTests
 {
+    [STATestMethod]
+    public void ConstructionCreatesUiHandleBeforeAdapterSubscriptions()
+    {
+        using var control = new LayerControl();
+
+        Assert.IsTrue(control.IsHandleCreated);
+    }
+
     [STATestMethod]
     public void AttachDisplaysPreExistingLayersWithTopLayerFirst()
     {
@@ -39,6 +49,7 @@ public sealed class LayerControlTests
         map.Move(1, 2);
         map.SetVisible(2, false);
         map.RaiseLayersChanged();
+        PumpUi(() => control.DisplayedLayers.Count == 3);
 
         Assert.AreEqual(1, control.SelectedLayer?.Id);
         Assert.AreEqual("Renamed", control.DisplayedLayers.Single(layer => layer.Id == 1).Name);
@@ -48,7 +59,7 @@ public sealed class LayerControlTests
     }
 
     [STATestMethod]
-    public void ControlCommandsUpdateMapWithoutReentrantCalls()
+    public void UiHandlersUpdateMapWithoutReentrantCalls()
     {
         var map = new FakeLayerMapAdapter(
             Layer(1, "One", 0),
@@ -56,18 +67,23 @@ public sealed class LayerControlTests
         using var control = new LayerControl();
         control.AttachAdapterForTesting(map);
 
-        control.SetLayerVisibleForTesting(1, false);
-        control.RenameLayerForTesting(1, "Renamed");
-        control.MoveLayerForTesting(1, 1);
-        control.RemoveLayerForTesting(2);
+        control.SetLayerVisibleThroughUiForTesting(1, false);
+        control.RenameLayerThroughUiForTesting(1, "Renamed");
+        control.SelectLayerForTesting(1);
+        control.ClickMoveUpForTesting();
+        control.ClickZoomForTesting();
+        control.SelectLayerForTesting(2);
+        control.ClickRemoveForTesting();
+        PumpUi(() => control.DisplayedLayers.Count == 1);
 
         Assert.AreEqual(1, map.SetVisibleCalls);
         Assert.AreEqual(1, map.RenameCalls);
         Assert.AreEqual(1, map.MoveCalls);
         Assert.AreEqual(1, map.RemoveCalls);
+        Assert.AreEqual(1, map.ZoomCalls);
         Assert.AreEqual("Renamed", control.DisplayedLayers.Single(layer => layer.Id == 1).Name);
         Assert.IsFalse(control.DisplayedLayers.Single(layer => layer.Id == 1).Visible);
-        Assert.AreEqual(0, control.ItemIndexForTesting(1));
+        Assert.AreEqual(0, control.DisplayedLayers.Single().Position);
     }
 
     [STATestMethod]
@@ -89,6 +105,45 @@ public sealed class LayerControlTests
         Assert.AreEqual(1, notificationCount);
         Assert.AreEqual(11, selected?.Id);
         Assert.AreEqual(3, selected?.GeometryType);
+    }
+
+    [STATestMethod]
+    public void SwitchingSelectionDoesNotReportTransientNull()
+    {
+        var map = new FakeLayerMapAdapter(
+            Layer(1, "One", 0),
+            Layer(2, "Two", 1));
+        using var control = new LayerControl();
+        var selectedIds = new List<long?>();
+        control.SelectedLayerChanged += (_, args) =>
+            selectedIds.Add(args.SelectedLayer?.Id);
+        control.AttachAdapterForTesting(map);
+
+        control.SelectLayerForTesting(1);
+        control.SelectLayerForTesting(2);
+        PumpUi(() => control.SelectedLayer?.Id == 2);
+
+        CollectionAssert.AreEqual(new long?[] { 1, 2 }, selectedIds);
+    }
+
+    [STATestMethod]
+    public void MultipatchUsesNeutralIconAndDimensionalTypesUseBaseIcons()
+    {
+        var map = new FakeLayerMapAdapter(
+            Layer(1, "PointZ", 0, geometryType: 11),
+            Layer(2, "LineM", 1, geometryType: 23),
+            Layer(3, "PolygonZ", 2, geometryType: 15),
+            Layer(4, "MultiPointM", 3, geometryType: 28),
+            Layer(31, "MultiPatch", 4, geometryType: 31));
+        using var control = new LayerControl();
+
+        control.AttachAdapterForTesting(map);
+
+        Assert.AreEqual(1, control.ItemImageIndexForTesting(1));
+        Assert.AreEqual(3, control.ItemImageIndexForTesting(2));
+        Assert.AreEqual(4, control.ItemImageIndexForTesting(3));
+        Assert.AreEqual(2, control.ItemImageIndexForTesting(4));
+        Assert.AreEqual(0, control.ItemImageIndexForTesting(31));
     }
 
     [STATestMethod]
@@ -135,6 +190,44 @@ public sealed class LayerControlTests
     }
 
     [STATestMethod]
+    public void InitialReloadFailureRollsBackBinding()
+    {
+        var map = new FakeLayerMapAdapter(Layer(1, "One", 0))
+        {
+            ThrowOnGetLayers = true
+        };
+        using var control = new LayerControl();
+
+        Assert.ThrowsExactly<COMException>(
+            () => control.AttachAdapterForTesting(map));
+
+        Assert.AreEqual(1, map.DisposeCalls);
+        Assert.AreEqual(0, map.SubscriptionCount);
+        Assert.AreEqual(0, control.DisplayedLayers.Count);
+
+        map.ThrowOnGetLayers = false;
+        control.AttachAdapterForTesting(map);
+        Assert.AreEqual(1, control.DisplayedLayers.Count);
+    }
+
+    [STATestMethod]
+    public void DetachFailureStillClearsDisplayedLayers()
+    {
+        var map = new FakeLayerMapAdapter(Layer(1, "One", 0))
+        {
+            ThrowOnDispose = true
+        };
+        var control = new LayerControl();
+        control.AttachAdapterForTesting(map);
+
+        Assert.ThrowsExactly<InvalidOperationException>(
+            () => control.Map = null);
+
+        Assert.AreEqual(0, control.DisplayedLayers.Count);
+        control.Dispose();
+    }
+
+    [STATestMethod]
     public void DisposedMapDetachesAndClearsTheControl()
     {
         var map = new FakeLayerMapAdapter(Layer(1, "One", 0));
@@ -159,9 +252,77 @@ public sealed class LayerControlTests
         control.AttachAdapterForTesting(map);
 
         map.ClearLayers();
+        PumpUi(() => control.DisplayedLayers.Count == 0);
 
         Assert.AreEqual(0, control.DisplayedLayers.Count);
         Assert.IsNull(control.SelectedLayer);
+    }
+
+    [STATestMethod]
+    public void PublicReloadFromWorkerThreadRunsOnUiThread()
+    {
+        var map = new FakeLayerMapAdapter(Layer(1, "One", 0));
+        using var control = new LayerControl();
+        control.AttachAdapterForTesting(map);
+        int uiThread = Environment.CurrentManagedThreadId;
+
+        Task.Run(control.Reload).GetAwaiter().GetResult();
+        PumpUi(() => map.GetLayersCalls == 2);
+
+        Assert.AreEqual(uiThread, map.LastGetLayersThreadId);
+    }
+
+    [STATestMethod]
+    public void MultipleLayerEventsCoalesceIntoOneRefresh()
+    {
+        var map = new FakeLayerMapAdapter(Layer(1, "One", 0));
+        using var control = new LayerControl();
+        control.AttachAdapterForTesting(map);
+
+        Task.WhenAll(
+                Enumerable.Range(0, 20)
+                    .Select(_ => Task.Run(map.RaiseLayersChanged)))
+            .GetAwaiter()
+            .GetResult();
+        PumpUi(() => map.GetLayersCalls == 2);
+
+        Assert.AreEqual(2, map.GetLayersCalls);
+    }
+
+    [STATestMethod]
+    public void FailedUiCommandReportsErrorAndRestoresCheckbox()
+    {
+        var map = new FakeLayerMapAdapter(Layer(1, "One", 0))
+        {
+            ThrowOnCommands = true
+        };
+        using var control = new LayerControl();
+        Exception? reported = null;
+        control.Error += (_, args) => reported = args.Exception;
+        control.AttachAdapterForTesting(map);
+
+        control.SetLayerVisibleThroughUiForTesting(1, false);
+        PumpUi(() => reported is not null);
+
+        Assert.IsInstanceOfType<COMException>(reported);
+        Assert.IsTrue(control.IsItemCheckedForTesting(1));
+    }
+
+    [STATestMethod]
+    public void FailedQueuedRefreshReportsErrorWithoutUpdatingUi()
+    {
+        var map = new FakeLayerMapAdapter(Layer(1, "One", 0));
+        using var control = new LayerControl();
+        Exception? reported = null;
+        control.Error += (_, args) => reported = args.Exception;
+        control.AttachAdapterForTesting(map);
+        map.ThrowOnGetLayers = true;
+
+        map.RaiseLayersChanged();
+        PumpUi(() => reported is not null);
+
+        Assert.IsInstanceOfType<COMException>(reported);
+        Assert.AreEqual(1, control.DisplayedLayers.Count);
     }
 
     private static MapLayer Layer(
