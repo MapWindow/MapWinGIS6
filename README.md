@@ -34,8 +34,10 @@ and display reprojection through `IMapWinGISControlProjection`.
 
 The core also supports a shared map viewport with pan, center zoom, anchored
 zoom, and fitting to the visible map or a named layer. These navigation calls
-do not depend on a window. `IMapWinGISControl5` exposes this programmatic
-navigation, stable layer IDs, and asynchronous vector loading through ActiveX.
+do not depend on a window. The ordered map collection supports stable layer
+IDs, display names, visibility, moving, removal, and synchronous change
+notifications. `IMapWinGISControl7` exposes this layer management together
+with the programmatic navigation and asynchronous vector loading.
 The control also supports left-button drag panning and cursor-anchored
 mouse-wheel zoom. Resizing keeps the current map center and resolution.
 
@@ -66,7 +68,9 @@ Scaled and print draws use temporary rendering buffers and keep the screen
 buffers unchanged.
 
 Vector loads add layers rather than replace them. Call `ClearLayers` to
-release the loaded datasets before switching or refreshing them.
+release the loaded datasets before switching or refreshing them. The layer
+management contract and a C# event example are documented in
+[`docs/LAYER-MANAGEMENT.md`](docs/LAYER-MANAGEMENT.md).
 
 Core stores point coordinates, polyline parts, and polygon rings in flat
 backend-neutral buffers and caches prepared geometry per map layer. Source

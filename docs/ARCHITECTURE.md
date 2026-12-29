@@ -224,7 +224,9 @@ state; hosts and renderers read from it.
   `Clear`. `LayerId{}` (0) identifies no layer. Neither display names nor
   positions identify a layer.
 - **Ordering.** Position 0 is the bottom layer and is drawn first; new layers
-  are appended on top. Positions shift on removal; identities do not.
+  are appended on top. `MoveLayer` changes the drawing position without
+  changing a layer identity or invalidating its reference. Positions shift on
+  insertion, movement, or removal; identities do not.
 - **Ownership.** The map owns its `MapLayer` objects. A `MapLayer` reference
   stays valid until that layer is removed, the map is cleared, or the map is
   destroyed; changes to other layers do not invalidate it. Each `MapLayer`
@@ -236,6 +238,15 @@ state; hosts and renderers read from it.
   changes visibility. Hidden layers are excluded from
   `GetExtent(ExtentScope::VisibleLayers)`, the default and the extent used for
   zoom-to-map, and included in `GetExtent(ExtentScope::AllLayers)`.
+- **Display name.** Each `MapLayer` starts with its source layer name and can
+  receive a map-level name override. The override does not rename the dataset
+  or source layer, and it cannot be empty.
+- **Notifications.** `AddLayerChangeObserver` subscribes to committed add,
+  remove, move, visibility, rename, and clear operations. Notifications are
+  synchronous on the mutating thread and ordered with operations. Core maps
+  are not thread-safe; reentrant collection mutation, subscription, and
+  unsubscription from an observer are unsupported. Observer exceptions are
+  contained so a completed map operation is not undone.
 - **Extents.** Map extents are the union of valid layer extents
   (`Extent::IsValid`: non-empty and finite). They are computed on each call
   rather than cached, so visibility changes, added or removed layers, and
@@ -542,11 +553,15 @@ active backend and the reason for a fallback through `RenderingBackend` and
 These rendering properties are on `IMapWinGISControl2`, which derives from
 `IMapWinGISControl`. `IMapWinGISControl3` adds `ClearLayers` at DISPID 8.
 `IMapWinGISControl4` derives from `IMapWinGISControl3` and adds map navigation,
-layer count, and stable layer IDs at DISPIDs 9-17. The coclass default is
-`IMapWinGISControl6`. `IMapWinGISControl5`, from which it derives, adds
+layer count, and stable layer IDs at DISPIDs 9-17. `IMapWinGISControl5`, which
+derives from it, adds
 asynchronous vector loading at DISPIDs 18-20; `IMapWinGISControl6` adds
-`MouseMode` at DISPID 21. The earlier interfaces, their DISPIDs, and their IIDs
-remain unchanged.
+`MouseMode` at DISPID 21. The coclass default is `IMapWinGISControl7`, which
+adds layer removal, reordering, names, visibility, position, geometry type,
+feature count, source path, and layer kind at DISPIDs 22-32. It reports
+background tile state separately; raster and tile layers are not entries in
+the ordered vector-layer collection. The earlier interfaces, their DISPIDs,
+and their IIDs remain unchanged.
 OpenGL capability detection checks framebuffer-object entry points, the
 maximum renderbuffer size, and the maximum viewport dimensions at runtime;
 targets exceeding either limit use GDI. CPU staging for OpenGL readback is
@@ -621,8 +636,8 @@ validated scene into `MapView`. Loading another layer and drawing the first
 frame reuse the prepared geometry of existing layers.
 `LayerLoaded` reports whether the map has any layer, `LayerCount` reports its
 current layer total, and `FeatureCount` is the cached total over all loaded
-layers. The control updates the total after a successful load and resets it on
-`ClearLayers`. Scene preparation counts
+layers. The control updates the total after a successful load, removal, or
+clear. Scene preparation counts
 all source features, including null and empty geometries, during its geometry
 traversal. Drivers that report an unknown count can still load. The native
 `VectorLayer::FeatureCount` also returns an exact count. If the driver cannot

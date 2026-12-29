@@ -10,6 +10,7 @@
 #include <cmath>
 #include <deque>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -259,6 +260,27 @@ namespace mwg
                    processing.yMax >= visible.yMax;
         }
 
+        void NotifyLayerChange(const MapLayerChange& change) noexcept
+        {
+            for (const auto& [observerId, observer] : _observers)
+            {
+                (void)observerId;
+                try
+                {
+                    observer(change);
+                }
+                catch (const std::exception& error)
+                {
+                    ReportDiagnosticFailure(error.what());
+                }
+                catch (...)
+                {
+                    ReportDiagnosticFailure(
+                        "Map view layer change observer failed with a non-standard exception");
+                }
+            }
+        }
+
         Map _map;
         Viewport _viewport;
         TileProvider _tileProvider;
@@ -277,6 +299,9 @@ namespace mwg
         bool _sceneStale = false;
         std::string _lastTileState;
         std::optional<PendingFit> _pendingFit;
+        std::vector<std::pair<MapLayerChangeObserverId, MapLayerChangeObserver>>
+            _observers;
+        MapLayerChangeObserverId _lastObserverId = 0;
     };
 
     MapView::MapView()
@@ -617,7 +642,9 @@ namespace mwg
         _impl->_map.ClearProjection();
     }
 
-    LayerId MapView::AddLayer(std::shared_ptr<VectorDataset> dataset, const int layerIndex)
+    LayerId MapView::AddLayerWithoutNotification(
+        std::shared_ptr<VectorDataset> dataset,
+        const int layerIndex)
     {
         const std::optional<mwg::Projection> previousProjection =
             _impl->_map.Projection();
@@ -636,6 +663,19 @@ namespace mwg
                 throw;
             }
         }
+        return id;
+    }
+
+    LayerId MapView::AddLayer(std::shared_ptr<VectorDataset> dataset, const int layerIndex)
+    {
+        const LayerId id =
+            AddLayerWithoutNotification(std::move(dataset), layerIndex);
+        _impl->NotifyLayerChange({
+            MapLayerChangeType::Added,
+            id,
+            0,
+            static_cast<int>(_impl->_map.LayerCount()) - 1,
+            true});
         return id;
     }
 
@@ -686,7 +726,8 @@ namespace mwg
         }
         auto cachedScene = staged.extract(staged.begin());
 
-        const LayerId id = AddLayer(std::move(dataset), layerIndex);
+        const LayerId id = AddLayerWithoutNotification(
+            std::move(dataset), layerIndex);
         cachedScene.key() = id;
         if (empty)
         {
@@ -707,17 +748,46 @@ namespace mwg
             _impl->_scene.layers.push_back({id, std::move(scene)});
         }
         _impl->_sceneStale = false;
+        _impl->NotifyLayerChange({
+            MapLayerChangeType::Added,
+            id,
+            0,
+            static_cast<int>(_impl->_map.LayerCount()) - 1,
+            true});
         return id;
     }
 
     bool MapView::RemoveLayer(const LayerId id) noexcept
     {
-        if (!_impl->_map.RemoveLayer(id))
+        const std::optional<int> oldPosition = _impl->_map.LayerPosition(id);
+        if (!RemoveLayerWithoutNotification(id))
         {
             return false;
         }
-        _impl->_layerScenes.erase(id);
+        _impl->NotifyLayerChange({
+            MapLayerChangeType::Removed,
+            id,
+            oldPosition.value_or(0),
+            0,
+            false});
+        return true;
+    }
+
+    bool MapView::MoveLayer(const LayerId id, const int newPosition)
+    {
+        const std::optional<int> oldPosition = _impl->_map.LayerPosition(id);
+        const MapLayer* layer = _impl->_map.FindLayer(id);
+        if (!_impl->_map.MoveLayer(id, newPosition))
+        {
+            return false;
+        }
         _impl->_sceneStale = true;
+        _impl->NotifyLayerChange({
+            MapLayerChangeType::Moved,
+            id,
+            oldPosition.value_or(0),
+            newPosition,
+            layer != nullptr && layer->IsVisible()});
         return true;
     }
 
@@ -725,7 +795,7 @@ namespace mwg
         const LayerId id,
         const std::optional<mwg::Projection>& previousProjection)
     {
-        if (!RemoveLayer(id))
+        if (_impl->_map.FindLayer(id) == nullptr)
         {
             return false;
         }
@@ -738,6 +808,18 @@ namespace mwg
         {
             _impl->_map.ClearProjection();
         }
+        return RemoveLayerWithoutNotification(id);
+    }
+
+    bool MapView::RemoveLayerWithoutNotification(
+        const LayerId id) noexcept
+    {
+        if (!_impl->_map.RemoveLayer(id))
+        {
+            return false;
+        }
+        _impl->_layerScenes.erase(id);
+        _impl->_sceneStale = true;
         return true;
     }
 
@@ -750,6 +832,7 @@ namespace mwg
         _impl->_map.Clear();
         _impl->_layerScenes.clear();
         _impl->_sceneStale = true;
+        _impl->NotifyLayerChange({MapLayerChangeType::Cleared});
         return true;
     }
 
@@ -762,6 +845,57 @@ namespace mwg
         }
         (void)_impl->_map.SetLayerVisible(id, visible);
         _impl->_sceneStale = true;
+        _impl->NotifyLayerChange({
+            MapLayerChangeType::VisibilityChanged,
+            id,
+            0,
+            0,
+            visible});
+        return true;
+    }
+
+    bool MapView::SetLayerName(const LayerId id, std::string name)
+    {
+        if (!_impl->_map.SetLayerName(id, std::move(name)))
+        {
+            return false;
+        }
+        _impl->NotifyLayerChange({MapLayerChangeType::NameChanged, id});
+        return true;
+    }
+
+    MapLayerChangeObserverId MapView::AddLayerChangeObserver(
+        MapLayerChangeObserver observer)
+    {
+        if (!observer)
+        {
+            throw InvalidArgument("Map view layer change observer must not be empty");
+        }
+        if (_impl->_lastObserverId ==
+            std::numeric_limits<MapLayerChangeObserverId>::max())
+        {
+            throw CoreError("Map view layer observer identity space is exhausted");
+        }
+        const MapLayerChangeObserverId observerId = ++_impl->_lastObserverId;
+        _impl->_observers.emplace_back(observerId, std::move(observer));
+        return observerId;
+    }
+
+    bool MapView::RemoveLayerChangeObserver(
+        const MapLayerChangeObserverId observerId) noexcept
+    {
+        const auto observer = std::find_if(
+            _impl->_observers.begin(),
+            _impl->_observers.end(),
+            [observerId](const auto& entry)
+            {
+                return entry.first == observerId;
+            });
+        if (observer == _impl->_observers.end())
+        {
+            return false;
+        }
+        _impl->_observers.erase(observer);
         return true;
     }
 

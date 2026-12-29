@@ -11,12 +11,14 @@ remain in Core.
   interfaces with distinct IIDs.
   Do not add vtable members to a published interface or change its IID.
   Extend the contract with a new derived interface when needed.
-- The default control interface is `IMapWinGISControl6`. `IMapWinGISControl5`
+- The default control interface is `IMapWinGISControl7`. `IMapWinGISControl5`
   adds asynchronous vector loading to `IMapWinGISControl4`; `IMapWinGISControl6`
   adds `MouseMode` with v6 values `Pan=0`, `ZoomIn=1`, and `ZoomOut=2`,
-  deliberately different from v5 `tkCursorMode`. The independent generic GDAL
-  capability uses `IMapWinGISControlGdal`, and both operations use the separate
-  `IMapWinGISControlEvents` dispinterface.
+  deliberately different from v5 `tkCursorMode`. `IMapWinGISControl7` adds
+  stable-ID layer removal, reordering, names, visibility, metadata, and the
+  layer change events at DISPIDs 3-8 without changing earlier contracts. The
+  independent generic GDAL capability uses `IMapWinGISControlGdal`, and both
+  operation types use the separate `IMapWinGISControlEvents` dispinterface.
 - Projection facts and operations use the independent
   `IMapWinGISControlProjection` dispatch interface. It maps WKT and EPSG values
   between COM and Core. Hosts own mismatch prompts. The OCX never owns that

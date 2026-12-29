@@ -63,6 +63,7 @@ namespace mwg::activex::testing
             const auto featureCount = scene.sourceFeatureCount;
             const auto id = control._view.AddLayer(std::move(dataset), std::move(scene));
             control._featureCount += featureCount;
+            control._layerFeatureCounts.emplace(id.value, featureCount);
             control._layerCacheValid = false;
             return id;
         }

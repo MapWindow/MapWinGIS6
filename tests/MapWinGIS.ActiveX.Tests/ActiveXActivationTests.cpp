@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <map>
@@ -161,8 +162,18 @@ namespace
     class GdalEventSink final : public IDispatch
     {
     public:
+        struct LayerEvent
+        {
+            DISPID eventId;
+            LONGLONG layerId = 0;
+            LONG firstPosition = 0;
+            LONG secondPosition = 0;
+            VARIANT_BOOL visible = VARIANT_FALSE;
+        };
+
         using ProgressCallback = HRESULT(*)(void*, LONGLONG);
         using CompletionCallback = HRESULT(*)(void*, LONGLONG);
+        using LayerEventCallback = HRESULT(*)(void*, DISPID);
 
         HRESULT STDMETHODCALLTYPE QueryInterface(
             REFIID interfaceId,
@@ -237,24 +248,33 @@ namespace
             EXCEPINFO*,
             UINT*) override
         {
-            if (parameters == nullptr || parameters->rgvarg == nullptr)
+            if (parameters == nullptr ||
+                (parameters->cArgs != 0 && parameters->rgvarg == nullptr))
             {
                 return E_INVALIDARG;
             }
 
             if ((memberId == 1 && parameters->cArgs != 3) ||
-                (memberId == 2 && parameters->cArgs != 1))
+                (memberId == 2 && parameters->cArgs != 1) ||
+                ((memberId == 3 || memberId == 4) && parameters->cArgs != 2) ||
+                (memberId == 5 && parameters->cArgs != 3) ||
+                (memberId == 6 && parameters->cArgs != 2) ||
+                (memberId == 7 && parameters->cArgs != 1) ||
+                (memberId == 8 && parameters->cArgs != 0))
             {
                 return E_INVALIDARG;
             }
 
-            const LONGLONG operationId = memberId == 1
-                ? parameters->rgvarg[2].llVal
-                : parameters->rgvarg[0].llVal;
+            const LONGLONG operationId =
+                memberId == 1 ? parameters->rgvarg[2].llVal :
+                memberId == 2 ? parameters->rgvarg[0].llVal :
+                0;
             ProgressCallback progressCallback = nullptr;
             void* progressContext = nullptr;
             CompletionCallback completionCallback = nullptr;
             void* completionContext = nullptr;
+            LayerEventCallback layerEventCallback = nullptr;
+            void* layerEventContext = nullptr;
             {
                 std::lock_guard lock(_mutex);
                 _ownerThread = std::this_thread::get_id();
@@ -267,6 +287,29 @@ namespace
                     else if (memberId == 2)
                     {
                         _completedOperations.push_back(operationId);
+                    }
+                    else if (memberId >= 3 && memberId <= 8)
+                    {
+                        LayerEvent event{memberId};
+                        if (memberId != 8)
+                        {
+                            event.layerId =
+                                parameters->rgvarg[parameters->cArgs - 1].llVal;
+                        }
+                        if (memberId == 3 || memberId == 4)
+                        {
+                            event.firstPosition = parameters->rgvarg[0].lVal;
+                        }
+                        else if (memberId == 5)
+                        {
+                            event.firstPosition = parameters->rgvarg[1].lVal;
+                            event.secondPosition = parameters->rgvarg[0].lVal;
+                        }
+                        else if (memberId == 6)
+                        {
+                            event.visible = parameters->rgvarg[0].boolVal;
+                        }
+                        _layerEvents.push_back(event);
                     }
                     else
                     {
@@ -281,6 +324,8 @@ namespace
                 progressContext = _progressContext;
                 completionCallback = _completionCallback;
                 completionContext = _completionContext;
+                layerEventCallback = _layerEventCallback;
+                layerEventContext = _layerEventContext;
             }
             if (memberId == 1 && progressCallback != nullptr)
             {
@@ -289,6 +334,11 @@ namespace
             if (memberId == 2 && completionCallback != nullptr)
             {
                 return completionCallback(completionContext, operationId);
+            }
+            if (memberId >= 3 && memberId <= 8 &&
+                layerEventCallback != nullptr)
+            {
+                return layerEventCallback(layerEventContext, memberId);
             }
             return S_OK;
         }
@@ -309,6 +359,15 @@ namespace
             std::lock_guard lock(_mutex);
             _completionCallback = callback;
             _completionContext = context;
+        }
+
+        void SetLayerEventCallback(
+            const LayerEventCallback callback,
+            void* const context) noexcept
+        {
+            std::lock_guard lock(_mutex);
+            _layerEventCallback = callback;
+            _layerEventContext = context;
         }
 
         [[nodiscard]] bool HasCompleted(const LONGLONG operationId) const
@@ -354,16 +413,25 @@ namespace
             return _ownerThread == threadId;
         }
 
+        [[nodiscard]] std::vector<LayerEvent> LayerEvents() const
+        {
+            std::lock_guard lock(_mutex);
+            return _layerEvents;
+        }
+
     private:
         std::atomic<ULONG> _references{1};
         mutable std::mutex _mutex;
         std::thread::id _ownerThread;
         std::vector<LONGLONG> _progressOperations;
         std::vector<LONGLONG> _completedOperations;
+        std::vector<LayerEvent> _layerEvents;
         ProgressCallback _progressCallback = nullptr;
         void* _progressContext = nullptr;
         CompletionCallback _completionCallback = nullptr;
         void* _completionContext = nullptr;
+        LayerEventCallback _layerEventCallback = nullptr;
+        void* _layerEventContext = nullptr;
     };
 
     struct VectorLoadCompletionObservation final
@@ -3216,6 +3284,291 @@ TEST_F(ActiveXMapTest, NavigationSucceedsWhenThereIsNoViewToChange)
     EXPECT_EQ(control->ZoomAt(0, 0, 2), S_OK);
 }
 
+TEST_F(ActiveXMapTest, ExposesLayerManagementMetadataMutationsAndEvents)
+{
+    struct LayerEventObservation final
+    {
+        IMapWinGISControl7* control = nullptr;
+        std::vector<std::pair<LONG, LONGLONG>> state;
+
+        static HRESULT Observe(
+            void* const context,
+            const DISPID eventId) noexcept
+        {
+            if (eventId != 3 && eventId != 8)
+            {
+                return S_OK;
+            }
+            auto& observation =
+                *static_cast<LayerEventObservation*>(context);
+            LONG layerCount = -1;
+            const HRESULT layerResult =
+                observation.control->get_LayerCount(&layerCount);
+            if (FAILED(layerResult))
+            {
+                return layerResult;
+            }
+            LONGLONG featureCount = -1;
+            const HRESULT featureResult =
+                observation.control->get_FeatureCount(&featureCount);
+            if (FAILED(featureResult))
+            {
+                return featureResult;
+            }
+            try
+            {
+                observation.state.emplace_back(layerCount, featureCount);
+                return S_OK;
+            }
+            catch (const std::bad_alloc&)
+            {
+                return E_OUTOFMEMORY;
+            }
+        }
+    };
+
+    GdalEventSubscription events(_control.Get());
+    ASSERT_EQ(events.Result(), S_OK);
+    ComPtr<IMapWinGISControl7> control;
+    ASSERT_EQ(_control.As(&control), S_OK);
+    LayerEventObservation observation{control.Get()};
+    events.Sink()->SetLayerEventCallback(
+        &LayerEventObservation::Observe,
+        &observation);
+    ASSERT_EQ(LoadRectangles({{0, 0, 1, 1}}), S_OK);
+    ASSERT_EQ(LoadRectangles({{2, 2, 3, 3}}), S_OK);
+
+    LONGLONG first = 0;
+    LONGLONG second = 0;
+    ASSERT_EQ(control->GetLayerId(0, &first), S_OK);
+    ASSERT_EQ(control->GetLayerId(1, &second), S_OK);
+
+    ATL::CComBSTR name;
+    ASSERT_EQ(control->GetLayerName(first, &name), S_OK);
+    EXPECT_STREQ(name, L"rectangles");
+    ASSERT_EQ(control->SetLayerName(first, ATL::CComBSTR(L"Roads")), S_OK);
+    name.Empty();
+    ASSERT_EQ(control->GetLayerName(first, &name), S_OK);
+    EXPECT_STREQ(name, L"Roads");
+    EXPECT_EQ(control->SetLayerName(first, nullptr), E_INVALIDARG);
+    EXPECT_EQ(control->SetLayerName(first, ATL::CComBSTR(L"")), E_INVALIDARG);
+
+    VARIANT_BOOL visible = VARIANT_FALSE;
+    ASSERT_EQ(control->GetLayerVisible(first, &visible), S_OK);
+    EXPECT_EQ(visible, VARIANT_TRUE);
+    ASSERT_EQ(control->SetLayerVisible(first, VARIANT_FALSE), S_OK);
+    ASSERT_EQ(control->GetLayerVisible(first, &visible), S_OK);
+    EXPECT_EQ(visible, VARIANT_FALSE);
+
+    LONG position = -1;
+    ASSERT_EQ(control->GetLayerPosition(first, &position), S_OK);
+    EXPECT_EQ(position, 0);
+    ASSERT_EQ(control->MoveLayer(first, 1), S_OK);
+    ASSERT_EQ(control->GetLayerPosition(first, &position), S_OK);
+    EXPECT_EQ(position, 1);
+    EXPECT_EQ(control->MoveLayer(first, 1), S_OK);
+    EXPECT_EQ(control->MoveLayer(first, 2), E_INVALIDARG);
+    EXPECT_EQ(control->MoveLayer(0, 0), E_INVALIDARG);
+
+    LONG geometryType = 0;
+    ASSERT_EQ(control->GetLayerGeometryType(first, &geometryType), S_OK);
+    EXPECT_EQ(geometryType, static_cast<LONG>(mwg::ShapeType::Polygon));
+    LONGLONG featureCount = -1;
+    ASSERT_EQ(control->GetLayerFeatureCount(first, &featureCount), S_OK);
+    EXPECT_EQ(featureCount, 1);
+    ATL::CComBSTR sourcePath;
+    ASSERT_EQ(control->GetLayerSourcePath(first, &sourcePath), S_OK);
+    EXPECT_GT(sourcePath.Length(), 0U);
+    LayerKind kind{};
+    ASSERT_EQ(control->GetLayerKind(first, &kind), S_OK);
+    EXPECT_EQ(kind, LayerKindVector);
+
+    ASSERT_EQ(control->RemoveLayer(second), S_OK);
+    EXPECT_EQ(control->RemoveLayer(second), E_INVALIDARG);
+    LONG layerCount = -1;
+    ASSERT_EQ(control->get_LayerCount(&layerCount), S_OK);
+    EXPECT_EQ(layerCount, 1);
+    LONGLONG totalFeatures = -1;
+    ASSERT_EQ(control->get_FeatureCount(&totalFeatures), S_OK);
+    EXPECT_EQ(totalFeatures, 1);
+    ASSERT_EQ(control->ClearLayers(), S_OK);
+
+    const std::vector<GdalEventSink::LayerEvent> layerEvents =
+        events.Sink()->LayerEvents();
+    ASSERT_EQ(layerEvents.size(), 7U);
+    EXPECT_EQ(layerEvents[0].eventId, 3);
+    EXPECT_EQ(layerEvents[0].layerId, first);
+    EXPECT_EQ(layerEvents[0].firstPosition, 0);
+    EXPECT_EQ(layerEvents[1].eventId, 3);
+    EXPECT_EQ(layerEvents[1].layerId, second);
+    EXPECT_EQ(layerEvents[1].firstPosition, 1);
+    EXPECT_EQ(layerEvents[2].eventId, 7);
+    EXPECT_EQ(layerEvents[2].layerId, first);
+    EXPECT_EQ(layerEvents[3].eventId, 6);
+    EXPECT_EQ(layerEvents[3].visible, VARIANT_FALSE);
+    EXPECT_EQ(layerEvents[4].eventId, 5);
+    EXPECT_EQ(layerEvents[4].firstPosition, 0);
+    EXPECT_EQ(layerEvents[4].secondPosition, 1);
+    EXPECT_EQ(layerEvents[5].eventId, 4);
+    EXPECT_EQ(layerEvents[5].layerId, second);
+    EXPECT_EQ(layerEvents[5].firstPosition, 0);
+    EXPECT_EQ(layerEvents[6].eventId, 8);
+    EXPECT_EQ(
+        observation.state,
+        (std::vector<std::pair<LONG, LONGLONG>>{
+            {1, 1}, {2, 2}, {0, 0}}));
+}
+
+TEST_F(ActiveXMapTest, DeliversReentrantLayerChangesToAllSinksInOrder)
+{
+    GdalEventSubscription first(_control.Get());
+    GdalEventSubscription second(_control.Get());
+    ASSERT_EQ(first.Result(), S_OK);
+    ASSERT_EQ(second.Result(), S_OK);
+
+    struct RenameOnAdd final
+    {
+        IMapWinGISControl7* control = nullptr;
+        HRESULT result = S_OK;
+        bool renamed = false;
+
+        static HRESULT Observe(
+            void* const context,
+            const DISPID eventId) noexcept
+        {
+            auto& observation = *static_cast<RenameOnAdd*>(context);
+            if (eventId != 3 || observation.renamed)
+            {
+                return S_OK;
+            }
+            observation.renamed = true;
+            LONGLONG layerId = 0;
+            observation.result = observation.control->GetLayerId(0, &layerId);
+            if (FAILED(observation.result))
+            {
+                return observation.result;
+            }
+            observation.result = observation.control->SetLayerName(
+                layerId,
+                ATL::CComBSTR(L"Renamed during event"));
+            return observation.result;
+        }
+    };
+
+    ComPtr<IMapWinGISControl7> control;
+    ASSERT_EQ(_control.As(&control), S_OK);
+    RenameOnAdd observation{control.Get()};
+    first.Sink()->SetLayerEventCallback(
+        &RenameOnAdd::Observe,
+        &observation);
+
+    ASSERT_EQ(LoadRectangles({{0, 0, 1, 1}}), S_OK);
+    EXPECT_EQ(observation.result, S_OK);
+    EXPECT_TRUE(observation.renamed);
+
+    const auto firstEvents = first.Sink()->LayerEvents();
+    const auto secondEvents = second.Sink()->LayerEvents();
+    ASSERT_EQ(firstEvents.size(), 2U);
+    ASSERT_EQ(secondEvents.size(), 2U);
+    EXPECT_EQ(firstEvents[0].eventId, 3);
+    EXPECT_EQ(firstEvents[1].eventId, 7);
+    EXPECT_EQ(secondEvents[0].eventId, 3);
+    EXPECT_EQ(secondEvents[1].eventId, 7);
+}
+
+TEST_F(ActiveXMapTest, FailedNestedLoadPreservesOuterLayerAddedEvent)
+{
+    class NestedLoadSink final :
+        public Microsoft::WRL::RuntimeClass<
+            Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+            IAdviseSink>
+    {
+    public:
+        void STDMETHODCALLTYPE OnDataChange(FORMATETC*, STGMEDIUM*) override {}
+        void STDMETHODCALLTYPE OnViewChange(DWORD, LONG) override
+        {
+            ++changes;
+            if (changes == 1)
+            {
+                nestedResult = control->LoadVectorDataset(nullptr);
+            }
+        }
+        void STDMETHODCALLTYPE OnRename(IMoniker*) override {}
+        void STDMETHODCALLTYPE OnSave() override {}
+        void STDMETHODCALLTYPE OnClose() override {}
+
+        IMapWinGISControl* control = nullptr;
+        HRESULT nestedResult = S_OK;
+        int changes = 0;
+    };
+
+    GdalEventSubscription events(_control.Get());
+    ASSERT_EQ(events.Result(), S_OK);
+    const auto sink = Microsoft::WRL::Make<NestedLoadSink>();
+    ASSERT_NE(sink, nullptr);
+    sink->control = _control.Get();
+    ASSERT_EQ(_viewObject->SetAdvise(
+        DVASPECT_CONTENT,
+        0,
+        sink.Get()), S_OK);
+
+    ASSERT_EQ(LoadRectangles({{0, 0, 1, 1}}), S_OK);
+    EXPECT_EQ(sink->nestedResult, E_INVALIDARG);
+    EXPECT_EQ(sink->changes, 1);
+    const auto layerEvents = events.Sink()->LayerEvents();
+    ASSERT_EQ(layerEvents.size(), 1U);
+    EXPECT_EQ(layerEvents[0].eventId, 3);
+
+    ASSERT_EQ(_viewObject->SetAdvise(
+        DVASPECT_CONTENT,
+        0,
+        nullptr), S_OK);
+}
+
+TEST_F(ActiveXMapTest, ViewChangeCallbackCanReleaseTheControlDuringLoad)
+{
+    class ReleaseControlSink final :
+        public Microsoft::WRL::RuntimeClass<
+            Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+            IAdviseSink>
+    {
+    public:
+        void STDMETHODCALLTYPE OnDataChange(FORMATETC*, STGMEDIUM*) override {}
+        void STDMETHODCALLTYPE OnViewChange(DWORD, LONG) override
+        {
+            auto callback = std::move(onViewChange);
+            if (callback)
+            {
+                callback();
+            }
+        }
+        void STDMETHODCALLTYPE OnRename(IMoniker*) override {}
+        void STDMETHODCALLTYPE OnSave() override {}
+        void STDMETHODCALLTYPE OnClose() override {}
+        std::function<void()> onViewChange;
+    };
+
+    const auto sink = Microsoft::WRL::Make<ReleaseControlSink>();
+    ASSERT_NE(sink, nullptr);
+    ASSERT_EQ(_viewObject->SetAdvise(
+        DVASPECT_CONTENT,
+        0,
+        sink.Get()), S_OK);
+    bool released = false;
+    sink->onViewChange = [this, &released]
+    {
+        released = true;
+        _control.Reset();
+        _window.Reset();
+        _viewObject.Reset();
+    };
+    ASSERT_EQ(LoadRectangles({{0, 0, 1, 1}}), S_OK);
+    EXPECT_TRUE(released);
+    EXPECT_EQ(_control.Get(), nullptr);
+    EXPECT_EQ(_window.Get(), nullptr);
+    EXPECT_EQ(_viewObject.Get(), nullptr);
+}
+
 TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
 {
     ComPtr<IMapWinGISControl> first;
@@ -3224,6 +3577,7 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     ComPtr<IMapWinGISControl4> fourth;
     ComPtr<IMapWinGISControl5> fifth;
     ComPtr<IMapWinGISControl6> sixth;
+    ComPtr<IMapWinGISControl7> seventh;
     ComPtr<IMapWinGISControlProjection> projection;
     ComPtr<IMapWinGISControlTiles> tiles;
     ComPtr<IMapWinGISControlTiles2> tiles2;
@@ -3233,6 +3587,7 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     ASSERT_EQ(_control.As(&fourth), S_OK);
     ASSERT_EQ(_control.As(&fifth), S_OK);
     ASSERT_EQ(_control.As(&sixth), S_OK);
+    ASSERT_EQ(_control.As(&seventh), S_OK);
     ASSERT_EQ(_control.As(&projection), S_OK);
     ASSERT_EQ(_control.As(&tiles), S_OK);
     ASSERT_EQ(_control.As(&tiles2), S_OK);
@@ -3254,6 +3609,9 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     ASSERT_EQ(sixth.As(&other), S_OK);
     EXPECT_EQ(identity.Get(), other.Get());
     other.Reset();
+    ASSERT_EQ(seventh.As(&other), S_OK);
+    EXPECT_EQ(identity.Get(), other.Get());
+    other.Reset();
     ASSERT_EQ(tiles2.As(&other), S_OK);
     EXPECT_EQ(identity.Get(), other.Get());
 
@@ -3267,6 +3625,9 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     EXPECT_TRUE(IsEqualIID(__uuidof(IMapWinGISControl5), fifthIid));
     const IID sixthIid{0x3481B2DB, 0x11CE, 0x4563, {0xB0, 0x7E, 0x4C, 0x7B, 0xCE, 0xC7, 0x2C, 0xEB}};
     EXPECT_TRUE(IsEqualIID(__uuidof(IMapWinGISControl6), sixthIid));
+    const IID seventhIid{0x7C3D70B7, 0x0EE5, 0x4E60,
+                         {0x9D, 0x2A, 0x68, 0xB8, 0xE3, 0xF2, 0xC1, 0x4A}};
+    EXPECT_TRUE(IsEqualIID(__uuidof(IMapWinGISControl7), seventhIid));
     const IID projectionIid{0x26717861, 0xE47D, 0x4326,
                             {0x94, 0x14, 0xFC, 0xF2, 0xE9, 0x04, 0xB7, 0x0D}};
     EXPECT_TRUE(IsEqualIID(
@@ -3287,7 +3648,13 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
         {L"ZoomToLayer", 14}, {L"LayerCount", 15},
         {L"LoadVectorDatasetEx", 16}, {L"GetLayerId", 17},
         {L"BeginLoadVectorDataset", 18}, {L"CancelLoadVectorDataset", 19},
-        {L"EndLoadVectorDataset", 20}, {L"MouseMode", 21}};
+        {L"EndLoadVectorDataset", 20}, {L"MouseMode", 21},
+        {L"RemoveLayer", 22}, {L"MoveLayer", 23},
+        {L"GetLayerName", 24}, {L"SetLayerName", 25},
+        {L"GetLayerVisible", 26}, {L"SetLayerVisible", 27},
+        {L"GetLayerPosition", 28}, {L"GetLayerGeometryType", 29},
+        {L"GetLayerFeatureCount", 30}, {L"GetLayerSourcePath", 31},
+        {L"GetLayerKind", 32}};
     for (const auto& member : members)
     {
         std::wstring name(member.name);
@@ -3349,7 +3716,7 @@ TEST_F(ActiveXMapTest, MouseModeIsAvailableThroughDefaultDispatch)
     ASSERT_EQ(dispatch->GetTypeInfo(0, LOCALE_USER_DEFAULT, &typeInfo), S_OK);
     TYPEATTR* attributes = nullptr;
     ASSERT_EQ(typeInfo->GetTypeAttr(&attributes), S_OK);
-    EXPECT_TRUE(IsEqualIID(attributes->guid, __uuidof(IMapWinGISControl6)));
+    EXPECT_TRUE(IsEqualIID(attributes->guid, __uuidof(IMapWinGISControl7)));
     typeInfo->ReleaseTypeAttr(attributes);
 
     std::wstring nameStorage(L"MouseMode");
@@ -3410,7 +3777,7 @@ TEST_F(ActiveXMapTest, ExposesClassInfoAndGdalTypeInformation)
         ASSERT_EQ(coclassInfo->GetRefTypeInfo(reference, &defaultInfo), S_OK);
         TYPEATTR* defaultAttributes = nullptr;
         ASSERT_EQ(defaultInfo->GetTypeAttr(&defaultAttributes), S_OK);
-        EXPECT_TRUE(IsEqualIID(defaultAttributes->guid, __uuidof(IMapWinGISControl6)));
+        EXPECT_TRUE(IsEqualIID(defaultAttributes->guid, __uuidof(IMapWinGISControl7)));
         defaultInfo->ReleaseTypeAttr(defaultAttributes);
         foundDefaultInterface = true;
     }
