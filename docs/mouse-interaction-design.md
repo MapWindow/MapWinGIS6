@@ -47,5 +47,6 @@ the retry-timer path and registered-host pan and zoom. The C# WinForms host
 sends Space and mouse input through its UI message loop. It checks visible
 cursor changes and compares captured map pixels after pan and zoom. This check
 requires an interactive Windows desktop where the host can become the
-foreground window. A run that cannot focus the host fails and does not count
-as input verification.
+foreground window. When the host cannot gain focus, the input check is recorded
+as an explicit skip, with `Passed` false and `Skipped` true, rather than failing
+the hosting run.

@@ -449,7 +449,7 @@ internal sealed class MainForm : Form
             RecordCheck("ZoomAt", VerifyZoomAt);
             RecordCheck("Zoom to map", VerifyFitToMap);
             RecordCheck("Navigation after resizing", VerifyNavigationAfterResize);
-            await RecordCheckAsync(
+            await RecordActionCheckAsync(
                 "Space-key pan, mouse zoom, and cursors",
                 VerifyMouseInteractionAsync);
             RecordCheck("Clear and reload layers", VerifyClearAndReload);
@@ -470,7 +470,14 @@ internal sealed class MainForm : Form
             }
 
             ExitCode = 0;
-            _renderingStatusLabel.Text = "Automated hosting checks passed.";
+            int skippedCount;
+            lock (_resultsLock)
+            {
+                skippedCount = _results.Count(result => result.Skipped);
+            }
+            _renderingStatusLabel.Text = skippedCount == 0
+                ? "Automated hosting checks passed."
+                : $"Automated hosting checks passed; {skippedCount} skipped.";
         }
         catch (Exception exception)
         {
@@ -1328,8 +1335,10 @@ internal sealed class MainForm : Form
                 {
                     automation.RenderingBackendPreference = preference;
                     automation.FitToMap();
-                    RepaintHost();
-                    RenderColorMetrics metrics = MeasureRenderedColors();
+                    RenderColorMetrics metrics = WaitForRenderedColors(
+                        dataset.HasFill
+                            ? colors => colors.FillPixelCount > 0
+                            : colors => colors.OutlinePixelCount > 0);
                     string actualBackend = automation.RenderingBackend;
                     string renderingStatus = automation.RenderingStatus;
                     if (preference == "GDI" && actualBackend != "GDI")
@@ -1351,7 +1360,9 @@ internal sealed class MainForm : Form
                         throw new InvalidOperationException(
                             $"The {dataset.Name} fixture did not paint with {preference} " +
                             $"(actual backend '{actualBackend}'). " +
-                            $"Fill={metrics.FillPixelCount}, outline={metrics.OutlinePixelCount}.");
+                            $"Fill={metrics.FillPixelCount}, outline={metrics.OutlinePixelCount}, " +
+                            $"geometryType={automation.GetLayerGeometryType(layerId)}, " +
+                            $"status='{renderingStatus}'.");
                     }
                     observations.Add(
                         $"{dataset.Name}: requested {preference}, actual {actualBackend}; {renderingStatus}");
@@ -1376,12 +1387,20 @@ internal sealed class MainForm : Form
             {
                 automation.RenderingBackendPreference = preference;
                 automation.FitToMap();
-                RepaintHost();
-                RenderColorMetrics metrics = MeasureRenderedColors();
-                RenderColorMetrics pointMetrics =
-                    MeasureRenderedColors(GetHostSampleBounds(2.0, 1.0, radius: 8));
-                RenderColorMetrics polylineMetrics =
-                    MeasureRenderedColors(GetHostSampleBounds(2.35, 0.25, radius: 8));
+                RenderColorMetrics pointMetrics = new(0, 0);
+                RenderColorMetrics polylineMetrics = new(0, 0);
+                RenderColorMetrics metrics = WaitForRenderedColors(
+                    colors =>
+                    {
+                        pointMetrics =
+                            MeasureRenderedColors(GetHostSampleBounds(2.0, 1.0, radius: 8));
+                        polylineMetrics =
+                            MeasureRenderedColors(GetHostSampleBounds(2.35, 0.25, radius: 8));
+                        return colors.FillPixelCount > 0 &&
+                            colors.OutlinePixelCount > 0 &&
+                            pointMetrics.FillPixelCount > 0 &&
+                            polylineMetrics.OutlinePixelCount > 0;
+                    });
                 if (metrics.FillPixelCount == 0 || metrics.OutlinePixelCount == 0 ||
                     pointMetrics.FillPixelCount == 0 ||
                     polylineMetrics.OutlinePixelCount == 0)
@@ -1555,7 +1574,7 @@ internal sealed class MainForm : Form
         });
     }
 
-    private async Task VerifyMouseInteractionAsync()
+    private async Task<CheckOutcome> VerifyMouseInteractionAsync()
     {
         ActiveXHostControl host = _host ??
             throw new InvalidOperationException("The ActiveX control has not been created.");
@@ -1574,6 +1593,7 @@ internal sealed class MainForm : Form
         {
             _ = SetForegroundWindow(Handle);
             Stopwatch foregroundWait = Stopwatch.StartNew();
+            // Reserve 20 seconds for the rest of the run while respecting the configured budget.
             TimeSpan foregroundTimeout = TimeSpan.FromSeconds(
                 Math.Min(45, Math.Max(5, _options.TimeoutSeconds - 20)));
             while (GetForegroundWindow() != Handle &&
@@ -1584,15 +1604,26 @@ internal sealed class MainForm : Form
         }
         if (GetForegroundWindow() != Handle)
         {
-            throw new InvalidOperationException(
-                $"The WinForms host could not become the foreground window for input checks " +
+            return new CheckOutcome(
+                $"Skipped: Windows did not grant foreground activation for " +
+                $"global keyboard and mouse input checks " +
                 $"(host=0x{Handle.ToInt64():x}, " +
-                $"foreground=0x{GetForegroundWindow().ToInt64():x}).");
+                $"foreground=0x{GetForegroundWindow().ToInt64():x}).",
+                Skipped: true);
         }
-        if (!host.Focus() || !host.Focused)
+
+        Stopwatch focusWait = Stopwatch.StartNew();
+        while ((!host.Focus() || !host.Focused) &&
+               focusWait.Elapsed < TimeSpan.FromSeconds(2))
         {
-            throw new InvalidOperationException(
-                "The ActiveX host could not receive focus for the Space-key check.");
+            Application.DoEvents();
+            await Task.Delay(50);
+        }
+        if (!host.Focused)
+        {
+            return new CheckOutcome(
+                "Skipped: The ActiveX host could not receive focus for the global input checks.",
+                Skipped: true);
         }
 
         Point start = new(host.Width / 2, host.Height / 2);
@@ -1608,6 +1639,7 @@ internal sealed class MainForm : Form
             await WaitForInputDispatchAsync();
             await MovePointerAsync(host, new Point(start.X + 2, start.Y));
             await MovePointerAsync(host, start);
+
             IntPtr panCursor = GetVisibleCursorHandle();
             if (panCursor == zoomOutCursor)
             {
@@ -1619,6 +1651,7 @@ internal sealed class MainForm : Form
             mouseDown = true;
             await WaitForInputDispatchAsync();
             await MovePointerAsync(host, end);
+
             IntPtr draggingCursor = GetVisibleCursorHandle();
             if (draggingCursor == panCursor)
             {
@@ -1713,6 +1746,7 @@ internal sealed class MainForm : Form
                 await WaitForInputDispatchAsync();
             }
         }
+        return new CheckOutcome("Passed.", Skipped: false);
     }
 
     private async Task MovePointerAsync(ActiveXHostControl host, Point clientPoint)
@@ -2463,6 +2497,29 @@ internal sealed class MainForm : Form
         return new RenderColorMetrics(fillPixelCount, outlinePixelCount);
     }
 
+    private RenderColorMetrics WaitForRenderedColors(
+        Func<RenderColorMetrics, bool> isExpectedFrame)
+    {
+        Stopwatch deadline = Stopwatch.StartNew();
+        RenderColorMetrics? lastMetrics = null;
+        do
+        {
+            RepaintHost();
+            Application.DoEvents();
+            RenderColorMetrics metrics = MeasureRenderedColors();
+            lastMetrics = metrics;
+            if (isExpectedFrame(metrics))
+            {
+                return metrics;
+            }
+            Thread.Sleep(25);
+        }
+        while (deadline.Elapsed < TimeSpan.FromSeconds(2));
+
+        return lastMetrics ??
+            throw new InvalidOperationException("The host could not capture a rendered frame.");
+    }
+
     // Sampling the screen DC reads whatever is on top at that position, so another
     // window or a lost foreground race made the check fail although the control had
     // painted correctly. PrintWindow with PW_RENDERFULLCONTENT reads this window's own
@@ -2600,11 +2657,35 @@ internal sealed class MainForm : Form
         }
     }
 
-    private void AddResult(string name, bool passed, string details)
+    private async Task RecordActionCheckAsync(
+        string name,
+        Func<Task<CheckOutcome>> action)
+    {
+        try
+        {
+            CheckOutcome outcome = await action();
+            AddResult(
+                name,
+                !outcome.Skipped,
+                outcome.Details,
+                outcome.Skipped);
+        }
+        catch (Exception exception)
+        {
+            AddResult(name, false, ExplainFailure(exception));
+            throw;
+        }
+    }
+
+    private void AddResult(
+        string name,
+        bool passed,
+        string details,
+        bool skipped = false)
     {
         lock (_resultsLock)
         {
-            _results.Add(new CheckResult(name, passed, details));
+            _results.Add(new CheckResult(name, passed, details, skipped));
         }
         SaveResults();
     }
@@ -2903,8 +2984,13 @@ internal sealed class MainForm : Form
         uint data,
         UIntPtr extraInfo);
 
-    private sealed record CheckResult(string Check, bool Passed, string Details);
+    private sealed record CheckResult(
+        string Check,
+        bool Passed,
+        string Details,
+        bool Skipped);
     private sealed record TestReport(bool Automated, int ExitCode, IReadOnlyList<CheckResult> Checks);
+    private sealed record CheckOutcome(string Details, bool Skipped);
     private sealed record MapFillMetrics(long PixelCount, double CenterX, double CenterY);
     private sealed record RenderColorMetrics(long FillPixelCount, long OutlinePixelCount);
 

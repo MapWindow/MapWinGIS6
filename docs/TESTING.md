@@ -211,9 +211,12 @@ Pan, and pan-drag cursors, then compares map pixel positions and counts after
 pan and zoom. This check requires the host to become the foreground window. If
 the host does not activate itself, activate it during the foreground wait. The
 wait lasts at most 45 seconds and leaves 20 seconds for startup and cleanup
-within the configured timeout. The host reports an error when the desktop does
-not grant focus. A watchdog enforces a 30-second
-default timeout; `-TimeoutSeconds` changes it from 5 to 300 seconds. The first
+within the configured timeout. If the desktop does not grant foreground
+activation or child-control focus, the host records the input check as skipped
+with `Passed` false and `Skipped` true. The overall run can still exit
+successfully, and its final status reports the skipped count. A watchdog
+enforces a 30-second default timeout; `-TimeoutSeconds` changes it from 5 to
+300 seconds. The first
 run after a fresh build can be slow while the new native DLLs load (one Win32
 run exceeded 30 seconds); rerun it before treating a timeout as a hang. These
 integration checks require Windows and an interactive desktop session; the
