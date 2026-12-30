@@ -4,6 +4,9 @@
 `LayerControl` displays the vector layers exposed by the public
 `IMapWinGISControl7` ActiveX contract. It does not access the native Core API or
 create a map control.
+The C# ActiveX test host is the first real consumer. It references this
+project, docks the control beside its `AxHost`, and binds `Map` after the
+OCX is created.
 
 ## Add the control
 
