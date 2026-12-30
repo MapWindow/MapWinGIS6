@@ -154,10 +154,14 @@ manifest. It has a visible manual mode and an `--automated` mode that uses the
 same host, resize, repaint, and dispose paths, with no COM registry changes.
 The automated checks also run a GDAL raster conversion and check progress and
 completion events, including operation IDs and progress arguments.
+The sample references `MapWinGIS.Controls` and binds one `LayerControl` to the
+hosted OCX; layer synchronization is exercised through the real COM connection
+instead of a manually populated sample list.
 
 In manual mode, use `Open` or drag files onto the host to add vector
-datasets. The layer list shows names, feature counts, stable IDs, and file
-path tooltips. Each dataset contributes only its first layer.
+datasets. The layer control shows names, feature counts, stable IDs, visibility,
+geometry icons, and source paths. Its context menu supports zoom, rename,
+reorder, and remove. Each dataset contributes only its first layer.
 The file formats available depend on the GDAL build.
 
 Use `Clear` to remove all layers, `Zoom +` and `Zoom -` to change zoom,
@@ -180,7 +184,12 @@ polyline, multipart polyline, and polygon Shapefiles; the Point dataset also
 contains a null record. It checks the `CoreInitialized` automation property,
 loads each geometry family separately, and samples its rendered color pixels
 for GDI and a requested OpenGL path. It then loads all five families together
-and verifies mixed rendering, stable IDs, feature counts, and navigation. The
+and verifies mixed rendering, stable IDs, feature counts, navigation, and
+two-way layer-control synchronization. The automation harness drives control
+visibility, rename, reorder, and remove commands, then verifies the same map
+changes through the public API and confirms later API changes refresh the
+control. Automated vector checks hide background tiles so network responses do
+not affect pixel assertions. The
 OpenGL request can use GDI when OpenGL is unavailable or the scene is
 unsupported. The host recreates the control and reloads the polygon layer. It
 calls the original `LoadVectorDataset` method and reads `LayerLoaded` and the

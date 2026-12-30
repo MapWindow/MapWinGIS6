@@ -122,13 +122,15 @@ MSBuild defaults to Debug and is explicitly disabled for Release builds. Tests
 that need hooks skip when absent.
 
 Managed presentation uses the public COM boundary. `MapWinGIS.Controls`
-keeps interop declarations and its connection-point sink inside
+keeps interop declarations and its COM event subscriptions inside
 `ComLayerMapAdapter`; layer-control code consumes only `ILayerMapAdapter`
-snapshots and the stable map API. Layer events are treated as potentially
-off-thread and marshaled to the bound WinForms control before UI work. Detaching
-or owner disposal calls `Unadvise`, so the control does not keep a stale COM
-sink alive. See `src/CSharp/MapWinGIS.Controls/ComLayerMapAdapter.cs` and
-`LayerControl.cs`.
+snapshots and the stable map API. Use `ComEventsHelper` for the real OCX's
+`IMapWinGISControlEvents` connection point: a hand-written managed sink did not
+produce a usable `IDispatch` against this ActiveX implementation. Layer events
+are treated as potentially off-thread and marshaled to the bound WinForms
+control before UI work. Detaching or owner disposal removes every event
+handler, so the control does not keep a stale COM sink alive. See
+`src/CSharp/MapWinGIS.Controls/ComLayerMapAdapter.cs` and `LayerControl.cs`.
 
 ## Current limits
 

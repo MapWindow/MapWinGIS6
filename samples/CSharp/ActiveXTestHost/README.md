@@ -25,11 +25,17 @@ The host activates the control through its application manifest. It does not req
 
 ## Load and manage layers
 
-Select `Open` to choose one or more vector datasets. You can also drag files onto the host. Each dataset adds its first layer to the list.
+The host references the reusable `MapWinGIS.Controls` project and docks its
+`LayerControl` on the left. The control is bound to the hosted OCX and reads
+the map's public `IMapWinGISControl7` contract. The host does not populate a
+second layer list.
 
-The list shows each layer name, feature count, stable ID, and source path. Select a layer and choose `Layer` to fit that layer. Choose `Map` to fit all layers. Choose `Clear` to remove all layers.
-The layer tooltip shows its EPSG code when the dataset provides one.
-The status bar shows the map EPSG code.
+Select `Open` to choose one or more vector datasets. You can also drag files
+onto the host. Each dataset contributes its first layer. The layer control
+shows names, feature counts, stable IDs, geometry icons, visibility check
+boxes, and source paths. Select a layer and choose `Layer` to fit it, or use
+the context menu to zoom, rename, reorder, or remove it. Choose `Map` to fit
+all layers and `Clear` to remove all layers.
 
 Available file formats depend on the GDAL drivers in the build. The host does not display raster datasets.
 
@@ -69,6 +75,8 @@ window indefinitely.
 ## Test rendering backends
 
 The status bar shows the active rendering backend and rendering status. Automated mode selects GDI, then requests OpenGL. The OpenGL request can fall back to GDI when the scene or system does not support OpenGL.
+Automated vector-rendering checks hide the background tile layer so network
+tile responses cannot change the sampled pixels.
 
 With the default `Automatic` preference, Fill frames are painted with GDI
 until OpenGL fill meshes exist. The control prepares those meshes with

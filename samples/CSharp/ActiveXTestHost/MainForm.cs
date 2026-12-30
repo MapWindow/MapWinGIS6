@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Windows.Forms;
+using MapWinGIS.Controls;
 
 namespace MapWinGIS.ActiveXTestHost;
 
@@ -39,7 +40,7 @@ internal sealed class MainForm : Form
     private readonly HostOptions _options;
     private readonly Panel _surfacePanel;
     private readonly TextBox _diagnosticLog;
-    private readonly ListView _layerList;
+    private readonly LayerControl _layerControl;
     private readonly NumericUpDown _panStep;
     private readonly ToolStripButton _panModeButton;
     private readonly ToolStripButton _zoomInModeButton;
@@ -168,19 +169,12 @@ internal sealed class MainForm : Form
         });
 
         var layerPanel = new Panel { Dock = DockStyle.Fill };
-        _layerList = new ListView
+        _layerControl = new LayerControl
         {
-            Dock = DockStyle.Fill,
-            View = View.Details,
-            FullRowSelect = true,
-            HideSelection = false,
-            MultiSelect = false,
-            ShowItemToolTips = true
+            Dock = DockStyle.Fill
         };
-        _layerList.Columns.Add("Layer", 105);
-        _layerList.Columns.Add("Features", 65, HorizontalAlignment.Right);
-        _layerList.Columns.Add("ID", 75, HorizontalAlignment.Right);
-        layerPanel.Controls.Add(_layerList);
+        _layerControl.Error += OnLayerControlError;
+        layerPanel.Controls.Add(_layerControl);
 
         var layout = new SplitContainer
         {
@@ -303,7 +297,11 @@ internal sealed class MainForm : Form
         EnableDatasetDrop(this);
         EnableDatasetDrop(layout);
         EnableDatasetDrop(layerPanel);
-        EnableDatasetDrop(_layerList);
+        EnableDatasetDrop(_layerControl);
+        foreach (Control control in _layerControl.Controls)
+        {
+            EnableDatasetDrop(control);
+        }
         EnableDatasetDrop(_surfacePanel);
         Shown += OnShown;
         _diagnosticTimer.Tick += (_, _) => DrainDiagnostics();
@@ -439,6 +437,9 @@ internal sealed class MainForm : Form
             await RecordCheckAsync("Recreated repaint", VerifyRepaintAsync);
             RecordMeasurementCheck("Point and polyline rendering", VerifyGeometryFamilyRendering);
             RecordCheck("Multiple datasets and stable layer IDs", VerifyMultipleDatasetLoading);
+            RecordCheck(
+                "Layer control synchronization and commands",
+                VerifyLayerControlIntegration);
             RecordCheck("Mixed geometry rendering", VerifyMixedGeometryRendering);
             RecordCheck("Invalid layer ID handling", VerifyInvalidLayerIdHandling);
             RecordCheck("Zoom to individual layers", VerifyZoomToLayers);
@@ -621,7 +622,6 @@ internal sealed class MainForm : Form
     private void CreateHostedControl()
     {
         DisposeHostedControl();
-        _layerList.Items.Clear();
 
         var host = new ActiveXHostControl { Dock = DockStyle.Fill };
         EnableDatasetDrop(host);
@@ -636,6 +636,11 @@ internal sealed class MainForm : Form
                 "AxHost did not create a window and automation object for the ActiveX control.");
         }
 
+        _layerControl.Map = host;
+        if (_options.Automated)
+        {
+            ((IMapWinGISControlTiles)host.AutomationObject!).TileLayerVisible = false;
+        }
         ApplyMouseMode(_selectedMouseMode);
         Application.DoEvents();
         DrainDiagnostics();
@@ -670,13 +675,11 @@ internal sealed class MainForm : Form
                 "The control did not load the two-feature polygon test layer.");
         }
 
-        AddLayerListItem(new LoadedLayer(
-            (long)automation.GetLayerId(0), "sample", 2, TestDatasetPath));
         VerifyCoreInitialized("vector dataset load");
         RefreshStatus();
     }
 
-    private LoadedLayer AddVectorDataset(string path, List<string> warnings)
+    private long AddVectorDataset(string path, List<string> warnings)
     {
         if (_host?.AutomationObject is not object automationObject)
         {
@@ -694,10 +697,6 @@ internal sealed class MainForm : Form
         _awaitingFirstPaint = true;
         _firstPaintMilliseconds = null;
         UpdateTimingLabel();
-        var layer = new LoadedLayer(
-            layerId, Path.GetFileNameWithoutExtension(path), null, path);
-        ListViewItem item = AddLayerListItem(layer);
-
         // The load is committed. Metadata failures must not hide the layer or report a failed load.
         try
         {
@@ -713,11 +712,9 @@ internal sealed class MainForm : Form
 
             // This aggregate delta is valid only for one load at a time on the UI thread.
             long featureCount = currentFeatureCount - previousFeatureCount;
-            layer = layer with { FeatureCount = featureCount };
-            item.Tag = layer;
-            item.SubItems[1].Text = featureCount.ToString();
             long indexedLayerId = (long)automation.GetLayerId(previousLayerCount);
-            if (indexedLayerId != layerId)
+            if (indexedLayerId != layerId ||
+                (long)automation.GetLayerFeatureCount(layerId) != featureCount)
             {
                 throw new InvalidOperationException(
                     $"The control returned layer ID {layerId}, but index {previousLayerCount} reports ID {indexedLayerId}.");
@@ -728,10 +725,10 @@ internal sealed class MainForm : Form
             warnings.Add($"{path}: loaded as layer {layerId}, but metadata could not be verified. {ExplainOperationFailure(exception)}");
         }
 
-        return layer;
+        return layerId;
     }
 
-    private async Task<LoadedLayer> AddVectorDatasetAsync(
+    private async Task<long> AddVectorDatasetAsync(
         string path,
         List<string> warnings)
     {
@@ -782,13 +779,6 @@ internal sealed class MainForm : Form
         _awaitingFirstPaint = false;
         _firstPaintMilliseconds = firstPaintMilliseconds;
         UpdateTimingLabel();
-        var layer = new LoadedLayer(
-            result.LayerId,
-            Path.GetFileNameWithoutExtension(path),
-            null,
-            path);
-        ListViewItem item = AddLayerListItem(layer);
-
         try
         {
             int currentLayerCount = (int)automation.LayerCount;
@@ -802,12 +792,10 @@ internal sealed class MainForm : Form
             }
 
             long featureCount = currentFeatureCount - previousFeatureCount;
-            layer = layer with { FeatureCount = featureCount };
-            item.Tag = layer;
-            item.SubItems[1].Text = featureCount.ToString();
             long indexedLayerId =
                 (long)automation.GetLayerId(previousLayerCount);
-            if (indexedLayerId != result.LayerId)
+            if (indexedLayerId != result.LayerId ||
+                (long)automation.GetLayerFeatureCount(result.LayerId) != featureCount)
             {
                 throw new InvalidOperationException(
                     $"The control returned layer ID {result.LayerId}, but index {previousLayerCount} reports ID {indexedLayerId}.");
@@ -819,56 +807,7 @@ internal sealed class MainForm : Form
                 $"{path}: loaded as layer {result.LayerId}, but metadata could not be verified. {ExplainOperationFailure(exception)}");
         }
 
-        return layer;
-    }
-
-    private ListViewItem AddLayerListItem(LoadedLayer layer)
-    {
-        var item = new ListViewItem(layer.Name)
-        {
-            Tag = layer,
-            ToolTipText = GetLayerToolTip(layer)
-        };
-        item.SubItems.Add(layer.FeatureCount?.ToString() ?? "unavailable");
-        item.SubItems.Add(layer.Id.ToString());
-        _layerList.Items.Add(item);
-        return item;
-    }
-
-    private string GetLayerToolTip(LoadedLayer layer)
-    {
-        if (_host?.AutomationObject is object automationObject)
-        {
-            try
-            {
-                var projection =
-                    (IMapWinGISControlProjection)automationObject;
-                int epsg = projection.LayerDisplayEpsg(layer.Id);
-                if (epsg < 0)
-                {
-                    epsg = projection.LayerEpsg(layer.Id);
-                }
-                return epsg >= 0
-                    ? $"{layer.Path}\nEPSG: {epsg}"
-                    : $"{layer.Path}\nEPSG: unknown";
-            }
-            catch (COMException)
-            {
-            }
-        }
-        return layer.Path;
-    }
-
-    private void RefreshLayerToolTip(LoadedLayer layer)
-    {
-        foreach (ListViewItem item in _layerList.Items)
-        {
-            if (item.Tag is LoadedLayer { Id: long id } && id == layer.Id)
-            {
-                item.ToolTipText = GetLayerToolTip(layer);
-                return;
-            }
-        }
+        return result.LayerId;
     }
 
     private async void OpenVectorDatasets()
@@ -932,14 +871,12 @@ internal sealed class MainForm : Form
                         continue;
                     }
 
-                    LoadedLayer layer =
-                        await AddVectorDatasetAsync(path, warnings);
+                    long layerId = await AddVectorDatasetAsync(path, warnings);
                     if (choice == ProjectionMismatchChoice.Reproject)
                     {
                         LogHostDiagnostic(
-                            $"Applying display reprojection to layer {layer.Id}.");
-                        projection.ReprojectLayer(layer.Id);
-                        RefreshLayerToolTip(layer);
+                            $"Applying display reprojection to layer {layerId}.");
+                        projection.ReprojectLayer(layerId);
                     }
                 }
                 catch (Exception exception)
@@ -1070,9 +1007,10 @@ internal sealed class MainForm : Form
         dynamic automation = automationObject;
         LogHostDiagnostic("Clearing all vector layers and the map projection.");
         automation.ClearLayers();
-        _layerList.Items.Clear();
+        FlushLayerControlEvents();
         if ((int)automation.LayerCount != 0 || (long)automation.FeatureCount != 0 ||
-            (bool)automation.LayerLoaded)
+            (bool)automation.LayerLoaded ||
+            _layerControl.DisplayedLayers.Count != 0)
         {
             throw new InvalidOperationException(
                 "The control still reports loaded layers after clearing them.");
@@ -1122,7 +1060,7 @@ internal sealed class MainForm : Form
     {
         ClearLoadedLayers();
         List<string> warnings = [];
-        LoadedLayer[] layers = GeometryDatasetPaths
+        long[] layerIds = GeometryDatasetPaths
             .Select(path => AddVectorDataset(path, warnings))
             .ToArray();
         if (warnings.Count > 0)
@@ -1133,19 +1071,174 @@ internal sealed class MainForm : Form
         dynamic automation = GetAutomation();
         long[] expectedFeatureCounts =
             GeometryDatasets.Select(dataset => dataset.FeatureCount).ToArray();
-        if (layers.Any(layer => layer.Id <= 0) ||
-            layers.Select(layer => layer.Id).Distinct().Count() != layers.Length ||
-            !layers.Select(layer => layer.FeatureCount).SequenceEqual(
-                expectedFeatureCounts.Select(count => (long?)count)) ||
+        if (layerIds.Any(layerId => layerId <= 0) ||
+            layerIds.Distinct().Count() != layerIds.Length ||
+            !layerIds.Select(layerId =>
+                (long)automation.GetLayerFeatureCount(layerId)).SequenceEqual(
+                expectedFeatureCounts) ||
             (int)automation.LayerCount != GeometryDatasetPaths.Length ||
             (long)automation.FeatureCount != expectedFeatureCounts.Sum() ||
-            !layers.Select((layer, index) =>
-                (long)automation.GetLayerId(index) == layer.Id).All(matches => matches) ||
-            _layerList.Items.Count != GeometryDatasetPaths.Length)
+            !layerIds.Select((layerId, index) =>
+                (long)automation.GetLayerId(index) == layerId).All(matches => matches))
         {
             throw new InvalidOperationException(
                 "The geometry-family layers have inconsistent IDs or feature counts.");
         }
+
+        VerifyLayerControlMatchesAutomation();
+    }
+
+    private void VerifyLayerControlIntegration()
+    {
+        dynamic automation = GetAutomation();
+        MapLayer topLayer = _layerControl.DisplayedLayers[0];
+        string originalName = topLayer.Name;
+        int originalPosition = topLayer.Position;
+
+        try
+        {
+            VerifyLayerControlMatchesAutomation();
+
+            _layerControl.SelectLayerForTesting(topLayer.Id);
+            _layerControl.SetLayerVisibleThroughUiForTesting(topLayer.Id, false);
+            FlushLayerControlEvents();
+            if ((bool)automation.GetLayerVisible(topLayer.Id) ||
+                _layerControl.IsItemCheckedForTesting(topLayer.Id))
+            {
+                throw new InvalidOperationException(
+                    "The layer control did not hide the selected layer.");
+            }
+
+            automation.SetLayerVisible(topLayer.Id, true);
+            FlushLayerControlEvents();
+            if (!(bool)automation.GetLayerVisible(topLayer.Id) ||
+                !_layerControl.IsItemCheckedForTesting(topLayer.Id))
+            {
+                throw new InvalidOperationException(
+                    "The layer control did not reflect the API visibility change.");
+            }
+
+            string renamed = $"{originalName} renamed";
+            _layerControl.RenameLayerThroughUiForTesting(topLayer.Id, renamed);
+            FlushLayerControlEvents();
+            if ((string)automation.GetLayerName(topLayer.Id) != renamed ||
+                _layerControl.DisplayedLayers.Single(layer =>
+                    layer.Id == topLayer.Id).Name != renamed)
+            {
+                throw new InvalidOperationException(
+                    "The layer control did not rename the selected layer.");
+            }
+
+            automation.SetLayerName(topLayer.Id, originalName);
+            FlushLayerControlEvents();
+            if (_layerControl.DisplayedLayers.Single(layer =>
+                    layer.Id == topLayer.Id).Name != originalName)
+            {
+                throw new InvalidOperationException(
+                    "The layer control did not reflect the API name change.");
+            }
+
+            _layerControl.SelectLayerForTesting(topLayer.Id);
+            _layerControl.ClickMoveDownForTesting();
+            FlushLayerControlEvents();
+            if ((int)automation.GetLayerPosition(topLayer.Id) != originalPosition - 1)
+            {
+                throw new InvalidOperationException(
+                    "The layer control did not move the selected layer.");
+            }
+            VerifyLayerControlMatchesAutomation();
+
+            automation.MoveLayer(topLayer.Id, originalPosition);
+            FlushLayerControlEvents();
+            VerifyLayerControlMatchesAutomation();
+
+            _layerControl.SelectLayerForTesting(topLayer.Id);
+            _layerControl.ClickRemoveForTesting();
+            FlushLayerControlEvents();
+            if ((int)automation.LayerCount != GeometryDatasets.Length - 1 ||
+                _layerControl.DisplayedLayers.Any(layer => layer.Id == topLayer.Id))
+            {
+                throw new InvalidOperationException(
+                    "The layer control did not remove the selected layer.");
+            }
+
+            long apiRemovedId =
+                (long)automation.GetLayerId((int)automation.LayerCount - 1);
+            automation.RemoveLayer(apiRemovedId);
+            FlushLayerControlEvents();
+            if (_layerControl.DisplayedLayers.Any(layer => layer.Id == apiRemovedId))
+            {
+                throw new InvalidOperationException(
+                    "The layer control did not reflect an API layer removal.");
+            }
+
+            automation.ClearLayers();
+            FlushLayerControlEvents();
+            if ((int)automation.LayerCount != 0 ||
+                _layerControl.DisplayedLayers.Count != 0)
+            {
+                throw new InvalidOperationException(
+                    "The layer control did not reflect an API clear operation.");
+            }
+        }
+        finally
+        {
+            ClearLoadedLayers();
+            List<string> warnings = [];
+            foreach (string path in GeometryDatasetPaths)
+            {
+                AddVectorDataset(path, warnings);
+            }
+            if (warnings.Count > 0)
+            {
+                throw new InvalidOperationException(
+                    string.Join(Environment.NewLine, warnings));
+            }
+            VerifyLayerControlMatchesAutomation();
+        }
+    }
+
+    private void VerifyLayerControlMatchesAutomation()
+    {
+        FlushLayerControlEvents();
+        dynamic automation = GetAutomation();
+        int layerCount = (int)automation.LayerCount;
+        IReadOnlyList<MapLayer> displayed = _layerControl.DisplayedLayers;
+        if (displayed.Count != layerCount)
+        {
+            throw new InvalidOperationException(
+                $"The layer control shows {displayed.Count} layers, but the map reports {layerCount}.");
+        }
+
+        long[] engineIds = Enumerable.Range(0, layerCount)
+            .Select(position => (long)automation.GetLayerId(position))
+            .ToArray();
+        if (!displayed.Select(layer => layer.Id).SequenceEqual(engineIds.Reverse()))
+        {
+            throw new InvalidOperationException(
+                "The layer control's display order does not follow the engine positions.");
+        }
+
+        foreach (MapLayer layer in displayed)
+        {
+            if (layer.Position != (int)automation.GetLayerPosition(layer.Id) ||
+                layer.Name != (string)automation.GetLayerName(layer.Id) ||
+                layer.Visible != (bool)automation.GetLayerVisible(layer.Id) ||
+                layer.GeometryType != (int)automation.GetLayerGeometryType(layer.Id) ||
+                layer.FeatureCount != (long)automation.GetLayerFeatureCount(layer.Id) ||
+                layer.SourcePath != (string)automation.GetLayerSourcePath(layer.Id) ||
+                (int)layer.Kind != (int)automation.GetLayerKind(layer.Id))
+            {
+                throw new InvalidOperationException(
+                    $"The layer control metadata for layer {layer.Id} does not match the map.");
+            }
+        }
+    }
+
+    private void FlushLayerControlEvents()
+    {
+        Application.DoEvents();
+        Application.DoEvents();
     }
 
     private string VerifyGeometryFamilyRendering()
@@ -1159,9 +1252,9 @@ internal sealed class MainForm : Form
             {
                 ClearLoadedLayers();
                 List<string> warnings = [];
-                LoadedLayer layer = AddVectorDataset(dataset.Path, warnings);
+                long layerId = AddVectorDataset(dataset.Path, warnings);
                 if (warnings.Count > 0 ||
-                    layer.FeatureCount != dataset.FeatureCount)
+                    (long)automation.GetLayerFeatureCount(layerId) != dataset.FeatureCount)
                 {
                     throw new InvalidOperationException(
                         $"The {dataset.Name} fixture did not load with the expected feature count. " +
@@ -1264,8 +1357,9 @@ internal sealed class MainForm : Form
             {
                 ClearLoadedLayers();
                 List<string> warnings = [];
-                LoadedLayer layer = AddVectorDataset(dataset.Path, warnings);
-                if (warnings.Count > 0 || layer.FeatureCount != dataset.FeatureCount)
+                long layerId = AddVectorDataset(dataset.Path, warnings);
+                if (warnings.Count > 0 ||
+                    (long)automation.GetLayerFeatureCount(layerId) != dataset.FeatureCount)
                 {
                     throw new InvalidOperationException(
                         $"The {dataset.Name} performance fixture did not load.");
@@ -1334,10 +1428,9 @@ internal sealed class MainForm : Form
     private void VerifyZoomToLayers()
     {
         dynamic automation = GetAutomation();
-        for (int index = 0; index < _layerList.Items.Count; index++)
+        for (int index = 0; index < (int)automation.LayerCount; index++)
         {
-            LoadedLayer layer = GetLoadedLayer(index);
-            automation.ZoomToLayer(layer.Id);
+            automation.ZoomToLayer((long)automation.GetLayerId(index));
             RepaintHost();
         }
 
@@ -1596,20 +1689,24 @@ internal sealed class MainForm : Form
 
     private void VerifyClearAndReload()
     {
-        long previousLayerId = GetLoadedLayer(_layerList.Items.Count - 1).Id;
+        dynamic automation = GetAutomation();
+        int previousLayerCount = (int)automation.LayerCount;
+        long previousLayerId =
+            (long)automation.GetLayerId(previousLayerCount - 1);
         ClearLoadedLayers();
         List<string> warnings = [];
-        LoadedLayer reloadedLayer = AddVectorDataset(TestDatasetPath, warnings);
+        long reloadedLayerId = AddVectorDataset(TestDatasetPath, warnings);
         if (warnings.Count > 0)
         {
             throw new InvalidOperationException(string.Join(Environment.NewLine, warnings));
         }
 
-        if (reloadedLayer.Id <= previousLayerId ||
-            reloadedLayer.FeatureCount != 2 ||
-            (int)GetAutomation().LayerCount != 1 ||
-            (long)GetAutomation().FeatureCount != 2 ||
-            _layerList.Items.Count != 1)
+        FlushLayerControlEvents();
+        if (reloadedLayerId <= previousLayerId ||
+            (long)automation.GetLayerFeatureCount(reloadedLayerId) != 2 ||
+            (int)automation.LayerCount != 1 ||
+            (long)automation.FeatureCount != 2 ||
+            _layerControl.DisplayedLayers.Count != 1)
         {
             throw new InvalidOperationException(
                 "Reloading after clearing did not create a new stable layer with the expected feature count.");
@@ -1701,17 +1798,6 @@ internal sealed class MainForm : Form
         }
     }
 
-    private LoadedLayer GetLoadedLayer(int index)
-    {
-        if (index < 0 || index >= _layerList.Items.Count ||
-            _layerList.Items[index].Tag is not LoadedLayer layer)
-        {
-            throw new InvalidOperationException($"No loaded layer exists at index {index}.");
-        }
-
-        return layer;
-    }
-
     private void VerifyNavigation(
         Action<dynamic> operation,
         int expectedLayerCount = -1,
@@ -1788,7 +1874,9 @@ internal sealed class MainForm : Form
             {
                 throw new InvalidOperationException(failure);
             }
-            if ((int)automation.LayerCount != 1 || _layerList.Items.Count != 1 ||
+            FlushLayerControlEvents();
+            if ((int)automation.LayerCount != 1 ||
+                _layerControl.DisplayedLayers.Count != 1 ||
                 _backendLabel.Text != "Backend: GDI" ||
                 _renderingStatusLabel.Text != $"Rendering: {(string)automation.RenderingStatus}")
             {
@@ -1805,8 +1893,7 @@ internal sealed class MainForm : Form
 
     private void ZoomToSelectedLayer()
     {
-        if (_layerList.SelectedItems.Count == 0 ||
-            _layerList.SelectedItems[0].Tag is not LoadedLayer layer)
+        if (_layerControl.SelectedLayer is not MapLayer layer)
         {
             _renderingStatusLabel.Text = "Rendering: select a layer first.";
             return;
@@ -1847,7 +1934,7 @@ internal sealed class MainForm : Form
         if (_host?.AutomationObject is not object automationObject)
         {
             _coreStatusLabel.Text = "Core: inactive";
-            _layerCountLabel.Text = $"Layers: {_layerList.Items.Count}";
+            _layerCountLabel.Text = "Layers: 0";
             _featureCountLabel.Text = "Features: unavailable";
             _epsgLabel.Text = "EPSG: -";
             _backendLabel.Text = "Backend: unavailable";
@@ -1880,6 +1967,24 @@ internal sealed class MainForm : Form
             "MapWinGIS ActiveX Test Host",
             MessageBoxButtons.OK,
             MessageBoxIcon.Error);
+    }
+
+    private void OnLayerControlError(
+        object? sender,
+        LayerControlErrorEventArgs eventArgs)
+    {
+        string message = ExplainOperationFailure(eventArgs.Exception);
+        LogHostDiagnostic($"Layer control operation failed: {message}");
+        _renderingStatusLabel.Text = $"Rendering: {message}";
+        if (!_options.Automated)
+        {
+            MessageBox.Show(
+                this,
+                message,
+                "Layer operation failed",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+        }
     }
 
     private void AddToolButton(
@@ -2359,7 +2464,9 @@ internal sealed class MainForm : Form
     private void VerifyDispose()
     {
         DisposeHostedControl();
-        if (_host is not null || _surfacePanel.Controls.Count != 0)
+        if (_host is not null ||
+            _surfacePanel.Controls.Count != 0 ||
+            _layerControl.DisplayedLayers.Count != 0)
         {
             throw new InvalidOperationException("The hosted control was not disposed.");
         }
@@ -2375,6 +2482,20 @@ internal sealed class MainForm : Form
         ActiveXHostControl host = _host;
         DrainDiagnostics();
         LogHostDiagnostic("Disposing the ActiveX control.");
+        try
+        {
+            if (host.AutomationObject is object automationObject)
+            {
+                ((dynamic)automationObject).ClearLayers();
+            }
+        }
+        catch (Exception exception)
+        {
+            LogHostDiagnostic(
+                $"Could not clear layers before control disposal: {ExplainOperationFailure(exception)}");
+        }
+
+        _layerControl.Map = null;
         _host = null;
         _surfacePanel.Controls.Remove(host);
         host.Dispose();
@@ -2653,7 +2774,6 @@ internal sealed class MainForm : Form
         ZoomOut = 2
     }
 
-    private sealed record LoadedLayer(long Id, string Name, long? FeatureCount, string Path);
     private sealed record GeometryDataset(
         string Path,
         string Name,

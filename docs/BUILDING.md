@@ -99,10 +99,12 @@ process only. The launcher does not read, add, overwrite, or remove COM
 registration.
 
 Manual mode starts with a generated two-polygon layer. Use `Open` to select
-vector datasets, or drag files onto the host. Each load adds an entry to the
-layer list with its name, feature count, stable ID, and file path tooltip.
-Only the first layer of each dataset is loaded. Available formats depend on
-the GDAL drivers in the build.
+vector datasets, or drag files onto the host. The sample uses the reusable
+`MapWinGIS.Controls.LayerControl` on the left and binds it to the OCX after
+activation. The control provides names, feature counts, stable IDs, visibility,
+geometry icons, source paths, and context-menu layer commands without a second
+host-owned layer list. Only the first layer of each dataset is loaded.
+Available formats depend on the GDAL drivers in the build.
 
 Use `Clear` to remove all layers. `Zoom +` and `Zoom -` change the zoom,
 `Map` fits all layers, and `Layer` fits the selected layer. The arrow

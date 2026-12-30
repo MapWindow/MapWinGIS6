@@ -30,6 +30,9 @@ add_custom_target(build_activex_host
     VERBATIM
 )
 add_dependencies(build_activex_host MapWinGIS.ActiveX MapWinGIS.RuntimeData)
+if(TARGET build_mapwingis_controls)
+    add_dependencies(build_activex_host build_mapwingis_controls)
+endif()
 
 find_program(MWG_PWSH_EXECUTABLE NAMES pwsh)
 if(MWG_PWSH_EXECUTABLE)

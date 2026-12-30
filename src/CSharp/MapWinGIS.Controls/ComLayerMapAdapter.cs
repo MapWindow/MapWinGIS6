@@ -9,13 +9,24 @@ namespace MapWinGIS.Controls;
 
 internal sealed class ComLayerMapAdapter : ILayerMapAdapter
 {
+    private delegate void LayerPositionChanged(long layerId, int position);
+    private delegate void LayerMoved(
+        long layerId,
+        int oldPosition,
+        int newPosition);
+    private delegate void LayerVisibilityChanged(long layerId, bool visible);
+    private delegate void LayerNameChanged(long layerId);
+    private delegate void LayersCleared();
+
+    private static readonly Guid EventsInterfaceId =
+        new("3EC7E255-3045-4A32-A9DA-12FA310FD3F0");
+
     private readonly ISynchronizeInvoke _synchronize;
     private readonly IComponent? _mapOwner;
     private readonly object _automation;
     private readonly IMapWinGISControl7 _control;
-    private readonly IConnectionPoint _connectionPoint;
-    private readonly ComEventSink _eventSink;
-    private readonly int _eventCookie;
+    private readonly (int DispatchId, Delegate Handler)[] _eventSubscriptions;
+    private int _subscribedEventCount;
     private bool _disposed;
 
     public ComLayerMapAdapter(object map, ISynchronizeInvoke synchronize)
@@ -26,14 +37,32 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
             throw new ArgumentException(
                 "The map does not expose IMapWinGISControl7.",
                 nameof(map));
-        var container = _automation as IConnectionPointContainer ??
-            throw new ArgumentException(
-                "The map does not expose an ActiveX connection point.",
-                nameof(map));
-        Guid eventId = typeof(IMapWinGISControlEvents).GUID;
-        container.FindConnectionPoint(ref eventId, out _connectionPoint);
-        _eventSink = new ComEventSink(PublishLayersChanged);
-        _connectionPoint.Advise(_eventSink, out _eventCookie);
+        _eventSubscriptions =
+        [
+            (3, new LayerPositionChanged(OnLayerPositionChanged)),
+            (4, new LayerPositionChanged(OnLayerPositionChanged)),
+            (5, new LayerMoved(OnLayerMoved)),
+            (6, new LayerVisibilityChanged(OnLayerVisibilityChanged)),
+            (7, new LayerNameChanged(OnLayerNameChanged)),
+            (8, new LayersCleared(OnLayersCleared))
+        ];
+        try
+        {
+            foreach ((int dispatchId, Delegate handler) in _eventSubscriptions)
+            {
+                ComEventsHelper.Combine(
+                    _automation,
+                    EventsInterfaceId,
+                    dispatchId,
+                    handler);
+                _subscribedEventCount++;
+            }
+        }
+        catch
+        {
+            RemoveEventSubscriptions();
+            throw;
+        }
 
         _mapOwner = map as IComponent;
         if (_mapOwner is not null)
@@ -121,7 +150,7 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
 
         try
         {
-            _connectionPoint.Unadvise(_eventCookie);
+            RemoveEventSubscriptions();
         }
         catch (Exception ex) when (
             ex is COMException or InvalidComObjectException or ObjectDisposedException)
@@ -183,46 +212,46 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
         action();
     }
 
-    [ComVisible(true)]
-    [ClassInterface(ClassInterfaceType.None)]
-    private sealed class ComEventSink(Action publishLayersChanged) : IMapWinGISControlEvents
+    private void OnLayerPositionChanged(long layerId, int position)
     {
-        public void GdalProgress(long operationId, double progress, string message)
-        {
-        }
+        PublishLayersChanged();
+    }
 
-        public void GdalOperationCompleted(long operationId)
-        {
-        }
+    private void OnLayerMoved(
+        long layerId,
+        int oldPosition,
+        int newPosition)
+    {
+        PublishLayersChanged();
+    }
 
-        public void LayerAdded(long layerId, int position)
-        {
-            publishLayersChanged();
-        }
+    private void OnLayerVisibilityChanged(long layerId, bool visible)
+    {
+        PublishLayersChanged();
+    }
 
-        public void LayerRemoved(long layerId, int position)
-        {
-            publishLayersChanged();
-        }
+    private void OnLayerNameChanged(long layerId)
+    {
+        PublishLayersChanged();
+    }
 
-        public void LayerMoved(long layerId, int oldPosition, int newPosition)
-        {
-            publishLayersChanged();
-        }
+    private void OnLayersCleared()
+    {
+        PublishLayersChanged();
+    }
 
-        public void LayerVisibilityChanged(long layerId, bool visible)
+    private void RemoveEventSubscriptions()
+    {
+        while (_subscribedEventCount > 0)
         {
-            publishLayersChanged();
-        }
-
-        public void LayerNameChanged(long layerId)
-        {
-            publishLayersChanged();
-        }
-
-        public void LayersCleared()
-        {
-            publishLayersChanged();
+            (int dispatchId, Delegate handler) =
+                _eventSubscriptions[_subscribedEventCount - 1];
+            ComEventsHelper.Remove(
+                _automation,
+                EventsInterfaceId,
+                dispatchId,
+                handler);
+            _subscribedEventCount--;
         }
     }
 }

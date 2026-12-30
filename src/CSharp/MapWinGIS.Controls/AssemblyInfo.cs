@@ -3,3 +3,4 @@
 using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo("MapWinGIS.Controls.Tests")]
+[assembly: InternalsVisibleTo("ActiveXTestHost")]
