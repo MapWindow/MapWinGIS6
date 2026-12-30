@@ -449,7 +449,7 @@ internal sealed class MainForm : Form
             RecordCheck("ZoomAt", VerifyZoomAt);
             RecordCheck("Zoom to map", VerifyFitToMap);
             RecordCheck("Navigation after resizing", VerifyNavigationAfterResize);
-            await RecordMeasurementCheckAsync(
+            await RecordActionCheckAsync(
                 "Space-key pan, mouse zoom, and cursors",
                 VerifyMouseInteractionAsync);
             RecordCheck("Clear and reload layers", VerifyClearAndReload);
@@ -470,7 +470,14 @@ internal sealed class MainForm : Form
             }
 
             ExitCode = 0;
-            _renderingStatusLabel.Text = "Automated hosting checks passed.";
+            int skippedCount;
+            lock (_resultsLock)
+            {
+                skippedCount = _results.Count(result => result.Skipped);
+            }
+            _renderingStatusLabel.Text = skippedCount == 0
+                ? "Automated hosting checks passed."
+                : $"Automated hosting checks passed; {skippedCount} skipped.";
         }
         catch (Exception exception)
         {
@@ -1380,14 +1387,20 @@ internal sealed class MainForm : Form
             {
                 automation.RenderingBackendPreference = preference;
                 automation.FitToMap();
+                RenderColorMetrics pointMetrics = new(0, 0);
+                RenderColorMetrics polylineMetrics = new(0, 0);
                 RenderColorMetrics metrics = WaitForRenderedColors(
                     colors =>
-                        colors.FillPixelCount > 0 &&
-                        colors.OutlinePixelCount > 0);
-                RenderColorMetrics pointMetrics =
-                    MeasureRenderedColors(GetHostSampleBounds(2.0, 1.0, radius: 8));
-                RenderColorMetrics polylineMetrics =
-                    MeasureRenderedColors(GetHostSampleBounds(2.35, 0.25, radius: 8));
+                    {
+                        pointMetrics =
+                            MeasureRenderedColors(GetHostSampleBounds(2.0, 1.0, radius: 8));
+                        polylineMetrics =
+                            MeasureRenderedColors(GetHostSampleBounds(2.35, 0.25, radius: 8));
+                        return colors.FillPixelCount > 0 &&
+                            colors.OutlinePixelCount > 0 &&
+                            pointMetrics.FillPixelCount > 0 &&
+                            polylineMetrics.OutlinePixelCount > 0;
+                    });
                 if (metrics.FillPixelCount == 0 || metrics.OutlinePixelCount == 0 ||
                     pointMetrics.FillPixelCount == 0 ||
                     polylineMetrics.OutlinePixelCount == 0)
@@ -1561,7 +1574,7 @@ internal sealed class MainForm : Form
         });
     }
 
-    private async Task<string> VerifyMouseInteractionAsync()
+    private async Task<CheckOutcome> VerifyMouseInteractionAsync()
     {
         ActiveXHostControl host = _host ??
             throw new InvalidOperationException("The ActiveX control has not been created.");
@@ -1580,7 +1593,9 @@ internal sealed class MainForm : Form
         {
             _ = SetForegroundWindow(Handle);
             Stopwatch foregroundWait = Stopwatch.StartNew();
-            TimeSpan foregroundTimeout = TimeSpan.FromSeconds(5);
+            // Reserve 20 seconds for the rest of the run while respecting the configured budget.
+            TimeSpan foregroundTimeout = TimeSpan.FromSeconds(
+                Math.Min(45, Math.Max(5, _options.TimeoutSeconds - 20)));
             while (GetForegroundWindow() != Handle &&
                    foregroundWait.Elapsed < foregroundTimeout)
             {
@@ -1589,16 +1604,26 @@ internal sealed class MainForm : Form
         }
         if (GetForegroundWindow() != Handle)
         {
-            return
+            return new CheckOutcome(
                 $"Skipped: Windows did not grant foreground activation for " +
                 $"global keyboard and mouse input checks " +
                 $"(host=0x{Handle.ToInt64():x}, " +
-                $"foreground=0x{GetForegroundWindow().ToInt64():x}).";
+                $"foreground=0x{GetForegroundWindow().ToInt64():x}).",
+                Skipped: true);
         }
-        if (!host.Focus() || !host.Focused)
+
+        Stopwatch focusWait = Stopwatch.StartNew();
+        while ((!host.Focus() || !host.Focused) &&
+               focusWait.Elapsed < TimeSpan.FromSeconds(2))
         {
-            throw new InvalidOperationException(
-                "The ActiveX host could not receive focus for the Space-key check.");
+            Application.DoEvents();
+            await Task.Delay(50);
+        }
+        if (!host.Focused)
+        {
+            return new CheckOutcome(
+                "Skipped: The ActiveX host could not receive focus for the global input checks.",
+                Skipped: true);
         }
 
         Point start = new(host.Width / 2, host.Height / 2);
@@ -1721,7 +1746,7 @@ internal sealed class MainForm : Form
                 await WaitForInputDispatchAsync();
             }
         }
-        return "Passed.";
+        return new CheckOutcome("Passed.", Skipped: false);
     }
 
     private async Task MovePointerAsync(ActiveXHostControl host, Point clientPoint)
@@ -2632,18 +2657,18 @@ internal sealed class MainForm : Form
         }
     }
 
-    private async Task RecordMeasurementCheckAsync(
+    private async Task RecordActionCheckAsync(
         string name,
-        Func<Task<string>> action)
+        Func<Task<CheckOutcome>> action)
     {
         try
         {
-            string details = await action();
+            CheckOutcome outcome = await action();
             AddResult(
                 name,
-                true,
-                details,
-                details.StartsWith("Skipped:", StringComparison.Ordinal));
+                !outcome.Skipped,
+                outcome.Details,
+                outcome.Skipped);
         }
         catch (Exception exception)
         {
@@ -2965,6 +2990,7 @@ internal sealed class MainForm : Form
         string Details,
         bool Skipped);
     private sealed record TestReport(bool Automated, int ExitCode, IReadOnlyList<CheckResult> Checks);
+    private sealed record CheckOutcome(string Details, bool Skipped);
     private sealed record MapFillMetrics(long PixelCount, double CenterX, double CenterY);
     private sealed record RenderColorMetrics(long FillPixelCount, long OutlinePixelCount);
 

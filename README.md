@@ -163,14 +163,17 @@ Release build, run
 ### Updating dependencies
 
 Dependencies are managed in manifest mode through `vcpkg.json`. To update the
-vcpkg baseline, pull the sibling vcpkg checkout, preview the update, and then
-apply it:
+vcpkg baseline, update the sibling vcpkg checkout from its default branch,
+rebuild the vcpkg tool, preview the update, and then apply it:
 
 ```powershell
-git -C ..\vcpkg pull --ff-only
+git -C ..\vcpkg fetch origin
+git -C ..\vcpkg switch --force-create master origin/master
 $env:MWG_VCPKG_ROOT = (Resolve-Path ..\vcpkg).Path
+& "$env:MWG_VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
 & "$env:MWG_VCPKG_ROOT\vcpkg.exe" x-update-baseline --dry-run
 & "$env:MWG_VCPKG_ROOT\vcpkg.exe" x-update-baseline
+pwsh -File build\scripts\bootstrap-vcpkg.ps1 -Baseline
 cmake --preset x64-debug
 ```
 
