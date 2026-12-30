@@ -174,6 +174,7 @@ internal sealed class MainForm : Form
             Dock = DockStyle.Fill
         };
         _layerControl.Error += OnLayerControlError;
+        _layerControl.SelectedLayerChanged += (_, _) => RefreshStatus();
         layerPanel.Controls.Add(_layerControl);
 
         var layout = new SplitContainer
@@ -713,11 +714,14 @@ internal sealed class MainForm : Form
             // This aggregate delta is valid only for one load at a time on the UI thread.
             long featureCount = currentFeatureCount - previousFeatureCount;
             long indexedLayerId = (long)automation.GetLayerId(previousLayerCount);
+            long indexedFeatureCount =
+                (long)automation.GetLayerFeatureCount(layerId);
             if (indexedLayerId != layerId ||
-                (long)automation.GetLayerFeatureCount(layerId) != featureCount)
+                indexedFeatureCount != featureCount)
             {
                 throw new InvalidOperationException(
-                    $"The control returned layer ID {layerId}, but index {previousLayerCount} reports ID {indexedLayerId}.");
+                    $"Layer metadata mismatch: expected layer ID {layerId} with {featureCount} features, " +
+                    $"but index {previousLayerCount} reports ID {indexedLayerId} with {indexedFeatureCount} features.");
             }
         }
         catch (Exception exception)
@@ -794,11 +798,14 @@ internal sealed class MainForm : Form
             long featureCount = currentFeatureCount - previousFeatureCount;
             long indexedLayerId =
                 (long)automation.GetLayerId(previousLayerCount);
+            long indexedFeatureCount =
+                (long)automation.GetLayerFeatureCount(result.LayerId);
             if (indexedLayerId != result.LayerId ||
-                (long)automation.GetLayerFeatureCount(result.LayerId) != featureCount)
+                indexedFeatureCount != featureCount)
             {
                 throw new InvalidOperationException(
-                    $"The control returned layer ID {result.LayerId}, but index {previousLayerCount} reports ID {indexedLayerId}.");
+                    $"Layer metadata mismatch: expected layer ID {result.LayerId} with {featureCount} features, " +
+                    $"but index {previousLayerCount} reports ID {indexedLayerId} with {indexedFeatureCount} features.");
             }
         }
         catch (Exception exception)
@@ -1094,6 +1101,7 @@ internal sealed class MainForm : Form
         MapLayer topLayer = _layerControl.DisplayedLayers[0];
         string originalName = topLayer.Name;
         int originalPosition = topLayer.Position;
+        Exception? operationFailure = null;
 
         try
         {
@@ -1181,20 +1189,33 @@ internal sealed class MainForm : Form
                     "The layer control did not reflect an API clear operation.");
             }
         }
+        catch (Exception exception)
+        {
+            operationFailure = exception;
+            throw;
+        }
         finally
         {
-            ClearLoadedLayers();
-            List<string> warnings = [];
-            foreach (string path in GeometryDatasetPaths)
+            try
             {
-                AddVectorDataset(path, warnings);
+                ClearLoadedLayers();
+                List<string> warnings = [];
+                foreach (string path in GeometryDatasetPaths)
+                {
+                    AddVectorDataset(path, warnings);
+                }
+                if (warnings.Count > 0)
+                {
+                    throw new InvalidOperationException(
+                        string.Join(Environment.NewLine, warnings));
+                }
+                VerifyLayerControlMatchesAutomation();
             }
-            if (warnings.Count > 0)
+            catch (Exception exception) when (operationFailure is not null)
             {
-                throw new InvalidOperationException(
-                    string.Join(Environment.NewLine, warnings));
+                LogHostDiagnostic(
+                    $"Layer control cleanup also failed: {ExplainOperationFailure(exception)}");
             }
-            VerifyLayerControlMatchesAutomation();
         }
     }
 
@@ -1237,8 +1258,50 @@ internal sealed class MainForm : Form
 
     private void FlushLayerControlEvents()
     {
-        Application.DoEvents();
-        Application.DoEvents();
+        var deadline = Stopwatch.StartNew();
+        while (deadline.Elapsed < TimeSpan.FromSeconds(2))
+        {
+            Application.DoEvents();
+            if (LayerControlMatchesAutomation())
+            {
+                return;
+            }
+
+            Thread.Sleep(10);
+        }
+
+        throw new TimeoutException(
+            "The layer control did not synchronize with the ActiveX map within two seconds.");
+    }
+
+    private bool LayerControlMatchesAutomation()
+    {
+        dynamic automation = GetAutomation();
+        IReadOnlyList<MapLayer> displayed = _layerControl.DisplayedLayers;
+        int layerCount = (int)automation.LayerCount;
+        if (displayed.Count != layerCount)
+        {
+            return false;
+        }
+
+        for (int position = 0; position < layerCount; position++)
+        {
+            MapLayer layer = displayed[layerCount - position - 1];
+            long layerId = (long)automation.GetLayerId(position);
+            if (layer.Id != layerId ||
+                layer.Position != (int)automation.GetLayerPosition(layerId) ||
+                layer.Name != (string)automation.GetLayerName(layerId) ||
+                layer.Visible != (bool)automation.GetLayerVisible(layerId) ||
+                layer.GeometryType != (int)automation.GetLayerGeometryType(layerId) ||
+                layer.FeatureCount != (long)automation.GetLayerFeatureCount(layerId) ||
+                layer.SourcePath != (string)automation.GetLayerSourcePath(layerId) ||
+                (int)layer.Kind != (int)automation.GetLayerKind(layerId))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private string VerifyGeometryFamilyRendering()
@@ -1691,6 +1754,11 @@ internal sealed class MainForm : Form
     {
         dynamic automation = GetAutomation();
         int previousLayerCount = (int)automation.LayerCount;
+        if (previousLayerCount == 0)
+        {
+            throw new InvalidOperationException(
+                "Expected a loaded layer before verifying clear and reload.");
+        }
         long previousLayerId =
             (long)automation.GetLayerId(previousLayerCount - 1);
         ClearLoadedLayers();
@@ -2482,19 +2550,6 @@ internal sealed class MainForm : Form
         ActiveXHostControl host = _host;
         DrainDiagnostics();
         LogHostDiagnostic("Disposing the ActiveX control.");
-        try
-        {
-            if (host.AutomationObject is object automationObject)
-            {
-                ((dynamic)automationObject).ClearLayers();
-            }
-        }
-        catch (Exception exception)
-        {
-            LogHostDiagnostic(
-                $"Could not clear layers before control disposal: {ExplainOperationFailure(exception)}");
-        }
-
         _layerControl.Map = null;
         _host = null;
         _surfacePanel.Controls.Remove(host);

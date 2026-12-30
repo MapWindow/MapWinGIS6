@@ -3,6 +3,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 
 namespace MapWinGIS.Controls;
@@ -60,7 +61,15 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
         }
         catch
         {
-            RemoveEventSubscriptions();
+            try
+            {
+                RemoveEventSubscriptions();
+            }
+            catch (Exception cleanupException)
+            {
+                Trace.TraceWarning(
+                    $"The map event sink cleanup failed: {cleanupException.Message}");
+            }
             throw;
         }
 
@@ -181,6 +190,11 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
 
     private void PublishLayersChanged()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         MarshalToUi(() =>
         {
             if (!_disposed)
@@ -242,16 +256,29 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
 
     private void RemoveEventSubscriptions()
     {
+        Exception? firstException = null;
         while (_subscribedEventCount > 0)
         {
-            (int dispatchId, Delegate handler) =
-                _eventSubscriptions[_subscribedEventCount - 1];
-            ComEventsHelper.Remove(
-                _automation,
-                EventsInterfaceId,
-                dispatchId,
-                handler);
             _subscribedEventCount--;
+            (int dispatchId, Delegate handler) =
+                _eventSubscriptions[_subscribedEventCount];
+            try
+            {
+                ComEventsHelper.Remove(
+                    _automation,
+                    EventsInterfaceId,
+                    dispatchId,
+                    handler);
+            }
+            catch (Exception exception)
+            {
+                firstException ??= exception;
+            }
+        }
+
+        if (firstException is not null)
+        {
+            ExceptionDispatchInfo.Capture(firstException).Throw();
         }
     }
 }
