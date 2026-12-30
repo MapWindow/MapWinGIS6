@@ -160,6 +160,24 @@ Release build, run
 `bin\Release\x64\MapWinGIS.Core.GdalInitialization.Tests.exe`, and
 `bin\Release\x64\MapWinGIS.ActiveX.Tests.exe`.
 
+### Updating dependencies
+
+Dependencies are managed in manifest mode through `vcpkg.json`. To update the
+vcpkg baseline, pull the sibling vcpkg checkout, preview the update, and then
+apply it:
+
+```powershell
+git -C ..\vcpkg pull --ff-only
+$env:MWG_VCPKG_ROOT = (Resolve-Path ..\vcpkg).Path
+& "$env:MWG_VCPKG_ROOT\vcpkg.exe" x-update-baseline --dry-run
+& "$env:MWG_VCPKG_ROOT\vcpkg.exe" x-update-baseline
+cmake --preset x64-debug
+```
+
+The configure step resolves and rebuilds packages for the new baseline. Updating
+the baseline can require a long rebuild of GDAL and its dependency tree. Commit
+the resulting `vcpkg.json` change so developers and CI use the same baseline.
+
 For additional configurations, dependency features, and troubleshooting, see
 [docs/BUILDING.md](docs/BUILDING.md).
 

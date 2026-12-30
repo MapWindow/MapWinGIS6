@@ -198,7 +198,9 @@ changed. The build does not register anything with COM.
 ## Dependencies
 
 All dependencies come from vcpkg; see `vcpkg.json`. There is no manual SDK
-download and no `support\` folder.
+download and no `support\` folder. See [Updating
+dependencies](../README.md#updating-dependencies) for the supported baseline
+update procedure.
 
 Manifest features:
 
