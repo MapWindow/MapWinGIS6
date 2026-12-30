@@ -108,13 +108,25 @@ jobs:
               exit $LASTEXITCODE
             }
           }
+          dotnet test tests/MapWinGIS.Controls.Tests/MapWinGIS.Controls.Tests.csproj `
+            --configuration ${{ inputs.configuration }} `
+            --no-build `
+            -p:Platform=${{ inputs.platform }} `
+            -p:MwgCMakeBuild=true `
+            --logger "trx;LogFileName=testresults-controls-${{ inputs.platform }}-${{ inputs.configuration }}.trx" `
+            --results-directory .
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
 
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: testresults-${{ inputs.platform }}-${{ inputs.configuration }}
-          path: testresults-*-${{ inputs.platform }}-${{ inputs.configuration }}.xml
+          path: |
+            testresults-*-${{ inputs.platform }}-${{ inputs.configuration }}.xml
+            testresults-controls-${{ inputs.platform }}-${{ inputs.configuration }}.trx
           if-no-files-found: ignore
 
       - name: Upload binaries

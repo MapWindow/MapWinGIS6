@@ -12,6 +12,11 @@
   only once.
 - ActiveX test project: `tests/MapWinGIS.ActiveX.Tests`, built with the solution
   or CMake when `MWG_BUILD_ACTIVEX` is enabled.
+- Managed WinForms control tests:
+  `tests/MapWinGIS.Controls.Tests`, built with the solution or CMake when the
+  .NET SDK and ActiveX target are available. The project uses MSTest on
+  `net10.0-windows`; COM behavior is exercised through the internal
+  `ILayerMapAdapter` seam so tests do not require OCX registration.
 - CMake registers the Core tests independently of ActiveX. It adds the
   ActiveX-specific suite only when ActiveX is enabled.
 - ActiveX implementation sources used by tests are compiled into the test

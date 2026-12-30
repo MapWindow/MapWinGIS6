@@ -121,6 +121,15 @@ Release CMake workflows explicitly disable it. `MwgEnableActiveXTestHooks` in
 MSBuild defaults to Debug and is explicitly disabled for Release builds. Tests
 that need hooks skip when absent.
 
+Managed presentation uses the public COM boundary. `MapWinGIS.Controls`
+keeps interop declarations and its connection-point sink inside
+`ComLayerMapAdapter`; layer-control code consumes only `ILayerMapAdapter`
+snapshots and the stable map API. Layer events are treated as potentially
+off-thread and marshaled to the bound WinForms control before UI work. Detaching
+or owner disposal calls `Unadvise`, so the control does not keep a stale COM
+sink alive. See `src/CSharp/MapWinGIS.Controls/ComLayerMapAdapter.cs` and
+`LayerControl.cs`.
+
 ## Current limits
 
 The control exposes a deliberately small v6 automation API. It does not expose

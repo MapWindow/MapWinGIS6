@@ -130,6 +130,13 @@ badge for the active provider's attribution after the cached or rendered layer
 frame. Attribution remains visible when tile images are hidden and is not
 stored in either renderer's cache.
 
+Managed presentation controls belong under `src/CSharp` and consume only the
+published ActiveX automation contract. `MapWinGIS.Controls` isolates COM
+interfaces and connection-point subscription in `ComLayerMapAdapter`; the
+WinForms `LayerControl` keeps the OCX authoritative, refreshes snapshots from
+the public API, and receives adapter events on the UI thread. The adapter
+unsubscribes on detach and does not retain an independent layer model.
+
 `MapView` owns a registry of `TileProvider` values seeded with the default
 OpenStreetMap preset. Core hosts register custom providers with
 `RegisterTileProvider`, enumerate them through `TileProviderCount` and
