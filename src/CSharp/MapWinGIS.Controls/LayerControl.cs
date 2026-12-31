@@ -2,6 +2,7 @@
 
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 
 namespace MapWinGIS.Controls;
@@ -15,6 +16,7 @@ public sealed class LayerControlErrorEventArgs(Exception exception) : EventArgs
 public sealed class LayerControl : UserControl
 {
     private const int InvalidArgumentHResult = unchecked((int)0x80070057);
+    private const int IconLogicalSize = 24;
 
     private enum ShapeType
     {
@@ -34,6 +36,9 @@ public sealed class LayerControl : UserControl
 
     private readonly ListView _listView;
     private readonly ImageList _imageList = new();
+    private readonly Dictionary<LayerIconKey, Bitmap> _iconCache = [];
+    private readonly Dictionary<LayerIconKey, int> _iconIndexes = [];
+    private readonly HashSet<LayerIconKey> _populatedIconKeys = [];
     private readonly ContextMenuStrip _contextMenu = new();
     private readonly ToolStripMenuItem _moveUp = new("Move up");
     private readonly ToolStripMenuItem _moveDown = new("Move down");
@@ -46,14 +51,17 @@ public sealed class LayerControl : UserControl
     private bool _refreshPending;
     private bool _selectionPending;
     private bool _disposed;
+    private int _iconPixelSize;
+    private int _populatedIconPixelSize;
     private long? _selectedLayerId;
     private IReadOnlyList<MapLayer> _displayedLayers = [];
 
     public LayerControl()
     {
+        _iconPixelSize = PixelsForLogicalSize(IconLogicalSize);
         _imageList.ColorDepth = ColorDepth.Depth32Bit;
-        _imageList.ImageSize = new Size(16, 16);
-        AddLayerIcons();
+        _imageList.ImageSize = new Size(_iconPixelSize, _iconPixelSize);
+        RefreshIconList([]);
 
         _listView = new ListView
         {
@@ -174,6 +182,11 @@ public sealed class LayerControl : UserControl
                 {
                     _contextMenu.Dispose();
                     _imageList.Dispose();
+                    foreach (Bitmap image in _iconCache.Values)
+                    {
+                        image.Dispose();
+                    }
+                    _iconCache.Clear();
                 }
             }
 
@@ -181,6 +194,26 @@ public sealed class LayerControl : UserControl
         }
 
         base.Dispose(disposing);
+    }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        int pixelSize = PixelsForLogicalSize(IconLogicalSize);
+        if (_iconPixelSize == pixelSize)
+        {
+            return;
+        }
+
+        _imageList.Images.Clear();
+        foreach (Bitmap image in _iconCache.Values)
+        {
+            image.Dispose();
+        }
+        _iconCache.Clear();
+        _iconPixelSize = pixelSize;
+        _imageList.ImageSize = new Size(pixelSize, pixelSize);
+        ReplaceItems(_displayedLayers);
     }
 
     internal IReadOnlyList<MapLayer> DisplayedLayers => _displayedLayers;
@@ -245,7 +278,18 @@ public sealed class LayerControl : UserControl
             .Single();
 
     internal int ItemImageIndexForTesting(long layerId) =>
-        LayerImageIndex((MapLayer)FindItem(layerId).Tag!);
+        FindItem(layerId).ImageIndex;
+
+    internal Size ImageSizeForTesting => _imageList.ImageSize;
+
+    internal int ImageCountForTesting => _imageList.Images.Count;
+
+    internal Bitmap ItemImageForTesting(long layerId)
+    {
+        ListViewItem item = FindItem(layerId);
+        using Image stored = _imageList.Images[item.ImageIndex];
+        return (Bitmap)stored.Clone();
+    }
 
     internal bool IsItemCheckedForTesting(long layerId) =>
         FindItem(layerId).Checked;
@@ -374,6 +418,7 @@ public sealed class LayerControl : UserControl
             _listView.BeginUpdate();
             try
             {
+                RefreshIconList(ordered);
                 _listView.Items.Clear();
                 foreach (MapLayer layer in ordered)
                 {
@@ -534,48 +579,342 @@ public sealed class LayerControl : UserControl
         }
     }
 
-    private void AddLayerIcons()
+    private readonly record struct LayerIconKey(
+        ShapeIconKind Kind,
+        MapLayerDrawingOptions? DrawingOptions);
+
+    private enum ShapeIconKind
     {
-        AddLayerIcon("unknown", Color.Gray, "?", null);
-        AddLayerIcon("point", Color.SteelBlue, "•", null);
-        AddLayerIcon("multipoint", Color.SteelBlue, "⁙", null);
-        AddLayerIcon("line", Color.DarkGreen, "/", null);
-        AddLayerIcon("polygon", Color.SaddleBrown, "▧", null);
+        Unknown,
+        Point,
+        MultiPoint,
+        Line,
+        Polygon
     }
 
-    private void AddLayerIcon(
-        string name,
-        Color color,
-        string label,
-        Color? fill)
+    private void RefreshIconList(IReadOnlyList<MapLayer> layers)
     {
-        using Bitmap icon = DrawIcon(color, label, fill);
-        _imageList.Images.Add(name, icon);
-        _ = _imageList.Handle;
+        var desiredKeys = new List<LayerIconKey>
+        {
+            new(ShapeIconKind.Unknown, null)
+        };
+        var desired = desiredKeys.ToHashSet();
+        foreach (MapLayer layer in layers)
+        {
+            LayerIconKey key = IconKey(layer);
+            if (desired.Add(key))
+            {
+                desiredKeys.Add(key);
+            }
+        }
+
+        if (_populatedIconPixelSize == _iconPixelSize &&
+            _populatedIconKeys.SetEquals(desired))
+        {
+            return;
+        }
+
+        _imageList.Images.Clear();
+        foreach ((LayerIconKey key, Bitmap image) in _iconCache.ToArray())
+        {
+            if (!desired.Contains(key))
+            {
+                _iconCache.Remove(key);
+                image.Dispose();
+            }
+        }
+
+        _iconIndexes.Clear();
+        foreach (LayerIconKey key in desiredKeys)
+        {
+            if (!_iconCache.TryGetValue(key, out Bitmap? image))
+            {
+                image = DrawLayerIcon(key);
+                _iconCache.Add(key, image);
+            }
+
+            _iconIndexes[key] = _imageList.Images.Count;
+            _imageList.Images.Add(image);
+        }
+
+        _populatedIconKeys.Clear();
+        _populatedIconKeys.UnionWith(desired);
+        _populatedIconPixelSize = _iconPixelSize;
     }
 
-    private static Bitmap DrawIcon(Color color, string label, Color? fill)
+    private Bitmap DrawLayerIcon(LayerIconKey key)
     {
-        var bitmap = new Bitmap(16, 16);
+        var bitmap = new Bitmap(_iconPixelSize, _iconPixelSize);
         using Graphics graphics = Graphics.FromImage(bitmap);
-        graphics.Clear(fill ?? Color.Transparent);
-        using var brush = new SolidBrush(color);
-        using var font = new Font(FontFamily.GenericSansSerif, 10, FontStyle.Bold);
-        graphics.DrawString(label, font, brush, new PointF(-1, 0));
+        graphics.SmoothingMode = SmoothingMode.HighQuality;
+        graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        graphics.CompositingQuality = CompositingQuality.HighQuality;
+        graphics.Clear(Color.Transparent);
+
+        float scale = _iconPixelSize / (float)IconLogicalSize;
+        if (key.Kind == ShapeIconKind.Unknown || key.DrawingOptions is null)
+        {
+            using var font = new Font(
+                FontFamily.GenericSansSerif,
+                13 * scale,
+                FontStyle.Bold,
+                GraphicsUnit.Pixel);
+            using var brush = new SolidBrush(Color.Gray);
+            using var format = new StringFormat
+            {
+                Alignment = StringAlignment.Center,
+                LineAlignment = StringAlignment.Center
+            };
+            graphics.DrawString(
+                "?",
+                font,
+                brush,
+                new RectangleF(0, 0, _iconPixelSize, _iconPixelSize),
+                format);
+            return bitmap;
+        }
+
+        MapLayerDrawingOptions options = key.DrawingOptions;
+        switch (key.Kind)
+        {
+        case ShapeIconKind.Polygon:
+            DrawPolygonIcon(graphics, options, scale);
+            break;
+        case ShapeIconKind.Line:
+            DrawLineIcon(graphics, options, scale);
+            break;
+        case ShapeIconKind.Point:
+            DrawPointIcon(
+                graphics,
+                options,
+                scale,
+                new PointF(12 * scale, 12 * scale),
+                18);
+            break;
+        case ShapeIconKind.MultiPoint:
+            DrawPointIcon(
+                graphics,
+                options,
+                scale,
+                new PointF(8 * scale, 9 * scale),
+                7);
+            DrawPointIcon(
+                graphics,
+                options,
+                scale,
+                new PointF(16 * scale, 8 * scale),
+                7);
+            DrawPointIcon(
+                graphics,
+                options,
+                scale,
+                new PointF(12 * scale, 16 * scale),
+                7);
+            break;
+        }
+
         return bitmap;
     }
 
-    private static int LayerImageIndex(MapLayer layer)
+    private static void DrawPolygonIcon(
+        Graphics graphics,
+        MapLayerDrawingOptions options,
+        float scale)
     {
-        return (ShapeType)layer.GeometryType switch
+        var bounds = new RectangleF(
+            4 * scale,
+            4 * scale,
+            16 * scale,
+            16 * scale);
+        if (options.FillVisible &&
+            options.FillTransparency < 255)
         {
-            ShapeType.Point or ShapeType.PointZ or ShapeType.PointM => 1,
-            ShapeType.MultiPoint or ShapeType.MultiPointZ or ShapeType.MultiPointM => 2,
-            ShapeType.Polyline or ShapeType.PolylineZ or ShapeType.PolylineM => 3,
-            ShapeType.Polygon or ShapeType.PolygonZ or ShapeType.PolygonM => 4,
-            _ => 0
+            using var brush = new SolidBrush(
+                WithTransparency(options.FillColor, options.FillTransparency));
+            graphics.FillRectangle(brush, bounds);
+        }
+
+        if (options.OutlineVisible &&
+            options.OutlineWidth > 0 &&
+            options.OutlineTransparency < 255)
+        {
+            using var pen = new Pen(
+                WithTransparency(options.OutlineColor, options.OutlineTransparency),
+                Math.Clamp(options.OutlineWidth, 1, 6) * scale);
+            graphics.DrawRectangle(pen, bounds.X, bounds.Y, bounds.Width, bounds.Height);
+        }
+    }
+
+    private static void DrawLineIcon(
+        Graphics graphics,
+        MapLayerDrawingOptions options,
+        float scale)
+    {
+        if (!options.LineVisible ||
+            options.LineWidth <= 0 ||
+            options.OutlineTransparency >= 255)
+        {
+            return;
+        }
+
+        using var pen = new Pen(
+            WithTransparency(options.OutlineColor, options.OutlineTransparency),
+            Math.Min(Math.Max(1, options.LineWidth), 8) * scale);
+        graphics.DrawLine(
+            pen,
+            4 * scale,
+            19 * scale,
+            20 * scale,
+            5 * scale);
+    }
+
+    private static void DrawPointIcon(
+        Graphics graphics,
+        MapLayerDrawingOptions options,
+        float scale,
+        PointF center,
+        float maximumDiameter)
+    {
+        if (!options.PointVisible || options.PointDiameter <= 0)
+        {
+            return;
+        }
+
+        float requestedDiameter = Math.Max(1, options.PointDiameter) * scale;
+        float diameter = Math.Min(requestedDiameter, maximumDiameter * scale);
+        float outlineWidth = Math.Clamp(
+            Math.Max(0, options.PointOutlineWidth) *
+                scale *
+                diameter /
+                requestedDiameter,
+            0,
+            diameter / 2);
+        if (outlineWidth > 0 &&
+            options.OutlineTransparency < 255)
+        {
+            using var pen = new Pen(
+                WithTransparency(options.OutlineColor, options.OutlineTransparency),
+                outlineWidth);
+            DrawCenteredEllipse(graphics, pen, center, diameter - outlineWidth);
+        }
+
+        float fillDiameter = outlineWidth > 0
+            ? diameter - 2 * outlineWidth
+            : diameter;
+        if (fillDiameter > 0 &&
+            options.FillTransparency < 255)
+        {
+            using var brush = new SolidBrush(
+                WithTransparency(options.FillColor, options.FillTransparency));
+            FillCenteredEllipse(graphics, brush, center, fillDiameter);
+        }
+    }
+
+    private static void FillCenteredEllipse(
+        Graphics graphics,
+        Brush brush,
+        PointF center,
+        float diameter)
+    {
+        graphics.FillEllipse(
+            brush,
+            center.X - diameter / 2,
+            center.Y - diameter / 2,
+            diameter,
+            diameter);
+    }
+
+    private static void DrawCenteredEllipse(
+        Graphics graphics,
+        Pen pen,
+        PointF center,
+        float diameter)
+    {
+        graphics.DrawEllipse(
+            pen,
+            center.X - diameter / 2,
+            center.Y - diameter / 2,
+            diameter,
+            diameter);
+    }
+
+    private static Color WithTransparency(Color color, int transparency) =>
+        Color.FromArgb(
+            255 - Math.Clamp(transparency, 0, 255),
+            color);
+
+    private static LayerIconKey IconKey(MapLayer layer)
+    {
+        ShapeIconKind kind = NormalizeShapeIconKind(layer.GeometryType);
+        return new(
+            kind,
+            NormalizeIconDrawingOptions(kind, layer.DrawingOptions));
+    }
+
+    private static MapLayerDrawingOptions? NormalizeIconDrawingOptions(
+        ShapeIconKind kind,
+        MapLayerDrawingOptions? options)
+    {
+        if (options is null)
+        {
+            return null;
+        }
+
+        return kind switch
+        {
+            ShapeIconKind.Point or ShapeIconKind.MultiPoint => options with
+            {
+                FillVisible = true,
+                OutlineWidth = 0,
+                OutlineVisible = true,
+                LineWidth = 0,
+                LineVisible = false
+            },
+            ShapeIconKind.Line => options with
+            {
+                FillColor = default,
+                FillTransparency = 0,
+                FillVisible = false,
+                OutlineWidth = 0,
+                OutlineVisible = true,
+                PointDiameter = 0,
+                PointOutlineWidth = 0,
+                PointVisible = false
+            },
+            ShapeIconKind.Polygon => options with
+            {
+                LineWidth = 0,
+                LineVisible = false,
+                PointDiameter = 0,
+                PointOutlineWidth = 0,
+                PointVisible = false
+            },
+            _ => null
         };
     }
+
+    private int LayerImageIndex(MapLayer layer) =>
+        _iconIndexes[IconKey(layer)];
+
+    private static ShapeIconKind NormalizeShapeIconKind(int geometryType)
+    {
+        return (ShapeType)geometryType switch
+        {
+            ShapeType.Point or ShapeType.PointZ or ShapeType.PointM =>
+                ShapeIconKind.Point,
+            ShapeType.MultiPoint or ShapeType.MultiPointZ or ShapeType.MultiPointM =>
+                ShapeIconKind.MultiPoint,
+            ShapeType.Polyline or ShapeType.PolylineZ or ShapeType.PolylineM =>
+                ShapeIconKind.Line,
+            ShapeType.Polygon or ShapeType.PolygonZ or ShapeType.PolygonM =>
+                ShapeIconKind.Polygon,
+            _ => ShapeIconKind.Unknown
+        };
+    }
+
+    private int PixelsForLogicalSize(int logicalSize) =>
+        Math.Max(1, (int)Math.Round(
+            logicalSize * DeviceDpi / 96.0));
 
     private static string BuildToolTip(MapLayer layer)
     {
