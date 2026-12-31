@@ -67,10 +67,14 @@ corresponding commands. Standard WinForms properties such as `Font`,
 
 The COM control remains authoritative. The layer control refreshes from the
 automation API after add, remove, move, rename, visibility, and clear events.
+The `LayerStyleChanged` event follows the same coalesced, UI-thread path but
+reads only the affected layer's drawing-options snapshot. It does not reread
+names, geometry metadata, feature counts, or the rest of the collection.
 It suppresses UI feedback while applying a refresh, so one native operation
 does not cause a second operation. Refreshes preserve selection by stable layer
 ID. Events are coalesced so repeated or concurrent notifications produce one
-snapshot refresh.
+snapshot refresh, while repeated style events for one layer produce at most
+one style read per flush.
 
 ## Style previews
 
@@ -85,7 +89,9 @@ The icon list is keyed by geometry family and drawing options. A refresh reuses
 unchanged bitmaps, replaces changed previews, and removes unused images, so the
 `ImageList` remains bounded by the styles currently displayed. The managed
 control does not keep a separate color configuration and does not change
-engine-owned symbology.
+engine-owned symbology. After a targeted style refresh, both the icon and the
+selected layer snapshot contain the new values while selection stays on the
+same stable ID.
 
 COM layer events can arrive on the OCX's control thread or another thread.
 The internal adapter marshals them to the WinForms thread before it touches
@@ -99,5 +105,7 @@ ordered Core map collection and are not shown. Unknown future layer or geometry
 types use a neutral icon and retain their numeric geometry value. Raster
 layers and layer groups remain out of scope until the engine exposes them. The
 drawing options are already available in the snapshot. Hosts change symbology
-through the engine and ask the control to refresh; the layer control only
-previews the resulting snapshot.
+through `IMapWinGISControlLayerStyle2`. Successful changes raise
+`LayerStyleChanged`, so the layer control can refresh without an explicit
+manual reload. The control still previews the resulting snapshot and does not
+own a separate style model.

@@ -242,6 +242,14 @@ namespace mwg
         /// \throws InvalidArgument when name is empty.
         bool SetLayerName(LayerId id, std::string name);
 
+        /// Replaces one layer's drawing options without rereading or rebuilding
+        /// its geometry. The MapLayer, cached layer scene, and assembled scene
+        /// are coherent before observers are notified.
+        /// \throws InvalidArgument when the options contain invalid dimensions.
+        bool SetLayerDrawingOptions(
+            LayerId id,
+            const LayerDrawingOptions& drawingOptions);
+
         /// Adds an observer and returns its subscription identity.
         /// Notifications run synchronously on the mutating thread after one
         /// successful operation, in call order. The view is not thread-safe.

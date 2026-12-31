@@ -17,6 +17,8 @@ through `IMapWinGISControl7`; it does not keep a second layer list.
   map-only presentation override and rejects an empty name.
 - Visibility affects `GetExtent(ExtentScope::VisibleLayers)` immediately.
   Render scene geometry remains cached when a layer is hidden or shown.
+- Drawing options belong to the layer. `SetLayerDrawingOptions` replaces the
+  complete style snapshot without changing geometry, identity, or layer state.
 
 Core throws `InvalidArgument` for an out-of-range position or empty name. An
 unknown ID returns `false` from mutating probe methods. A same-position move,
@@ -42,6 +44,7 @@ subscription through `RemoveLayerChangeObserver`.
 | `VisibilityChanged` | ID, new visibility |
 | `NameChanged` | ID |
 | `Cleared` | none |
+| `DrawingOptionsChanged` | ID |
 
 Callbacks run synchronously on the mutating thread. `Map` is not thread-safe.
 Collection mutation, subscription, and unsubscription from a callback are not
@@ -73,7 +76,7 @@ Null output pointers return `E_POINTER`. Geometry type values use the Core
 and IDs use Automation `hyper` (`VT_I8`).
 
 The event dispinterface retains
-`3EC7E255-3045-4A32-A9DA-12FA310FD3F0`. New events use DISPIDs 3 through 8:
+`3EC7E255-3045-4A32-A9DA-12FA310FD3F0`. Layer events use DISPIDs 3 through 9:
 
 | DISPID | Event | Arguments |
 |---:|---|---|
@@ -83,12 +86,27 @@ The event dispinterface retains
 | 6 | `LayerVisibilityChanged` | `hyper layerId`, `VARIANT_BOOL visible` |
 | 7 | `LayerNameChanged` | `hyper layerId` |
 | 8 | `LayersCleared` | none |
+| 9 | `LayerStyleChanged` | `hyper layerId` |
 
 The OCX raises these on its owning COM apartment. It does not marshal them to
 a host UI thread. A managed event handler can query the control immediately,
 then marshal UI work with the host's synchronization context. Releasing a
 host's final control reference waits until the current synchronous callback
 returns.
+
+Drawing options use an independent capability. The existing
+`IMapWinGISControlLayerStyle` interface and IID remain unchanged and provide
+the one-call read operation. Its derived
+`IMapWinGISControlLayerStyle2` capability, IID
+`99C05989-1215-410B-8DEC-DDB4935B54F5`, adds `SetLayerDrawingOptions`.
+The setter accepts the complete style in one COM call. It rejects invalid
+transparency, dimensions, visibility values, and unknown IDs without changing
+the layer or raising `LayerStyleChanged`. An unchanged style is also a no-op.
+
+Transparency keeps the rendering convention: 0 is opaque and 255 is fully
+transparent. Map and view state, cached drawing options, and assembled scene
+options are updated before the style notification is sent. Geometry is not
+reread or rebuilt.
 
 ## C# usage
 

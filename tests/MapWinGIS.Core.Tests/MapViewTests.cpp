@@ -706,6 +706,51 @@ TEST_F(MapViewTest, PreparedLayersKeepExplicitDrawingOptionsInMapCacheAndScene)
     EXPECT_EQ(cachedScene.layers.front().drawingOptions, options);
 }
 
+TEST_F(MapViewTest, DrawingOptionsChangeKeepsGeometryAndSceneSnapshotsCoherent)
+{
+    const auto dataset = OpenRectangles({{0.0, 0.0, 1.0, 1.0}});
+    const auto prepared = std::make_shared<const rendering::VectorRenderScene>(
+        rendering::CreateVectorRenderScene(*dataset));
+    const LayerId id = _view.AddLayer(dataset, prepared);
+    ASSERT_EQ(_view.Scene().layers.size(), 1U);
+    const std::shared_ptr<const rendering::VectorRenderScene> geometry =
+        _view.Scene().layers.front().scene;
+
+    LayerDrawingOptions updated =
+        _view.GetMap().FindLayer(id)->DrawingOptions();
+    updated.fillColor = {245, 40, 25};
+    updated.fillTransparency = 51;
+    updated.outlineColor = {70, 10, 5};
+    updated.outlineTransparency = 102;
+    updated.outlineWidth = 5;
+
+    bool observed = false;
+    (void)_view.AddLayerChangeObserver(
+        [&](const MapLayerChange& change)
+        {
+            if (change.type != MapLayerChangeType::DrawingOptionsChanged)
+            {
+                return;
+            }
+            observed = true;
+            ASSERT_EQ(change.layerId, id);
+            ASSERT_NE(_view.GetMap().FindLayer(id), nullptr);
+            EXPECT_EQ(_view.GetMap().FindLayer(id)->DrawingOptions(), updated);
+            ASSERT_EQ(_view.Scene().layers.size(), 1U);
+            EXPECT_EQ(_view.Scene().layers.front().scene, geometry);
+            EXPECT_EQ(
+                _view.Scene().layers.front().drawingOptions,
+                updated);
+        });
+
+    ASSERT_TRUE(_view.SetLayerDrawingOptions(id, updated));
+    EXPECT_TRUE(observed);
+    EXPECT_EQ(_view.GetMap().FindLayer(id)->DrawingOptions(), updated);
+    ASSERT_EQ(_view.Scene().layers.size(), 1U);
+    EXPECT_EQ(_view.Scene().layers.front().scene, geometry);
+    EXPECT_EQ(_view.Scene().layers.front().drawingOptions, updated);
+}
+
 TEST_F(MapViewTest, NullPreparedSceneIsRejectedBeforeTheMapChanges)
 {
     const auto dataset = OpenRectangles({{0.0, 0.0, 1.0, 1.0}});

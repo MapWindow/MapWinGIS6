@@ -207,6 +207,45 @@ TEST_F(MapTest, RejectsInvalidExplicitDrawingOptionDimensions)
     EXPECT_EQ(_map.LayerCount(), 0);
 }
 
+TEST_F(MapTest, ChangesDrawingOptionsOnlyAfterSuccessfulValidation)
+{
+    const LayerId id = _map.AddLayer(OpenRectangles({{0, 0, 1, 1}}));
+    const LayerDrawingOptions original =
+        _map.FindLayer(id)->DrawingOptions();
+    LayerDrawingOptions updated = original;
+    updated.fillColor = {240, 30, 20};
+    updated.fillTransparency = 17;
+    updated.outlineWidth = 4;
+
+    std::vector<MapLayerChange> changes;
+    (void)_map.AddLayerChangeObserver(
+        [&](const MapLayerChange& change)
+        {
+            if (change.type == MapLayerChangeType::DrawingOptionsChanged)
+            {
+                EXPECT_EQ(_map.FindLayer(id)->DrawingOptions(), updated);
+                changes.push_back(change);
+            }
+        });
+
+    ASSERT_TRUE(_map.SetLayerDrawingOptions(id, updated));
+    EXPECT_EQ(_map.FindLayer(id)->DrawingOptions(), updated);
+    ASSERT_EQ(changes.size(), 1U);
+    EXPECT_EQ(changes.front().type, MapLayerChangeType::DrawingOptionsChanged);
+    EXPECT_EQ(changes.front().layerId, id);
+    EXPECT_FALSE(_map.SetLayerDrawingOptions(id, updated));
+    EXPECT_EQ(changes.size(), 1U);
+
+    LayerDrawingOptions invalid = updated;
+    invalid.pointDiameter = 0;
+    EXPECT_THROW(
+        (void)_map.SetLayerDrawingOptions(id, invalid),
+        InvalidArgument);
+    EXPECT_EQ(_map.FindLayer(id)->DrawingOptions(), updated);
+    EXPECT_EQ(changes.size(), 1U);
+    EXPECT_FALSE(_map.SetLayerDrawingOptions(LayerId{999}, original));
+}
+
 TEST_F(MapTest, AdoptsTheFirstProjectedLayerProjection)
 {
     const std::shared_ptr<VectorDataset> dataset =

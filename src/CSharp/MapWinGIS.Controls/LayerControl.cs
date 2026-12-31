@@ -49,6 +49,8 @@ public sealed class LayerControl : UserControl
     private object? _map;
     private bool _synchronizing;
     private bool _refreshPending;
+    private bool _fullRefreshPending;
+    private readonly HashSet<long> _pendingStyleChanges = [];
     private bool _selectionPending;
     private bool _disposed;
     private int _iconPixelSize;
@@ -298,6 +300,7 @@ public sealed class LayerControl : UserControl
     {
         _adapter = adapter;
         _adapter.LayersChanged += OnLayersChanged;
+        _adapter.LayerStyleChanged += OnLayerStyleChanged;
         _adapter.MapDisposed += OnAdapterMapDisposed;
         try
         {
@@ -315,9 +318,13 @@ public sealed class LayerControl : UserControl
         ILayerMapAdapter? adapter = _adapter;
         _adapter = null;
         _map = null;
+        _refreshPending = false;
+        _fullRefreshPending = false;
+        _pendingStyleChanges.Clear();
         if (adapter is not null)
         {
             adapter.LayersChanged -= OnLayersChanged;
+            adapter.LayerStyleChanged -= OnLayerStyleChanged;
             adapter.MapDisposed -= OnAdapterMapDisposed;
             try
             {
@@ -342,6 +349,18 @@ public sealed class LayerControl : UserControl
         }
 
         MarshalToUi(ScheduleReload);
+    }
+
+    private void OnLayerStyleChanged(
+        object? sender,
+        LayerStyleChangedEventArgs e)
+    {
+        if (!ReferenceEquals(sender, _adapter))
+        {
+            return;
+        }
+
+        MarshalToUi(() => ScheduleStyleReload(e.LayerId));
     }
 
     private void OnAdapterMapDisposed(object? sender, EventArgs e)
@@ -388,21 +407,106 @@ public sealed class LayerControl : UserControl
 
     private void ScheduleReload()
     {
-        if (_disposed || _refreshPending)
+        if (_disposed || _fullRefreshPending)
         {
             return;
         }
 
-        _refreshPending = true;
-        BeginInvoke(FlushReload);
+        _fullRefreshPending = true;
+        _pendingStyleChanges.Clear();
+        ScheduleRefresh();
+    }
+
+    private void ScheduleStyleReload(long layerId)
+    {
+        if (_disposed || _fullRefreshPending ||
+            !_pendingStyleChanges.Add(layerId))
+        {
+            return;
+        }
+
+        ScheduleRefresh();
+    }
+
+    private void ScheduleRefresh()
+    {
+        if (!_refreshPending)
+        {
+            _refreshPending = true;
+            BeginInvoke(FlushReload);
+        }
     }
 
     private void FlushReload()
     {
         _refreshPending = false;
-        if (!_disposed)
+        if (_disposed)
+        {
+            return;
+        }
+
+        bool fullRefresh = _fullRefreshPending;
+        long[] styleChanges = [.. _pendingStyleChanges];
+        _fullRefreshPending = false;
+        _pendingStyleChanges.Clear();
+        if (fullRefresh)
         {
             TryExecuteAdapterOperation(ReloadCore);
+            return;
+        }
+
+        TryExecuteAdapterOperation(() => ReloadDrawingOptions(styleChanges));
+    }
+
+    private void ReloadDrawingOptions(IEnumerable<long> layerIds)
+    {
+        if (_adapter is null)
+        {
+            return;
+        }
+
+        var replacements = _displayedLayers.ToDictionary(layer => layer.Id);
+        bool changed = false;
+        foreach (long layerId in layerIds)
+        {
+            if (!replacements.TryGetValue(layerId, out MapLayer? layer))
+            {
+                continue;
+            }
+
+            MapLayerDrawingOptions drawingOptions;
+            try
+            {
+                drawingOptions = _adapter.GetLayerDrawingOptions(layerId);
+            }
+            catch (Exception ex) when (
+                (ex is COMException or ArgumentException) &&
+                ex.HResult == InvalidArgumentHResult)
+            {
+                continue;
+            }
+
+            if (layer.DrawingOptions == drawingOptions)
+            {
+                continue;
+            }
+
+            replacements[layerId] = new MapLayer(
+                layer.Id,
+                layer.Name,
+                layer.Position,
+                layer.Visible,
+                layer.GeometryType,
+                layer.FeatureCount,
+                layer.SourcePath,
+                layer.Kind,
+                drawingOptions);
+            changed = true;
+        }
+
+        if (changed)
+        {
+            ReplaceItems([.. replacements.Values]);
         }
     }
 

@@ -65,6 +65,7 @@ namespace mwg
         VisibilityChanged,
         NameChanged,
         Cleared,
+        DrawingOptionsChanged,
     };
 
     /// Describes a layer change raised after the map has committed it.
@@ -72,7 +73,8 @@ namespace mwg
     /// Added uses newPosition, Removed uses oldPosition, Moved uses both
     /// positions, VisibilityChanged uses visible, and the other types do not
     /// use those fields. Positions are 0-based and position 0 is the bottom
-    /// layer.
+    /// layer. DrawingOptionsChanged is raised after the layer owns the new
+    /// snapshot.
     struct MapLayerChange
     {
         MapLayerChangeType type;
@@ -243,6 +245,14 @@ namespace mwg
         /// Returns false for an unknown identity or an unchanged name.
         /// \throws InvalidArgument when name is empty.
         bool SetLayerName(LayerId id, std::string name);
+
+        /// Replaces one layer's complete drawing-options snapshot. Returns
+        /// false for an unknown identity or unchanged options. A successful
+        /// change is visible to observers before the method returns.
+        /// \throws InvalidArgument when the options contain invalid dimensions.
+        bool SetLayerDrawingOptions(
+            LayerId id,
+            const LayerDrawingOptions& drawingOptions);
 
         /// Adds an observer and returns its subscription identity.
         /// Notifications run synchronously on the mutating thread after one

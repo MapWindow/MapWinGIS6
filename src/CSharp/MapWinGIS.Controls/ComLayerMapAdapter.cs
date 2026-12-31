@@ -17,6 +17,7 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
         int newPosition);
     private delegate void LayerVisibilityChanged(long layerId, bool visible);
     private delegate void LayerNameChanged(long layerId);
+    private delegate void LayerStyleEvent(long layerId);
     private delegate void LayersCleared();
 
     private static readonly Guid EventsInterfaceId =
@@ -47,7 +48,8 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
             (5, new LayerMoved(OnLayerMoved)),
             (6, new LayerVisibilityChanged(OnLayerVisibilityChanged)),
             (7, new LayerNameChanged(OnLayerNameChanged)),
-            (8, new LayersCleared(OnLayersCleared))
+            (8, new LayersCleared(OnLayersCleared)),
+            (9, new LayerStyleEvent(OnLayerStyleChanged))
         ];
         try
         {
@@ -84,6 +86,8 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
 
     public event EventHandler? LayersChanged;
 
+    public event EventHandler<LayerStyleChangedEventArgs>? LayerStyleChanged;
+
     public event EventHandler? MapDisposed;
 
     public bool IsBoundTo(object map) =>
@@ -105,33 +109,7 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
             MapLayerDrawingOptions? drawingOptions = null;
             if (_layerStyle is not null)
             {
-                _layerStyle.GetLayerDrawingOptions(
-                    layerId,
-                    out uint fillColor,
-                    out int fillTransparency,
-                    out bool fillVisible,
-                    out uint outlineColor,
-                    out int outlineTransparency,
-                    out int outlineWidth,
-                    out bool outlineVisible,
-                    out int lineWidth,
-                    out bool lineVisible,
-                    out int pointDiameter,
-                    out int pointOutlineWidth,
-                    out bool pointVisible);
-                drawingOptions = new MapLayerDrawingOptions(
-                    FromOleColor(fillColor),
-                    fillTransparency,
-                    fillVisible,
-                    FromOleColor(outlineColor),
-                    outlineTransparency,
-                    outlineWidth,
-                    outlineVisible,
-                    lineWidth,
-                    lineVisible,
-                    pointDiameter,
-                    pointOutlineWidth,
-                    pointVisible);
+                drawingOptions = ReadLayerDrawingOptions(layerId);
             }
             layers.Add(new MapLayer(
                 layerId,
@@ -146,6 +124,12 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
         }
 
         return layers;
+    }
+
+    public MapLayerDrawingOptions GetLayerDrawingOptions(long layerId)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return ReadLayerDrawingOptions(layerId);
     }
 
     public void SetLayerVisible(long layerId, bool visible)
@@ -223,6 +207,43 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
             (int)((value >> 8) & 0xff),
             (int)((value >> 16) & 0xff));
 
+    private MapLayerDrawingOptions ReadLayerDrawingOptions(long layerId)
+    {
+        if (_layerStyle is null)
+        {
+            throw new InvalidComObjectException(
+                "The map does not expose IMapWinGISControlLayerStyle.");
+        }
+
+        _layerStyle.GetLayerDrawingOptions(
+            layerId,
+            out uint fillColor,
+            out int fillTransparency,
+            out bool fillVisible,
+            out uint outlineColor,
+            out int outlineTransparency,
+            out int outlineWidth,
+            out bool outlineVisible,
+            out int lineWidth,
+            out bool lineVisible,
+            out int pointDiameter,
+            out int pointOutlineWidth,
+            out bool pointVisible);
+        return new MapLayerDrawingOptions(
+            FromOleColor(fillColor),
+            fillTransparency,
+            fillVisible,
+            FromOleColor(outlineColor),
+            outlineTransparency,
+            outlineWidth,
+            outlineVisible,
+            lineWidth,
+            lineVisible,
+            pointDiameter,
+            pointOutlineWidth,
+            pointVisible);
+    }
+
     private void OnMapDisposed(object? sender, EventArgs e)
     {
         PublishMapDisposed();
@@ -251,6 +272,24 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
             if (!_disposed)
             {
                 MapDisposed?.Invoke(this, EventArgs.Empty);
+            }
+        });
+    }
+
+    private void PublishLayerStyleChanged(long layerId)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        MarshalToUi(() =>
+        {
+            if (!_disposed)
+            {
+                LayerStyleChanged?.Invoke(
+                    this,
+                    new LayerStyleChangedEventArgs(layerId));
             }
         });
     }
@@ -287,6 +326,11 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
     private void OnLayerNameChanged(long layerId)
     {
         PublishLayersChanged();
+    }
+
+    private void OnLayerStyleChanged(long layerId)
+    {
+        PublishLayerStyleChanged(layerId);
     }
 
     private void OnLayersCleared()

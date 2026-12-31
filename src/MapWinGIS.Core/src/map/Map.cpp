@@ -554,6 +554,26 @@ namespace mwg
         return true;
     }
 
+    bool Map::SetLayerDrawingOptions(
+        const LayerId id,
+        const LayerDrawingOptions& drawingOptions)
+    {
+        const auto layer = _impl->Find(id);
+        if (layer == _impl->_layers.end())
+        {
+            return false;
+        }
+        ValidateDrawingOptions(drawingOptions);
+        if ((*layer)->_impl->_drawingOptions == drawingOptions)
+        {
+            return false;
+        }
+
+        (*layer)->_impl->_drawingOptions = drawingOptions;
+        _impl->Notify({MapLayerChangeType::DrawingOptionsChanged, id});
+        return true;
+    }
+
     MapLayerChangeObserverId Map::AddLayerChangeObserver(
         MapLayerChangeObserver observer)
     {
