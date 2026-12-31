@@ -697,12 +697,19 @@ TEST_F(MapViewTest, PreparedLayersKeepExplicitDrawingOptionsInMapCacheAndScene)
 
     const auto& firstScene = _view.Scene();
     ASSERT_EQ(firstScene.layers.size(), 1U);
-    EXPECT_EQ(firstScene.layers.front().scene, prepared);
+    EXPECT_NE(firstScene.layers.front().scene, prepared);
     EXPECT_EQ(firstScene.layers.front().drawingOptions, options);
+    ASSERT_FALSE(firstScene.layers.front().scene->styles.empty());
+    EXPECT_EQ(firstScene.layers.front().scene->styles.front(), options);
+    EXPECT_EQ(
+        prepared->styles.front(),
+        LayerDrawingOptions{});
 
     const auto& cachedScene = _view.Scene();
     ASSERT_EQ(cachedScene.layers.size(), 1U);
-    EXPECT_EQ(cachedScene.layers.front().scene, prepared);
+    EXPECT_EQ(
+        cachedScene.layers.front().scene,
+        firstScene.layers.front().scene);
     EXPECT_EQ(cachedScene.layers.front().drawingOptions, options);
 }
 
@@ -715,6 +722,8 @@ TEST_F(MapViewTest, DrawingOptionsChangeKeepsGeometryAndSceneSnapshotsCoherent)
     ASSERT_EQ(_view.Scene().layers.size(), 1U);
     const std::shared_ptr<const rendering::VectorRenderScene> geometry =
         _view.Scene().layers.front().scene;
+    const LayerDrawingOptions originalStyle =
+        geometry->styles.front();
 
     LayerDrawingOptions updated =
         _view.GetMap().FindLayer(id)->DrawingOptions();
@@ -737,7 +746,10 @@ TEST_F(MapViewTest, DrawingOptionsChangeKeepsGeometryAndSceneSnapshotsCoherent)
             ASSERT_NE(_view.GetMap().FindLayer(id), nullptr);
             EXPECT_EQ(_view.GetMap().FindLayer(id)->DrawingOptions(), updated);
             ASSERT_EQ(_view.Scene().layers.size(), 1U);
-            EXPECT_EQ(_view.Scene().layers.front().scene, geometry);
+            EXPECT_NE(_view.Scene().layers.front().scene, geometry);
+            EXPECT_EQ(
+                _view.Scene().layers.front().scene->styles.front(),
+                updated);
             EXPECT_EQ(
                 _view.Scene().layers.front().drawingOptions,
                 updated);
@@ -747,8 +759,9 @@ TEST_F(MapViewTest, DrawingOptionsChangeKeepsGeometryAndSceneSnapshotsCoherent)
     EXPECT_TRUE(observed);
     EXPECT_EQ(_view.GetMap().FindLayer(id)->DrawingOptions(), updated);
     ASSERT_EQ(_view.Scene().layers.size(), 1U);
-    EXPECT_EQ(_view.Scene().layers.front().scene, geometry);
+    EXPECT_NE(_view.Scene().layers.front().scene, geometry);
     EXPECT_EQ(_view.Scene().layers.front().drawingOptions, updated);
+    EXPECT_EQ(geometry->styles.front(), originalStyle);
 }
 
 TEST_F(MapViewTest, NullPreparedSceneIsRejectedBeforeTheMapChanges)

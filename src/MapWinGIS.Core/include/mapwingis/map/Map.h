@@ -277,7 +277,8 @@ namespace mwg
             LayerId id,
             const LayerDrawingOptions& drawingOptions);
 
-        /// Adds a category on top of the layer's category priority order.
+        /// Adds a category at the end of the layer's category priority order
+        /// (lowest evaluation priority).
         /// Returns std::nullopt for an unknown layer.
         /// \throws InvalidArgument when the name is empty or drawing options
         ///         contain invalid dimensions.

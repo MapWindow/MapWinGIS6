@@ -20,9 +20,12 @@ namespace mwg::detail
 {
     struct VectorLayerAccess final
     {
-        /// Feature definition used by category expression compilation.
-        [[nodiscard]] static const OGRFeatureDefn& FeatureDefinition(
-            const VectorLayer& layer);
+        /// Compiles an OGR feature query against the complete layer metadata,
+        /// including layer-specific FID and string capabilities.
+        static OGRErr CompileFeatureQuery(
+            const VectorLayer& layer,
+            OGRFeatureQuery& query,
+            const char* expression);
 
         /// Returns the exact number of features, including absent geometries.
         /// When extent is supplied, computes and caches exact bounds in the

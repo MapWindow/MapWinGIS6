@@ -16,6 +16,7 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 #include <ogrsf_frmts.h>
@@ -454,22 +455,33 @@ namespace mwg::rendering
             mwg::detail::VectorLayerAccess::HasFastExtent(layer);
         const bool hasFastExtent =
             !options.spatialFilter.has_value() && supportsFastExtent;
+        bool readAttributes = false;
+        if (categories != nullptr)
+        {
+            for (int position = 0;
+                 position < categories->Count() && !readAttributes;
+                 ++position)
+            {
+                readAttributes = categories->At(position).IsEnabled();
+            }
+        }
         if (hasFastExtent)
         {
             scene.extent = layer.GetExtent();
         }
         GeometryBuilder builder(scene);
+        std::unordered_map<const Category*, std::size_t> categoryStyleIndexes;
         scene.sourceFeatureCount = mwg::detail::VectorLayerAccess::ForEachGeometry(
             layer,
-            [&builder, &scene, categories](OGRFeature& feature,
-                                           const OGRGeometry& geometry)
+            [&builder, &scene, categories, &categoryStyleIndexes](
+                OGRFeature& feature, const OGRGeometry& geometry)
             {
                 const diagnostics::PerformanceScope conversionScope(
                     diagnostics::PerformanceOperation::GeometryConversion);
                 const std::size_t pointOffset = scene.points.size();
                 const std::size_t polylineOffset = scene.polylines.size();
                 const std::size_t polygonOffset = scene.polygons.size();
-                const LayerDrawingOptions* resolvedStyle = &scene.styles.front();
+                std::size_t styleIndex = 0;
                 if (categories != nullptr)
                 {
                     if (const Category* category =
@@ -477,18 +489,31 @@ namespace mwg::rendering
                                 *categories, feature);
                         category != nullptr)
                     {
-                        resolvedStyle = &category->DrawingOptions();
+                        const auto cached =
+                            categoryStyleIndexes.find(category);
+                        if (cached != categoryStyleIndexes.end())
+                        {
+                            styleIndex = cached->second;
+                        }
+                        else
+                        {
+                            const auto existing = std::find(
+                                scene.styles.begin(),
+                                scene.styles.end(),
+                                category->DrawingOptions());
+                            styleIndex = existing == scene.styles.end()
+                                ? scene.styles.size()
+                                : static_cast<std::size_t>(
+                                    existing - scene.styles.begin());
+                            if (existing == scene.styles.end())
+                            {
+                                scene.styles.push_back(
+                                    category->DrawingOptions());
+                            }
+                            categoryStyleIndexes.emplace(
+                                category, styleIndex);
+                        }
                     }
-                }
-                const auto existing = std::find(
-                    scene.styles.begin(), scene.styles.end(), *resolvedStyle);
-                const std::size_t styleIndex = existing == scene.styles.end()
-                    ? scene.styles.size()
-                    : static_cast<std::size_t>(
-                        existing - scene.styles.begin());
-                if (existing == scene.styles.end())
-                {
-                    scene.styles.push_back(*resolvedStyle);
                 }
                 builder.AppendGeometry(geometry);
                 scene.features.push_back({
@@ -499,7 +524,7 @@ namespace mwg::rendering
             },
             hasFastExtent ? nullptr : &scene.extent,
             options.spatialFilter ? &*options.spatialFilter : nullptr,
-            categories != nullptr && categories->Count() > 0);
+            readAttributes);
 
         if (!scene.extent.IsValid())
         {

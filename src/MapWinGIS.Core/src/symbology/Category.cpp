@@ -25,7 +25,7 @@ namespace mwg
     namespace
     {
         [[nodiscard]] std::unique_ptr<OGRFeatureQuery> CompileExpression(
-            const OGRFeatureDefn& definition,
+            const VectorLayer& source,
             const std::string& expression)
         {
             GdalEnvironment::Initialize();
@@ -35,7 +35,8 @@ namespace mwg
             OGRErr result = OGRERR_FAILURE;
             {
                 const GdalEnvironment::QuietScope quiet;
-                result = query->Compile(&definition, expression.c_str(), TRUE);
+                result = detail::VectorLayerAccess::CompileFeatureQuery(
+                    source, *query, expression.c_str());
             }
             if (result != OGRERR_NONE)
             {
@@ -115,8 +116,7 @@ namespace mwg
     {
     public:
         explicit Impl(const VectorLayer& source)
-            : _source(source),
-              _definition(detail::VectorLayerAccess::FeatureDefinition(source))
+            : _source(source)
         {
         }
 
@@ -145,7 +145,6 @@ namespace mwg
         }
 
         const VectorLayer& _source;
-        const OGRFeatureDefn& _definition;
         std::vector<std::unique_ptr<Category>> _categories;
         std::uint64_t _lastId = 0;
     };
@@ -202,7 +201,7 @@ namespace mwg
             throw InvalidArgument("Cannot add a category with an empty name");
         }
         detail::ValidateDrawingOptions(drawingOptions);
-        auto query = CompileExpression(_impl->_definition, expression);
+        auto query = CompileExpression(_impl->_source, expression);
         if (_impl->_lastId == std::numeric_limits<std::uint64_t>::max())
         {
             throw CoreError("Category identity space is exhausted");
@@ -309,7 +308,7 @@ namespace mwg
             return false;
         }
 
-        auto query = CompileExpression(_impl->_definition, expression);
+        auto query = CompileExpression(_impl->_source, expression);
         (*category)->_impl->_expression = std::move(expression);
         (*category)->_impl->_query = std::move(query);
         return true;
@@ -362,8 +361,27 @@ namespace mwg
         for (const std::unique_ptr<Category>& category :
              categories._impl->_categories)
         {
-            if (category->IsEnabled() &&
-                category->_impl->_query->Evaluate(&feature) == TRUE)
+            if (!category->IsEnabled())
+            {
+                continue;
+            }
+
+            GdalEnvironment::ClearLastError();
+            const int matches = category->_impl->_query->Evaluate(&feature);
+            const CPLErr errorType = CPLGetLastErrorType();
+            std::string message = GdalEnvironment::LastErrorMessage();
+            GdalEnvironment::RethrowLogException();
+            if (errorType >= CE_Failure)
+            {
+                if (message.empty())
+                {
+                    message = "GDAL reported an evaluation failure";
+                }
+                throw CoreError(
+                    "Cannot evaluate category '" + category->Name() +
+                    "': " + message);
+            }
+            if (matches == TRUE)
             {
                 return category.get();
             }

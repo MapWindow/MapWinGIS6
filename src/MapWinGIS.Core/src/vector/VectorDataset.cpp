@@ -531,16 +531,12 @@ namespace mwg
         mutable bool _storedExtentDirty = false;
     };
 
-    const OGRFeatureDefn& detail::VectorLayerAccess::FeatureDefinition(
-        const VectorLayer& layer)
+    OGRErr detail::VectorLayerAccess::CompileFeatureQuery(
+        const VectorLayer& layer,
+        OGRFeatureQuery& query,
+        const char* expression)
     {
-        const OGRFeatureDefn* const definition =
-            layer._impl->_layer->GetLayerDefn();
-        if (definition == nullptr)
-        {
-            throw CoreError("Cannot read vector layer feature definition");
-        }
-        return *definition;
+        return query.Compile(layer._impl->_layer, expression, TRUE);
     }
 
     std::int64_t detail::VectorLayerAccess::ForEachGeometry(

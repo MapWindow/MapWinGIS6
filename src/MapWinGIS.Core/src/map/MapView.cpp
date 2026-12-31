@@ -57,6 +57,57 @@ namespace mwg
             }
         }
 
+        [[nodiscard]] std::shared_ptr<const rendering::VectorRenderScene>
+            WithLayerDrawingOptions(
+                const std::shared_ptr<const rendering::VectorRenderScene>& scene,
+                const LayerDrawingOptions& drawingOptions)
+        {
+            if (scene->styles.empty())
+            {
+                throw InvalidArgument(
+                    "Layer scene must contain a default drawing style");
+            }
+            if (scene->styles.front() == drawingOptions)
+            {
+                return scene;
+            }
+
+            auto updated =
+                std::make_shared<rendering::VectorRenderScene>(*scene);
+            std::vector<std::size_t> styleRemap(scene->styles.size());
+            updated->styles.clear();
+            updated->styles.push_back(drawingOptions);
+            for (std::size_t oldIndex = 1;
+                 oldIndex < scene->styles.size();
+                 ++oldIndex)
+            {
+                const auto existing = std::find(
+                    updated->styles.begin(),
+                    updated->styles.end(),
+                    scene->styles[oldIndex]);
+                styleRemap[oldIndex] = existing == updated->styles.end()
+                    ? updated->styles.size()
+                    : static_cast<std::size_t>(
+                        existing - updated->styles.begin());
+                if (existing == updated->styles.end())
+                {
+                    updated->styles.push_back(scene->styles[oldIndex]);
+                }
+            }
+            styleRemap[0] = 0;
+            for (rendering::FeatureGeometryRanges& feature :
+                 updated->features)
+            {
+                if (feature.styleIndex >= styleRemap.size())
+                {
+                    throw InvalidArgument(
+                        "Layer scene feature has an invalid style index");
+                }
+                feature.styleIndex = styleRemap[feature.styleIndex];
+            }
+            return updated;
+        }
+
         [[nodiscard]] std::pair<std::optional<int>, std::optional<int>>
             ClampTileZoomRange(
                 const TileProvider& provider,
@@ -738,6 +789,14 @@ namespace mwg
         {
             throw InvalidArgument("Layer scene must not be null");
         }
+        if (scene->styles.empty())
+        {
+            throw InvalidArgument(
+                "Layer scene must contain a default drawing style");
+        }
+        const LayerDrawingOptions selectedDrawingOptions =
+            drawingOptions.value_or(scene->styles.front());
+        scene = WithLayerDrawingOptions(scene, selectedDrawingOptions);
 
         (void)Scene();
         const bool empty = scene->Empty();
@@ -769,7 +828,7 @@ namespace mwg
         auto cachedScene = staged.extract(staged.begin());
 
         const LayerId id = AddLayerWithoutNotification(
-            std::move(dataset), layerIndex, drawingOptions);
+            std::move(dataset), layerIndex, selectedDrawingOptions);
         cachedScene.key() = id;
         const MapLayer* addedLayer = _impl->_map.FindLayer(id);
         if (addedLayer == nullptr)
@@ -926,23 +985,8 @@ namespace mwg
             return false;
         }
 
-        const auto cached = _impl->_layerScenes.find(id);
-        if (cached != _impl->_layerScenes.end())
-        {
-            if (auto* drawable = std::get_if<rendering::LayerRenderScene>(
-                    &cached->second.scene))
-            {
-                drawable->drawingOptions = drawingOptions;
-            }
-        }
-        for (rendering::LayerRenderScene& drawable : _impl->_scene.layers)
-        {
-            if (drawable.layerId == id)
-            {
-                drawable.drawingOptions = drawingOptions;
-                break;
-            }
-        }
+        _impl->_layerScenes.erase(id);
+        _impl->_sceneStale = true;
 
         _impl->NotifyLayerChange({MapLayerChangeType::DrawingOptionsChanged, id});
         return true;

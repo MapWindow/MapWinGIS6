@@ -327,6 +327,98 @@ TEST_F(CategoryTest, SupportsTheRequiredOgrWhereOperators)
     }
 }
 
+TEST_F(CategoryTest, CompilesExpressionsAgainstLayerSpecificFidMetadata)
+{
+    GdalEnvironment::Initialize();
+    const std::filesystem::path path =
+        _directory.Path() / "custom-fid.gpkg";
+    GDALDriver* const driver =
+        GetGDALDriverManager()->GetDriverByName("GPKG");
+    ASSERT_NE(driver, nullptr);
+    GDALDatasetUniquePtr output(
+        driver->Create(ToUtf8(path).c_str(), 0, 0, 0, GDT_Unknown, nullptr));
+    ASSERT_NE(output, nullptr);
+    const char* options[] = {"FID=custom_fid", nullptr};
+    OGRLayer* const layer =
+        output->CreateLayer("features", nullptr, wkbPolygon, options);
+    ASSERT_NE(layer, nullptr);
+    OGRFieldDefn value("VALUE", OFTInteger);
+    ASSERT_EQ(layer->CreateField(&value), OGRERR_NONE);
+    OGRFeatureUniquePtr feature(
+        OGRFeature::CreateFeature(layer->GetLayerDefn()));
+    feature->SetField("VALUE", 1);
+    ASSERT_EQ(layer->CreateFeature(feature.get()), OGRERR_NONE);
+    output.reset();
+
+    const std::shared_ptr<VectorDataset> dataset =
+        VectorDataset::Open(path);
+    Map map;
+    const LayerId layerId = map.AddLayer(dataset);
+    EXPECT_TRUE(map.AddCategory(
+        layerId, "Custom FID", "custom_fid = 1").has_value());
+}
+
+TEST_F(CategoryTest, ReportsRuntimeExpressionEvaluationFailures)
+{
+    const std::filesystem::path path =
+        MakeProvincesDataset(_directory.Path(), "evaluation-error.gpkg");
+    const std::shared_ptr<VectorDataset> dataset =
+        VectorDataset::Open(path);
+    Map map;
+    const LayerId layerId = map.AddLayer(dataset);
+    ASSERT_TRUE(map.AddCategory(
+        layerId,
+        "Invalid date comparison",
+        "SURVEYED < 'not-a-date'").has_value());
+    const CategoryCollection& categories =
+        map.FindLayer(layerId)->Categories();
+    GDALDatasetUniquePtr source(GDALDataset::Open(
+        ToUtf8(path).c_str(),
+        GDAL_OF_VECTOR | GDAL_OF_READONLY,
+        nullptr,
+        nullptr,
+        nullptr));
+    ASSERT_NE(source, nullptr);
+    OGRLayer* const sourceLayer = source->GetLayer(0);
+    ASSERT_NE(sourceLayer, nullptr);
+    sourceLayer->ResetReading();
+    const OGRFeatureUniquePtr feature(sourceLayer->GetNextFeature());
+    ASSERT_NE(feature, nullptr);
+
+    try
+    {
+        (void)detail::CategoryCollectionAccess::Resolve(categories, *feature);
+        FAIL() << "Expected the category evaluation error to be reported";
+    }
+    catch (const CoreError& error)
+    {
+        EXPECT_NE(
+            std::string(error.what()).find("Cannot evaluate category"),
+            std::string::npos);
+    }
+}
+
+TEST_F(CategoryTest, DisabledCategoriesDoNotForceAttributeReads)
+{
+    VectorReadTestDriver driver;
+    const std::shared_ptr<VectorDataset> dataset =
+        VectorDataset::Open(VectorReadTestDriver::kPath);
+    Map map;
+    const LayerId layerId = map.AddLayer(dataset);
+    ASSERT_TRUE(map.AddCategory(
+        layerId, "Disabled", "VALUE = 1", LayerDrawingOptions{}, false)
+            .has_value());
+
+    const rendering::MapRenderScene scene =
+        rendering::CreateMapRenderScene(map);
+
+    ASSERT_EQ(scene.layers.size(), 1U);
+    EXPECT_EQ(driver.attributeReadCalls, 0);
+    EXPECT_EQ(
+        scene.layers.front().scene->features.front().styleIndex,
+        0U);
+}
+
 TEST_F(CategoryTest, SceneUsesLayerDefaultWhenNoCategoryMatches)
 {
     const LayerId layerId = AddSampleLayer();
@@ -458,16 +550,29 @@ TEST_F(CategoryTest, SceneKeepsOneStyleForMultipartAndCollectionGeometry)
     for (const auto& [fileName, geometryType, wkt] : cases)
     {
         SCOPED_TRACE(fileName);
-        auto dataset = VectorDataset::Open(MakeWktGeometryDataset(
-            _directory.Path(), fileName, geometryType, wkt));
+        const std::filesystem::path path = MakeWktGeometryDataset(
+            _directory.Path(), fileName, geometryType, wkt);
+        SetGeoPackageSrsId(path, 4326);
+        auto dataset = VectorDataset::Open(path);
+        const ProjectionTransform transform =
+            dataset->Layer(0).Projection().TransformTo(
+                Projection::FromEpsg(3857));
         Map map;
         const LayerId layerId = map.AddLayer(std::move(dataset));
+        ASSERT_TRUE(map.SetLayerDisplayProjection(
+            layerId, Projection::FromEpsg(3857)));
         LayerDrawingOptions style;
         style.fillColor = {17, 31, 47};
         (void)map.AddCategory(layerId, "All", "1 = 1", style);
+        Extent filter;
+        ASSERT_TRUE(transform.TransformBounds(
+            {0.0, 0.0, 7.0, 2.0}, filter));
 
         const rendering::MapRenderScene mapScene =
-            rendering::CreateMapRenderScene(map);
+            rendering::CreateMapRenderScene(
+                map,
+                rendering::VectorRenderSceneOptions{
+                    .spatialFilter = filter});
         ASSERT_EQ(mapScene.layers.size(), 1U);
         const rendering::VectorRenderScene& scene =
             *mapScene.layers.front().scene;
@@ -490,6 +595,40 @@ TEST_F(CategoryTest, SceneKeepsOneStyleForMultipartAndCollectionGeometry)
             EXPECT_EQ(scene.polygons.size(), 1U);
         }
     }
+}
+
+TEST_F(CategoryTest, ReprojectionPreservesStylesAfterSpatialFiltering)
+{
+    const std::shared_ptr<VectorDataset> dataset =
+        VectorDataset::Open(MakeProvincesDataset(
+            _directory.Path(), "filtered-categories.gpkg"));
+    Map map;
+    const LayerId layerId = map.AddLayer(dataset);
+    const Projection display = Projection::FromEpsg(4326);
+    ASSERT_TRUE(map.SetLayerDisplayProjection(layerId, display));
+    LayerDrawingOptions style;
+    style.fillColor = {31, 47, 61};
+    ASSERT_TRUE(map.AddCategory(
+        layerId, "First province", "ID = 1", style).has_value());
+
+    const ProjectionTransform transform =
+        dataset->Layer(0).Projection().TransformTo(display);
+    Extent filter;
+    ASSERT_TRUE(transform.TransformBounds(
+        {100200.0, 400200.0, 100800.0, 400800.0}, filter));
+    const rendering::MapRenderScene scene =
+        rendering::CreateMapRenderScene(
+            map,
+            rendering::VectorRenderSceneOptions{.spatialFilter = filter});
+
+    ASSERT_TRUE(scene.skippedLayers.empty());
+    ASSERT_EQ(scene.layers.size(), 1U);
+    ASSERT_EQ(scene.layers.front().scene->features.size(), 1U);
+    const rendering::FeatureGeometryRanges& feature =
+        scene.layers.front().scene->features.front();
+    EXPECT_EQ(
+        scene.layers.front().scene->styles[feature.styleIndex],
+        style);
 }
 
 TEST_F(CategoryTest, SceneOmitsFeaturesWithoutGeometryWithoutLosingAlignment)
