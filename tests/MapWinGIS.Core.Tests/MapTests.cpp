@@ -199,8 +199,11 @@ TEST_F(MapTest, RejectsInvalidExplicitDrawingOptionDimensions)
     const std::shared_ptr<VectorDataset> dataset =
         OpenRectangles({{0, 0, 1, 1}});
     LayerDrawingOptions options;
-    options.pointDiameter = 0;
-    EXPECT_THROW((void)_map.AddLayer(dataset, 0, options), InvalidArgument);
+    for (const int pointDiameter : {0, std::numeric_limits<int>::max()})
+    {
+        options.pointDiameter = pointDiameter;
+        EXPECT_THROW((void)_map.AddLayer(dataset, 0, options), InvalidArgument);
+    }
     EXPECT_EQ(_map.LayerCount(), 0);
 }
 

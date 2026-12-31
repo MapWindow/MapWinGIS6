@@ -87,6 +87,7 @@ namespace mwg
             if (options.outlineWidth < 0 ||
                 options.lineWidth < 0 ||
                 options.pointDiameter < 1 ||
+                options.pointDiameter >= std::numeric_limits<int>::max() ||
                 options.pointOutlineWidth < 0)
             {
                 throw InvalidArgument("Layer drawing-option dimensions are out of range");
