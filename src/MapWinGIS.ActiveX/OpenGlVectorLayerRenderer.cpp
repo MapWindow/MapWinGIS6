@@ -2493,12 +2493,18 @@ namespace mwg::activex
                         : 0;
                 const GLfloat fillSize =
                     static_cast<GLfloat>(fillDiameter);
+                const bool needsAnnularFallback =
+                    outlineWidth > 0 &&
+                    fillDiameter > 0 &&
+                    resolvedPointStyle.fillTransparency > 0 &&
+                    resolvedPointStyle.outlineTransparency < 255;
                 if (resolvedPointStyle.diameter < 1 ||
-                    diameter < supportedPointSizes[0] ||
-                    diameter > supportedPointSizes[1] ||
-                    (fillDiameter > 0 &&
-                     (fillSize < supportedPointSizes[0] ||
-                      fillSize > supportedPointSizes[1])))
+                    (!needsAnnularFallback &&
+                     (diameter < supportedPointSizes[0] ||
+                      diameter > supportedPointSizes[1] ||
+                      (fillDiameter > 0 &&
+                       (fillSize < supportedPointSizes[0] ||
+                        fillSize > supportedPointSizes[1])))))
                 {
                     glDisableClientState(GL_VERTEX_ARRAY);
                     _bufferFunctions->bindBuffer(kArrayBuffer, 0);
@@ -2583,7 +2589,7 @@ namespace mwg::activex
                             x > transform.halfWidth * 2.0 ||
                             y < 0.0 ||
                             y > transform.halfHeight * 2.0 ||
-                            outlineWidth > 0 ||
+                            needsAnnularFallback ||
                             !useBufferedCoordinates)
                         {
                             if (useBufferedCoordinates)

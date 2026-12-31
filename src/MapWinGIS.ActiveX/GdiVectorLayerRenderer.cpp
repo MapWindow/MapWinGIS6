@@ -1275,39 +1275,15 @@ namespace mwg::activex
             return S_OK;
         }
 
-        [[nodiscard]] bool TryGetPolygonDeviceBounds(
-            const rendering::PolygonView polygon,
-            const ViewTransform& transform,
-            const double originX,
-            const double originY,
-            const int padding,
+        [[nodiscard]] bool ClipDeviceBounds(
+            const double minimumX,
+            const double minimumY,
+            const double maximumX,
+            const double maximumY,
+            const double padding,
             const RECT& bounds,
             RECT& result) noexcept
         {
-            double minimumX = std::numeric_limits<double>::infinity();
-            double minimumY = std::numeric_limits<double>::infinity();
-            double maximumX = -std::numeric_limits<double>::infinity();
-            double maximumY = -std::numeric_limits<double>::infinity();
-            for (std::size_t ringIndex = 0;
-                 ringIndex < polygon.size();
-                 ++ringIndex)
-            {
-                const std::span<const rendering::Point> ring =
-                    polygon[ringIndex];
-                for (const rendering::Point& point : ring)
-                {
-                    const double x = ToDeviceX(point, transform, originX);
-                    const double y = ToDeviceY(point, transform, originY);
-                    if (!std::isfinite(x) || !std::isfinite(y))
-                    {
-                        return false;
-                    }
-                    minimumX = std::min(minimumX, x);
-                    minimumY = std::min(minimumY, y);
-                    maximumX = std::max(maximumX, x);
-                    maximumY = std::max(maximumY, y);
-                }
-            }
             if (!std::isfinite(minimumX) || !std::isfinite(minimumY))
             {
                 return false;
@@ -1339,6 +1315,122 @@ namespace mwg::activex
                 static_cast<LONG>(clippedRight),
                 static_cast<LONG>(clippedBottom)};
             return result.left < result.right && result.top < result.bottom;
+        }
+
+        [[nodiscard]] bool TryGetPolygonDeviceBounds(
+            const rendering::PolygonView polygon,
+            const ViewTransform& transform,
+            const double originX,
+            const double originY,
+            const int padding,
+            const RECT& bounds,
+            RECT& result) noexcept
+        {
+            double minimumX = std::numeric_limits<double>::infinity();
+            double minimumY = std::numeric_limits<double>::infinity();
+            double maximumX = -std::numeric_limits<double>::infinity();
+            double maximumY = -std::numeric_limits<double>::infinity();
+            for (std::size_t ringIndex = 0;
+                 ringIndex < polygon.size();
+                 ++ringIndex)
+            {
+                const std::span<const rendering::Point> ring =
+                    polygon[ringIndex];
+                for (const rendering::Point& point : ring)
+                {
+                    const double x = ToDeviceX(point, transform, originX);
+                    const double y = ToDeviceY(point, transform, originY);
+                    if (!std::isfinite(x) || !std::isfinite(y))
+                    {
+                        result = bounds;
+                        return true;
+                    }
+                    minimumX = std::min(minimumX, x);
+                    minimumY = std::min(minimumY, y);
+                    maximumX = std::max(maximumX, x);
+                    maximumY = std::max(maximumY, y);
+                }
+            }
+            return ClipDeviceBounds(
+                minimumX,
+                minimumY,
+                maximumX,
+                maximumY,
+                padding,
+                bounds,
+                result);
+        }
+
+        [[nodiscard]] bool TryGetPolylineDeviceBounds(
+            const std::span<const rendering::Point> part,
+            const ViewTransform& transform,
+            const double originX,
+            const double originY,
+            const int padding,
+            const RECT& bounds,
+            RECT& result) noexcept
+        {
+            double minimumX = std::numeric_limits<double>::infinity();
+            double minimumY = std::numeric_limits<double>::infinity();
+            double maximumX = -std::numeric_limits<double>::infinity();
+            double maximumY = -std::numeric_limits<double>::infinity();
+            for (const rendering::Point& point : part)
+            {
+                const double x = ToDeviceX(point, transform, originX);
+                const double y = ToDeviceY(point, transform, originY);
+                if (!std::isfinite(x) || !std::isfinite(y))
+                {
+                    result = bounds;
+                    return true;
+                }
+                minimumX = std::min(minimumX, x);
+                minimumY = std::min(minimumY, y);
+                maximumX = std::max(maximumX, x);
+                maximumY = std::max(maximumY, y);
+            }
+            return ClipDeviceBounds(
+                minimumX,
+                minimumY,
+                maximumX,
+                maximumY,
+                padding,
+                bounds,
+                result);
+        }
+
+        [[nodiscard]] bool TryGetPointDeviceBounds(
+            const rendering::Point& point,
+            const ViewTransform& transform,
+            const double originX,
+            const double originY,
+            const PointSymbolStyle& style,
+            const RECT& bounds,
+            RECT& result) noexcept
+        {
+            double x = ToDeviceX(point, transform, originX);
+            double y = ToDeviceY(point, transform, originY);
+            if (std::isnan(x) || std::isnan(y))
+            {
+                return false;
+            }
+            if (!std::isfinite(x) || !std::isfinite(y))
+            {
+                return false;
+            }
+            if (style.outlineWidth > 0)
+            {
+                x = std::floor(x) + 0.5;
+                y = std::floor(y) + 0.5;
+            }
+            const double radius = static_cast<double>(style.diameter) / 2.0;
+            return ClipDeviceBounds(
+                x - radius,
+                y - radius,
+                x + radius,
+                y + radius,
+                1.0,
+                bounds,
+                result);
         }
 
         [[nodiscard]] HRESULT DrawPolygons(
@@ -1536,18 +1628,76 @@ namespace mwg::activex
                 const LayerDrawingOptions& options = layer.drawingOptions;
                 const PointSymbolStyle resolvedPointStyle =
                     ResolvePointStyle(options, pointStyle);
-                AlphaMaskSurface mask(deviceContext, width, height);
-                if (!mask.IsValid())
+                if (resolvedPointStyle.visible &&
+                    !layer.scene->points.empty() &&
+                    (resolvedPointStyle.diameter < 1 ||
+                     resolvedPointStyle.diameter >=
+                         std::numeric_limits<int>::max()))
                 {
-                    return E_OUTOFMEMORY;
+                    _failedLayers.push_back(layer.layerId);
+                    continue;
+                }
+                const int pointOutlineWidth =
+                    std::max(0, resolvedPointStyle.outlineWidth);
+                const int pointFillDiameter =
+                    pointOutlineWidth <= resolvedPointStyle.diameter / 2
+                        ? resolvedPointStyle.diameter - 2 * pointOutlineWidth
+                        : 0;
+                const bool needsPolygonFillMask =
+                    renderMode == VectorRenderMode::Fill &&
+                    options.fillVisible &&
+                    options.fillTransparency > 0 &&
+                    options.fillTransparency < 255 &&
+                    !layer.scene->polygons.empty();
+                const bool needsPolygonOutlineMask =
+                    options.outlineVisible &&
+                    options.outlineWidth > 0 &&
+                    options.outlineTransparency > 0 &&
+                    options.outlineTransparency < 255 &&
+                    !layer.scene->polygons.empty();
+                const bool needsLineMask =
+                    options.lineVisible &&
+                    options.lineWidth > 0 &&
+                    options.outlineTransparency > 0 &&
+                    options.outlineTransparency < 255 &&
+                    !layer.scene->polylines.empty();
+                const bool needsPointFillMask =
+                    pointFillDiameter > 0 &&
+                    resolvedPointStyle.fillTransparency < 255 &&
+                    (resolvedPointStyle.fillTransparency != 0 ||
+                     resolvedPointStyle.outlineTransparency != 0) &&
+                    resolvedPointStyle.visible &&
+                    !layer.scene->points.empty();
+                const bool needsPointOutlineMask =
+                    pointOutlineWidth > 0 &&
+                    resolvedPointStyle.outlineTransparency < 255 &&
+                    (resolvedPointStyle.fillTransparency != 0 ||
+                     resolvedPointStyle.outlineTransparency != 0) &&
+                    resolvedPointStyle.visible &&
+                    !layer.scene->points.empty();
+                const bool needsMask =
+                    needsPolygonFillMask ||
+                    needsPolygonOutlineMask ||
+                    needsLineMask ||
+                    needsPointFillMask ||
+                    needsPointOutlineMask;
+                std::unique_ptr<AlphaMaskSurface> mask;
+                if (needsMask)
+                {
+                    mask = std::make_unique<AlphaMaskSurface>(
+                        deviceContext, width, height);
+                    if (!mask->IsValid())
+                    {
+                        return E_OUTOFMEMORY;
+                    }
                 }
                 const auto prepareMask = [&mask](const RECT& maskBounds)
                 {
-                    if (!mask.Clear(maskBounds))
+                    if (mask == nullptr || !mask->Clear(maskBounds))
                     {
                         return false;
                     }
-                    return SetPolyFillMode(mask.Get(), ALTERNATE) != 0;
+                    return SetPolyFillMode(mask->Get(), ALTERNATE) != 0;
                 };
                 const ScopedGdiObject whiteBrush(CreateSolidBrush(RGB(255, 255, 255)));
                 const ScopedGdiObject blackBrush(CreateSolidBrush(RGB(0, 0, 0)));
@@ -1623,8 +1773,13 @@ namespace mwg::activex
                     {
                         const bool direct = options.fillTransparency == 0;
                         const HDC drawContext =
-                            direct ? deviceContext : mask.Get();
+                            direct ? deviceContext : mask->Get();
                         if (!direct && !prepareMask(polygonBounds))
+                        {
+                            return E_FAIL;
+                        }
+                        if (direct &&
+                            SetPolyFillMode(drawContext, ALTERNATE) == 0)
                         {
                             return E_FAIL;
                         }
@@ -1661,7 +1816,7 @@ namespace mwg::activex
                             }
                             return drawResult;
                         }
-                        if (!direct && !mask.Blend(
+                        if (!direct && !mask->Blend(
                                 deviceContext,
                                 bounds,
                                 polygonBounds,
@@ -1679,8 +1834,13 @@ namespace mwg::activex
                         const bool direct =
                             options.outlineTransparency == 0;
                         const HDC drawContext =
-                            direct ? deviceContext : mask.Get();
+                            direct ? deviceContext : mask->Get();
                         if (!direct && !prepareMask(polygonBounds))
+                        {
+                            return E_FAIL;
+                        }
+                        if (direct &&
+                            SetPolyFillMode(drawContext, ALTERNATE) == 0)
                         {
                             return E_FAIL;
                         }
@@ -1719,7 +1879,7 @@ namespace mwg::activex
                             }
                             return drawResult;
                         }
-                        if (!direct && !mask.Blend(
+                        if (!direct && !mask->Blend(
                                 deviceContext,
                                 bounds,
                                 polygonBounds,
@@ -1783,7 +1943,7 @@ namespace mwg::activex
                     {
                         return E_OUTOFMEMORY;
                     }
-                    const ScopedSelection selectedPen(mask.Get(), linePen.Get());
+                    const ScopedSelection selectedPen(mask->Get(), linePen.Get());
                     if (!selectedPen.IsValid())
                     {
                         return E_FAIL;
@@ -1792,12 +1952,26 @@ namespace mwg::activex
                          partIndex < layer.scene->polylines.size();
                          ++partIndex)
                     {
-                        if (!prepareMask(localBounds))
+                        const int padding =
+                            options.lineWidth / 2 + options.lineWidth % 2;
+                        RECT partBounds{};
+                        if (!TryGetPolylineDeviceBounds(
+                                layer.scene->polylines[partIndex],
+                                *transform,
+                                0.0,
+                                0.0,
+                                padding,
+                                localBounds,
+                                partBounds))
+                        {
+                            continue;
+                        }
+                        if (!prepareMask(partBounds))
                         {
                             return E_FAIL;
                         }
                         const HRESULT drawResult = DrawPolylines(
-                            mask.Get(),
+                            mask->Get(),
                             *layer.scene,
                             *transform,
                             0.0,
@@ -1810,10 +1984,10 @@ namespace mwg::activex
                         {
                             return drawResult;
                         }
-                        if (!mask.Blend(
+                        if (!mask->Blend(
                                 deviceContext,
                                 bounds,
-                                localBounds,
+                                partBounds,
                                 options.outlineColor,
                                 options.outlineTransparency))
                         {
@@ -1859,29 +2033,34 @@ namespace mwg::activex
                 else if (resolvedPointStyle.visible &&
                     !layer.scene->points.empty())
                 {
-                    const int fillDiameter =
-                        resolvedPointStyle.outlineWidth == 0
-                            ? resolvedPointStyle.diameter
-                            : resolvedPointStyle.diameter -
-                                2 * std::max(
-                                    0,
-                                    resolvedPointStyle.outlineWidth);
                     for (std::size_t pointIndex = 0;
                          pointIndex < layer.scene->points.size();
                          ++pointIndex)
                     {
-                        if (fillDiameter > 0 &&
+                        RECT pointBounds{};
+                        if (!TryGetPointDeviceBounds(
+                                layer.scene->points[pointIndex],
+                                *transform,
+                                0.0,
+                                0.0,
+                                resolvedPointStyle,
+                                localBounds,
+                                pointBounds))
+                        {
+                            continue;
+                        }
+                        if (pointFillDiameter > 0 &&
                             resolvedPointStyle.fillTransparency < 255)
                         {
-                            if (!prepareMask(localBounds))
+                            if (!prepareMask(pointBounds))
                             {
                                 return E_FAIL;
                             }
                             PointSymbolStyle fillStyle = resolvedPointStyle;
-                            fillStyle.diameter = fillDiameter;
+                            fillStyle.diameter = pointFillDiameter;
                             fillStyle.outlineWidth = 0;
                             const HRESULT drawResult = DrawPoints(
-                                mask.Get(),
+                                mask->Get(),
                                 *layer.scene,
                                 *transform,
                                 0.0,
@@ -1898,10 +2077,10 @@ namespace mwg::activex
                             {
                                 return drawResult;
                             }
-                            if (!mask.Blend(
+                            if (!mask->Blend(
                                     deviceContext,
                                     bounds,
-                                    localBounds,
+                                    pointBounds,
                                     ToRgb(resolvedPointStyle.fillColor),
                                     resolvedPointStyle.fillTransparency))
                             {
@@ -1912,12 +2091,12 @@ namespace mwg::activex
                         if (resolvedPointStyle.outlineWidth > 0 &&
                             resolvedPointStyle.outlineTransparency < 255)
                         {
-                            if (!prepareMask(localBounds))
+                            if (!prepareMask(pointBounds))
                             {
                                 return E_FAIL;
                             }
                             const HRESULT drawResult = DrawPoints(
-                                mask.Get(),
+                                mask->Get(),
                                 *layer.scene,
                                 *transform,
                                 0.0,
@@ -1934,10 +2113,10 @@ namespace mwg::activex
                             {
                                 return drawResult;
                             }
-                            if (!mask.Blend(
+                            if (!mask->Blend(
                                     deviceContext,
                                     bounds,
-                                    localBounds,
+                                    pointBounds,
                                     ToRgb(resolvedPointStyle.outlineColor),
                                     resolvedPointStyle.outlineTransparency))
                             {

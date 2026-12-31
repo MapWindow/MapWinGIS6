@@ -902,6 +902,56 @@ TEST(VectorLayerRenderer, TransparentPointFillPreservesHollowOutline)
     }
 }
 
+TEST(VectorLayerRenderer, GdiHandlesOversizedPointOutlineWithoutFillOverflow)
+{
+    BitmapSurface surface(80, 80);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 80, 80};
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+    const auto scene =
+        MakeMapScene({MakePointLayer({{5.0, 5.0}})});
+    const mwg::Viewport viewport = FitViewport(bounds);
+    mwg::activex::PointSymbolStyle style{};
+    style.diameter = 6;
+    style.outlineWidth = std::numeric_limits<int>::max();
+    style.fillTransparency = 128;
+    style.outlineColor = RGB(170, 20, 190);
+
+    mwg::activex::GdiVectorLayerRenderer renderer;
+    EXPECT_EQ(renderer.Draw(
+                  surface.Get(),
+                  bounds,
+                  scene,
+                  viewport,
+                  true,
+                  mwg::activex::VectorRenderMode::Fill,
+                  style),
+              S_OK);
+    EXPECT_GT(CountPixels(surface.Get(), bounds, style.outlineColor), 0U);
+}
+
+TEST(VectorLayerRenderer, GdiSkipsInvalidPointLayerAndDrawsLaterLayers)
+{
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+    auto scene = MakeMapScene({
+        MakePointLayer({{5.0, 5.0}}),
+        MakeRectangleLayer({1.0, 1.0, 9.0, 9.0})});
+    scene.layers[0].drawingOptions.pointDiameter =
+        std::numeric_limits<int>::max();
+    scene.layers[1].drawingOptions.fillTransparency = 0;
+    scene.layers[1].drawingOptions.outlineVisible = false;
+    const mwg::Viewport viewport = FitViewport(bounds);
+
+    mwg::activex::GdiVectorLayerRenderer renderer;
+    EXPECT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    ASSERT_EQ(renderer.GetFailedLayers().size(), 1U);
+    EXPECT_EQ(renderer.GetFailedLayers().front(), scene.layers[0].layerId);
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 5.0, 5.0), kFill);
+}
+
 TEST(VectorLayerRenderer, GdiAppliesPointStyleAndVisibility)
 {
     BitmapSurface small(120, 100);
@@ -3328,6 +3378,29 @@ TEST(VectorLayerRenderer, FallsBackToGdiWhenAPolygonHasNoFillMesh)
         renderer.GetDiagnostic(),
         L"The OpenGL backend requires a triangulated fill mesh for "
         L"every polygon; this frame was rendered with GDI.");
+}
+
+TEST(VectorLayerRenderer, GdiOpaqueFillUsesAlternateModeForInteriorRings)
+{
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+    mwg::rendering::MapRenderScene scene = MakeConvexPolygonScene();
+    AddInteriorRing(
+        scene,
+        {{3.0, 3.0}, {7.0, 3.0}, {7.0, 7.0},
+         {3.0, 7.0}, {3.0, 3.0}});
+    scene.layers[0].drawingOptions.fillTransparency = 0;
+    scene.layers[0].drawingOptions.outlineVisible = false;
+    const mwg::Viewport viewport = FitViewport(bounds);
+
+    mwg::activex::GdiVectorLayerRenderer renderer;
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 5.0), kFill);
+    EXPECT_EQ(
+        MapPixel(surface.Get(), viewport, 5.0, 5.0),
+        GetSysColor(COLOR_WINDOW));
 }
 
 TEST(VectorLayerRenderer, GdiFallbackRendersConcaveHoledPolygonFromRings)
