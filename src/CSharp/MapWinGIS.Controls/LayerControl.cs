@@ -479,7 +479,9 @@ public sealed class LayerControl : UserControl
             {
                 drawingOptions = _adapter.GetLayerDrawingOptions(layerId);
             }
-            catch (COMException ex) when (ex.HResult == InvalidArgumentHResult)
+            catch (Exception ex) when (
+                (ex is COMException or ArgumentException) &&
+                ex.HResult == InvalidArgumentHResult)
             {
                 continue;
             }
