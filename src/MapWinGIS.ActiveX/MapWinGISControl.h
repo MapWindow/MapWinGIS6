@@ -82,8 +82,8 @@ class ATL_NO_VTABLE CMapWinGISControl :
         0xFFFF,
         0xFFFF>,
     public ATL::IDispatchImpl<
-        IMapWinGISControlLayerStyle,
-        &IID_IMapWinGISControlLayerStyle,
+        IMapWinGISControlLayerStyle2,
+        &IID_IMapWinGISControlLayerStyle2,
         &LIBID_MapWinGISActiveXLib,
         0xFFFF,
         0xFFFF>,
@@ -118,6 +118,7 @@ public:
         COM_INTERFACE_ENTRY(IMapWinGISControlGdal)
         COM_INTERFACE_ENTRY(IMapWinGISControlProjection)
         COM_INTERFACE_ENTRY(IMapWinGISControlLayerStyle)
+        COM_INTERFACE_ENTRY(IMapWinGISControlLayerStyle2)
         COM_INTERFACE_ENTRY(IMapWinGISControlTiles)
         COM_INTERFACE_ENTRY(IMapWinGISControlTiles2)
         COM_INTERFACE_ENTRY(IMapWinGISControlDiagnostics)
@@ -255,6 +256,20 @@ public:
         LONG* pointDiameter,
         LONG* pointOutlineWidth,
         VARIANT_BOOL* pointVisible) override;
+    STDMETHOD(SetLayerDrawingOptions)(
+        LONGLONG layerId,
+        OLE_COLOR fillColor,
+        LONG fillTransparency,
+        VARIANT_BOOL fillVisible,
+        OLE_COLOR outlineColor,
+        LONG outlineTransparency,
+        LONG outlineWidth,
+        VARIANT_BOOL outlineVisible,
+        LONG lineWidth,
+        VARIANT_BOOL lineVisible,
+        LONG pointDiameter,
+        LONG pointOutlineWidth,
+        VARIANT_BOOL pointVisible) override;
     STDMETHOD(get_MapProjection)(BSTR* wkt) override;
     STDMETHOD(put_MapProjection)(BSTR wkt) override;
     STDMETHOD(get_MapEpsg)(LONG* epsg) override;

@@ -259,7 +259,8 @@ namespace
                 ((memberId == 3 || memberId == 4) && parameters->cArgs != 2) ||
                 (memberId == 5 && parameters->cArgs != 3) ||
                 (memberId == 6 && parameters->cArgs != 2) ||
-                (memberId == 7 && parameters->cArgs != 1) ||
+                ((memberId == 7 || memberId == 9) &&
+                 parameters->cArgs != 1) ||
                 (memberId == 8 && parameters->cArgs != 0))
             {
                 return E_INVALIDARG;
@@ -288,7 +289,7 @@ namespace
                     {
                         _completedOperations.push_back(operationId);
                     }
-                    else if (memberId >= 3 && memberId <= 8)
+                    else if (memberId >= 3 && memberId <= 9)
                     {
                         LayerEvent event{memberId};
                         if (memberId != 8)
@@ -335,7 +336,7 @@ namespace
             {
                 return completionCallback(completionContext, operationId);
             }
-            if (memberId >= 3 && memberId <= 8 &&
+            if (memberId >= 3 && memberId <= 9 &&
                 layerEventCallback != nullptr)
             {
                 return layerEventCallback(layerEventContext, memberId);
@@ -3544,6 +3545,169 @@ TEST_F(ActiveXMapTest, ExposesGeneratedLayerDrawingOptionsInOneSnapshot)
     EXPECT_EQ(pointVisible, VARIANT_TRUE);
 }
 
+TEST_F(ActiveXMapTest, MutatesLayerDrawingOptionsAndRaisesStyleEvent)
+{
+    ASSERT_EQ(Resize(120, 100), S_OK);
+    ASSERT_EQ(
+        _control->put_RenderingBackendPreference(ATL::CComBSTR(L"GDI")),
+        S_OK);
+    ASSERT_EQ(LoadRectangles({{0, 0, 1, 1}}), S_OK);
+    ComPtr<IMapWinGISControl4> control;
+    ASSERT_EQ(_control.As(&control), S_OK);
+    LONGLONG layerId = 0;
+    ASSERT_EQ(control->GetLayerId(0, &layerId), S_OK);
+    ComPtr<IMapWinGISControlLayerStyle2> style;
+    ASSERT_EQ(_control.As(&style), S_OK);
+    GdalEventSubscription events(_control.Get());
+    ASSERT_EQ(events.Result(), S_OK);
+
+    const HRESULT changed = style->SetLayerDrawingOptions(
+        layerId,
+        RGB(245, 40, 25),
+        0,
+        VARIANT_TRUE,
+        RGB(70, 10, 5),
+        64,
+        5,
+        VARIANT_TRUE,
+        3,
+        VARIANT_TRUE,
+        11,
+        2,
+        VARIANT_TRUE);
+    ASSERT_EQ(changed, S_OK);
+
+    OLE_COLOR fillColor{};
+    LONG fillTransparency = -1;
+    VARIANT_BOOL fillVisible = VARIANT_FALSE;
+    OLE_COLOR outlineColor{};
+    LONG outlineTransparency = -1;
+    LONG outlineWidth = -1;
+    VARIANT_BOOL outlineVisible = VARIANT_FALSE;
+    LONG lineWidth = -1;
+    VARIANT_BOOL lineVisible = VARIANT_FALSE;
+    LONG pointDiameter = -1;
+    LONG pointOutlineWidth = -1;
+    VARIANT_BOOL pointVisible = VARIANT_FALSE;
+    ASSERT_EQ(style->GetLayerDrawingOptions(
+                  layerId,
+                  &fillColor,
+                  &fillTransparency,
+                  &fillVisible,
+                  &outlineColor,
+                  &outlineTransparency,
+                  &outlineWidth,
+                  &outlineVisible,
+                  &lineWidth,
+                  &lineVisible,
+                  &pointDiameter,
+                  &pointOutlineWidth,
+                  &pointVisible),
+              S_OK);
+    EXPECT_EQ(fillColor, RGB(245, 40, 25));
+    EXPECT_EQ(fillTransparency, 0);
+    EXPECT_EQ(fillVisible, VARIANT_TRUE);
+    EXPECT_EQ(outlineColor, RGB(70, 10, 5));
+    EXPECT_EQ(outlineTransparency, 64);
+    EXPECT_EQ(outlineWidth, 5);
+    EXPECT_EQ(outlineVisible, VARIANT_TRUE);
+    EXPECT_EQ(lineWidth, 3);
+    EXPECT_EQ(lineVisible, VARIANT_TRUE);
+    EXPECT_EQ(pointDiameter, 11);
+    EXPECT_EQ(pointOutlineWidth, 2);
+    EXPECT_EQ(pointVisible, VARIANT_TRUE);
+
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    ASSERT_EQ(Draw(surface.Get(), 120, 100), S_OK);
+    ExpectLayerFillNear(surface.Get(), 60, 50, _control.Get());
+
+    const auto styleEvents = events.Sink()->LayerEvents();
+    ASSERT_EQ(styleEvents.size(), 1U);
+    EXPECT_EQ(styleEvents.front().eventId, 9);
+    EXPECT_EQ(styleEvents.front().layerId, layerId);
+
+    EXPECT_EQ(style->SetLayerDrawingOptions(
+                  layerId,
+                  fillColor,
+                  fillTransparency,
+                  fillVisible,
+                  outlineColor,
+                  outlineTransparency,
+                  outlineWidth,
+                  outlineVisible,
+                  lineWidth,
+                  lineVisible,
+                  pointDiameter,
+                  pointOutlineWidth,
+                  pointVisible),
+              S_OK);
+    EXPECT_EQ(style->SetLayerDrawingOptions(
+                  layerId,
+                  fillColor,
+                  256,
+                  fillVisible,
+                  outlineColor,
+                  outlineTransparency,
+                  outlineWidth,
+                  outlineVisible,
+                  lineWidth,
+                  lineVisible,
+                  pointDiameter,
+                  pointOutlineWidth,
+                  pointVisible),
+              E_INVALIDARG);
+    EXPECT_EQ(style->SetLayerDrawingOptions(
+                  layerId,
+                  fillColor,
+                  fillTransparency,
+                  fillVisible,
+                  outlineColor,
+                  outlineTransparency,
+                  outlineWidth,
+                  outlineVisible,
+                  lineWidth,
+                  lineVisible,
+                  0,
+                  pointOutlineWidth,
+                  pointVisible),
+              E_INVALIDARG);
+    EXPECT_EQ(style->SetLayerDrawingOptions(
+                  layerId + 1,
+                  fillColor,
+                  fillTransparency,
+                  fillVisible,
+                  outlineColor,
+                  outlineTransparency,
+                  outlineWidth,
+                  outlineVisible,
+                  lineWidth,
+                  lineVisible,
+                  pointDiameter,
+                  pointOutlineWidth,
+                  pointVisible),
+              E_INVALIDARG);
+    EXPECT_EQ(events.Sink()->LayerEvents().size(), 1U);
+
+    OLE_COLOR retainedFill{};
+    ASSERT_EQ(style->GetLayerDrawingOptions(
+                  layerId,
+                  &retainedFill,
+                  &fillTransparency,
+                  &fillVisible,
+                  &outlineColor,
+                  &outlineTransparency,
+                  &outlineWidth,
+                  &outlineVisible,
+                  &lineWidth,
+                  &lineVisible,
+                  &pointDiameter,
+                  &pointOutlineWidth,
+                  &pointVisible),
+              S_OK);
+    EXPECT_EQ(retainedFill, fillColor);
+}
+
 TEST_F(ActiveXMapTest, DeliversReentrantLayerChangesToAllSinksInOrder)
 {
     GdalEventSubscription first(_control.Get());
@@ -3707,6 +3871,7 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     ComPtr<IMapWinGISControlTiles> tiles;
     ComPtr<IMapWinGISControlTiles2> tiles2;
     ComPtr<IMapWinGISControlLayerStyle> layerStyle;
+    ComPtr<IMapWinGISControlLayerStyle2> layerStyle2;
     ASSERT_EQ(_control.As(&first), S_OK);
     ASSERT_EQ(_control.As(&second), S_OK);
     ASSERT_EQ(_control.As(&third), S_OK);
@@ -3718,6 +3883,7 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
     ASSERT_EQ(_control.As(&tiles), S_OK);
     ASSERT_EQ(_control.As(&tiles2), S_OK);
     ASSERT_EQ(_control.As(&layerStyle), S_OK);
+    ASSERT_EQ(_control.As(&layerStyle2), S_OK);
     ComPtr<IUnknown> identity;
     ASSERT_EQ(fourth.As(&identity), S_OK);
     ComPtr<IUnknown> other;
@@ -3773,6 +3939,11 @@ TEST_F(ActiveXMapTest, PreservesDispatchIdsAndInterfaceIdentity)
         {0xB1, 0xD3, 0xA8, 0xD1, 0xB6, 0xE8, 0xD0, 0xF7}};
     EXPECT_TRUE(IsEqualIID(
         __uuidof(IMapWinGISControlLayerStyle), layerStyleIid));
+    const IID layerStyle2Iid{
+        0x99C05989, 0x1215, 0x410B,
+        {0x8D, 0xEC, 0xDD, 0xB4, 0x93, 0x5B, 0x54, 0xF5}};
+    EXPECT_TRUE(IsEqualIID(
+        __uuidof(IMapWinGISControlLayerStyle2), layerStyle2Iid));
 
     ComPtr<IDispatch> dispatch;
     ASSERT_EQ(_control.As(&dispatch), S_OK);

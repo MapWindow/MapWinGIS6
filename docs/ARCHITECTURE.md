@@ -550,7 +550,11 @@ added. Callers can supply the complete options at add time to bypass generation.
 The immutable `LayerRenderScene` copies those values so the GDI and OpenGL
 backends use the same colors, widths, visibility, and 0-255 transparency
 convention. The independent `IMapWinGISControlLayerStyle` capability returns all
-fields in one snapshot call.
+fields in one snapshot call. The binary-compatible derived
+`IMapWinGISControlLayerStyle2` capability replaces a complete snapshot at
+runtime. Core validates the request, updates the layer and MapView caches
+without rereading geometry, then raises `LayerStyleChanged` at DISPID 9. The
+managed layer control consumes that event and fetches only the changed style.
 
 Point symbols keep a device-pixel size while navigating. Their fill, outline,
 diameter, outline width, visibility, and transparency are included in the

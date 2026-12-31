@@ -265,6 +265,32 @@ library MapWinGISActiveXLib
             [out] VARIANT_BOOL* pointVisible);
     };
 
+    [
+        object,
+        dual,
+        oleautomation,
+        uuid(99C05989-1215-410B-8DEC-DDB4935B54F5),
+        pointer_default(unique)
+    ]
+    interface IMapWinGISControlLayerStyle2 : IMapWinGISControlLayerStyle
+    {
+        [id(2)]
+        HRESULT SetLayerDrawingOptions(
+            [in] hyper layerId,
+            [in] OLE_COLOR fillColor,
+            [in] LONG fillTransparency,
+            [in] VARIANT_BOOL fillVisible,
+            [in] OLE_COLOR outlineColor,
+            [in] LONG outlineTransparency,
+            [in] LONG outlineWidth,
+            [in] VARIANT_BOOL outlineVisible,
+            [in] LONG lineWidth,
+            [in] VARIANT_BOOL lineVisible,
+            [in] LONG pointDiameter,
+            [in] LONG pointOutlineWidth,
+            [in] VARIANT_BOOL pointVisible);
+    };
+
     // GDAL operations are an independent capability, not a version of the
     // control's core automation contract. This interface is early-bound only:
     // SAFEARRAY(BSTR) arguments and hyper operation IDs are not suitable for
@@ -529,6 +555,9 @@ library MapWinGISActiveXLib
 
             [id(8)]
             void LayersCleared();
+
+            [id(9)]
+            void LayerStyleChanged([in] hyper layerId);
     };
 
     [
@@ -542,6 +571,7 @@ library MapWinGISActiveXLib
         interface IMapWinGISControlGdal;
         interface IMapWinGISControlProjection;
         interface IMapWinGISControlLayerStyle;
+        interface IMapWinGISControlLayerStyle2;
         interface IMapWinGISControlTiles;
         interface IMapWinGISControlTiles2;
         interface IMapWinGISControlDiagnostics;

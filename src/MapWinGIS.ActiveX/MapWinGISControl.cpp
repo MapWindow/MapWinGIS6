@@ -69,6 +69,7 @@ namespace
     constexpr DISPID kLayerVisibilityChangedDispId = 6;
     constexpr DISPID kLayerNameChangedDispId = 7;
     constexpr DISPID kLayersClearedDispId = 8;
+    constexpr DISPID kLayerStyleChangedDispId = 9;
 
     [[nodiscard]] bool IsAccessibleSelf(const VARIANT& child) noexcept
     {
@@ -524,6 +525,12 @@ void CMapWinGISControl::DispatchLayerChange(
     case mwg::MapLayerChangeType::Cleared:
         eventId = kLayersClearedDispId;
         break;
+    case mwg::MapLayerChangeType::DrawingOptionsChanged:
+        eventId = kLayerStyleChangedDispId;
+        argumentCount = 1;
+        arguments[0].vt = VT_I8;
+        arguments[0].llVal = layerId;
+        break;
     }
     if (eventId == DISPID_UNKNOWN)
     {
@@ -663,6 +670,7 @@ STDMETHODIMP CMapWinGISControl::InterfaceSupportsErrorInfo(REFIID interfaceId)
         IsEqualIID(interfaceId, IID_IMapWinGISControlGdal) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlProjection) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlLayerStyle) ||
+        IsEqualIID(interfaceId, IID_IMapWinGISControlLayerStyle2) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlTiles) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlTiles2) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlDiagnostics) ? S_OK : S_FALSE;
@@ -4260,6 +4268,115 @@ STDMETHODIMP CMapWinGISControl::GetLayerDrawingOptions(
     *pointOutlineWidth = static_cast<LONG>(options.pointOutlineWidth);
     *pointVisible = options.pointVisible ? VARIANT_TRUE : VARIANT_FALSE;
     return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::SetLayerDrawingOptions(
+    const LONGLONG layerId,
+    const OLE_COLOR fillColor,
+    const LONG fillTransparency,
+    const VARIANT_BOOL fillVisible,
+    const OLE_COLOR outlineColor,
+    const LONG outlineTransparency,
+    const LONG outlineWidth,
+    const VARIANT_BOOL outlineVisible,
+    const LONG lineWidth,
+    const VARIANT_BOOL lineVisible,
+    const LONG pointDiameter,
+    const LONG pointOutlineWidth,
+    const VARIANT_BOOL pointVisible)
+{
+    ATL::CComPtr<CMapWinGISControl> lifetime(this);
+    if (layerId <= 0)
+    {
+        return SetControlComErrorInfo(
+            "Layer ID must be positive.",
+            IID_IMapWinGISControlLayerStyle2,
+            E_INVALIDARG);
+    }
+    if (fillTransparency < 0 || fillTransparency > 255 ||
+        outlineTransparency < 0 || outlineTransparency > 255)
+    {
+        return SetControlComErrorInfo(
+            "Layer drawing-option transparency must be between 0 and 255.",
+            IID_IMapWinGISControlLayerStyle2,
+            E_INVALIDARG);
+    }
+    const auto validVariantBool = [](const VARIANT_BOOL value)
+    {
+        return value == VARIANT_TRUE || value == VARIANT_FALSE;
+    };
+    if (!validVariantBool(fillVisible) ||
+        !validVariantBool(outlineVisible) ||
+        !validVariantBool(lineVisible) ||
+        !validVariantBool(pointVisible))
+    {
+        return SetControlComErrorInfo(
+            "Layer drawing-option visibility values must be VARIANT_TRUE or VARIANT_FALSE.",
+            IID_IMapWinGISControlLayerStyle2,
+            E_INVALIDARG);
+    }
+
+    mwg::LayerId id;
+    const HRESULT idResult = ToLayerId(layerId, id);
+    if (FAILED(idResult) || _view.GetMap().FindLayer(id) == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The layer ID is unknown.",
+            IID_IMapWinGISControlLayerStyle2,
+            E_INVALIDARG);
+    }
+
+    const mwg::LayerDrawingOptions options{
+        .fillColor = {
+            static_cast<std::uint8_t>(GetRValue(fillColor)),
+            static_cast<std::uint8_t>(GetGValue(fillColor)),
+            static_cast<std::uint8_t>(GetBValue(fillColor))},
+        .fillTransparency = static_cast<std::uint8_t>(fillTransparency),
+        .fillVisible = fillVisible == VARIANT_TRUE,
+        .outlineColor = {
+            static_cast<std::uint8_t>(GetRValue(outlineColor)),
+            static_cast<std::uint8_t>(GetGValue(outlineColor)),
+            static_cast<std::uint8_t>(GetBValue(outlineColor))},
+        .outlineTransparency = static_cast<std::uint8_t>(outlineTransparency),
+        .outlineWidth = static_cast<int>(outlineWidth),
+        .outlineVisible = outlineVisible == VARIANT_TRUE,
+        .lineWidth = static_cast<int>(lineWidth),
+        .lineVisible = lineVisible == VARIANT_TRUE,
+        .pointDiameter = static_cast<int>(pointDiameter),
+        .pointOutlineWidth = static_cast<int>(pointOutlineWidth),
+        .pointVisible = pointVisible == VARIANT_TRUE};
+
+    try
+    {
+        if (_view.SetLayerDrawingOptions(id, options))
+        {
+            InvalidateLayerCache();
+            FireViewChange();
+            FlushLayerChanges();
+        }
+        return S_OK;
+    }
+    catch (const mwg::InvalidArgument& error)
+    {
+        return SetControlComErrorInfo(
+            error.what(),
+            IID_IMapWinGISControlLayerStyle2,
+            E_INVALIDARG);
+    }
+    catch (const std::exception& error)
+    {
+        return SetControlComErrorInfo(
+            error.what(),
+            IID_IMapWinGISControlLayerStyle2,
+            E_FAIL);
+    }
+    catch (...)
+    {
+        return SetControlComErrorInfo(
+            "An unexpected error occurred while changing layer drawing options.",
+            IID_IMapWinGISControlLayerStyle2,
+            E_UNEXPECTED);
+    }
 }
 
 bool CMapWinGISControl::ResizeView(const LONG width, const LONG height) noexcept

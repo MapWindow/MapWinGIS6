@@ -917,6 +917,37 @@ namespace mwg
         return true;
     }
 
+    bool MapView::SetLayerDrawingOptions(
+        const LayerId id,
+        const LayerDrawingOptions& drawingOptions)
+    {
+        if (!_impl->_map.SetLayerDrawingOptions(id, drawingOptions))
+        {
+            return false;
+        }
+
+        const auto cached = _impl->_layerScenes.find(id);
+        if (cached != _impl->_layerScenes.end())
+        {
+            if (auto* drawable = std::get_if<rendering::LayerRenderScene>(
+                    &cached->second.scene))
+            {
+                drawable->drawingOptions = drawingOptions;
+            }
+        }
+        for (rendering::LayerRenderScene& drawable : _impl->_scene.layers)
+        {
+            if (drawable.layerId == id)
+            {
+                drawable.drawingOptions = drawingOptions;
+                break;
+            }
+        }
+
+        _impl->NotifyLayerChange({MapLayerChangeType::DrawingOptionsChanged, id});
+        return true;
+    }
+
     MapLayerChangeObserverId MapView::AddLayerChangeObserver(
         MapLayerChangeObserver observer)
     {

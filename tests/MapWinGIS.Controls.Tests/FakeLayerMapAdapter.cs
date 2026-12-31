@@ -5,6 +5,7 @@ namespace MapWinGIS.Controls.Tests;
 internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
 {
     private EventHandler? _layersChanged;
+    private EventHandler<LayerStyleChangedEventArgs>? _layerStyleChanged;
     private EventHandler? _mapDisposed;
     private readonly List<MapLayer> _layers;
 
@@ -41,6 +42,20 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
         }
     }
 
+    public event EventHandler<LayerStyleChangedEventArgs>? LayerStyleChanged
+    {
+        add
+        {
+            _layerStyleChanged += value;
+            SubscriptionCount++;
+        }
+        remove
+        {
+            _layerStyleChanged -= value;
+            SubscriptionCount--;
+        }
+    }
+
     public int SubscriptionCount { get; private set; }
 
     public int DisposeCalls { get; private set; }
@@ -57,7 +72,11 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
 
     public int GetLayersCalls { get; private set; }
 
+    public int GetDrawingOptionsCalls { get; private set; }
+
     public int LastGetLayersThreadId { get; private set; }
+
+    public int LastGetDrawingOptionsThreadId { get; private set; }
 
     public bool ThrowOnGetLayers { get; set; }
 
@@ -77,6 +96,13 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
         }
 
         return _layers.OrderBy(layer => layer.Position).ToArray();
+    }
+
+    public MapLayerDrawingOptions GetLayerDrawingOptions(long layerId)
+    {
+        GetDrawingOptionsCalls++;
+        LastGetDrawingOptionsThreadId = Environment.CurrentManagedThreadId;
+        return Find(layerId).DrawingOptions;
     }
 
     public void SetLayerVisible(long layerId, bool visible)
@@ -202,6 +228,14 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
         long layerId,
         MapLayerDrawingOptions drawingOptions)
     {
+        ReplaceDrawingOptionsForTesting(layerId, drawingOptions);
+        RaiseLayerStyleChanged(layerId);
+    }
+
+    public void ReplaceDrawingOptionsForTesting(
+        long layerId,
+        MapLayerDrawingOptions drawingOptions)
+    {
         Replace(layerId, layer => new MapLayer(
             layer.Id,
             layer.Name,
@@ -217,6 +251,13 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
     public void RaiseLayersChanged()
     {
         _layersChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void RaiseLayerStyleChanged(long layerId)
+    {
+        _layerStyleChanged?.Invoke(
+            this,
+            new LayerStyleChangedEventArgs(layerId));
     }
 
     public void RaiseMapDisposed()

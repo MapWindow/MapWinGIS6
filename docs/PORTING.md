@@ -178,8 +178,13 @@ draws the original rings as the CPU fallback for scenes and systems OpenGL
 cannot handle.
 Map layers own simple point, line, and polygon drawing options. The v6 COM
 surface exposes those values through `IMapWinGISControlLayerStyle`; it does
-not yet provide COM setters or advanced MapWinGIS 5 symbols, font markers,
-images, rotation, categories, or per-feature styles. Unstyled polygon layers
+not change that published interface. Runtime mutation is deliberately added
+through the derived `IMapWinGISControlLayerStyle2` capability so existing
+clients remain binary compatible. `IMapWinGISControlEvents` adds
+`LayerStyleChanged(layerId)` at DISPID 9 without changing existing event
+signatures. It does not yet provide advanced MapWinGIS 5 symbols, font
+markers, images, rotation, categories, or per-feature styles. Unstyled polygon
+layers
 receive a Core-generated pastel style once at add time. Core remains
 responsible for preserving explicit options supplied through its add overload;
 project and `.mwsymb` loading is not implemented in the current repository, so

@@ -357,20 +357,21 @@ public sealed class LayerControlTests
             map.SetDrawingOptions(
                 1,
                 expected);
-            map.RaiseLayersChanged();
             PumpUi(() =>
                 control.DisplayedLayers.Single().DrawingOptions == expected);
         }
 
         map.SetDrawingOptions(1, updated);
-        map.RaiseLayersChanged();
         PumpUi(() =>
             control.DisplayedLayers.Single().DrawingOptions == updated);
 
         Assert.AreNotEqual(originalPixel, IconPixel(control, 1, 12, 12));
         Assert.IsTrue(IconPixel(control, 1, 12, 12).A < 255);
         Assert.AreEqual(1, control.SelectedLayer?.Id);
+        Assert.AreEqual(updated, control.SelectedLayer?.DrawingOptions);
         Assert.AreEqual(imageCount, control.ImageCountForTesting);
+        Assert.AreEqual(1, map.GetLayersCalls);
+        Assert.AreEqual(5, map.GetDrawingOptionsCalls);
     }
 
     [STATestMethod]
@@ -522,6 +523,32 @@ public sealed class LayerControlTests
     }
 
     [STATestMethod]
+    public void OffThreadStyleEventUsesUiThreadAndPreservesSelection()
+    {
+        var updated = DrawingOptions(
+            Color.FromArgb(35, 150, 210),
+            96,
+            Color.FromArgb(10, 50, 80),
+            32);
+        var map = new FakeLayerMapAdapter(
+            Layer(1, "Polygon", 0, geometryType: 5));
+        using var control = new LayerControl();
+        control.AttachAdapterForTesting(map);
+        control.SelectLayerForTesting(1);
+        int uiThread = Environment.CurrentManagedThreadId;
+
+        Task.Run(() => map.SetDrawingOptions(1, updated))
+            .GetAwaiter()
+            .GetResult();
+        PumpUi(() => control.SelectedLayer?.DrawingOptions == updated);
+
+        Assert.AreEqual(uiThread, map.LastGetDrawingOptionsThreadId);
+        Assert.AreEqual(1, control.SelectedLayer?.Id);
+        Assert.AreEqual(updated, control.SelectedLayer?.DrawingOptions);
+        Assert.AreEqual(1, map.GetLayersCalls);
+    }
+
+    [STATestMethod]
     public void DetachAndSwitchUnsubscribesAndDisposesPreviousMap()
     {
         var first = new FakeLayerMapAdapter(Layer(1, "First", 0));
@@ -535,7 +562,7 @@ public sealed class LayerControlTests
 
         Assert.AreEqual(1, first.DisposeCalls);
         Assert.AreEqual(0, first.SubscriptionCount);
-        Assert.AreEqual(2, second.SubscriptionCount);
+        Assert.AreEqual(3, second.SubscriptionCount);
         Assert.AreEqual(2, control.SelectedLayer?.Id ?? control.DisplayedLayers.Single().Id);
         Assert.AreEqual(1, control.DisplayedLayers.Count);
     }
@@ -648,6 +675,39 @@ public sealed class LayerControlTests
         PumpUi(() => map.GetLayersCalls == 2);
 
         Assert.AreEqual(2, map.GetLayersCalls);
+    }
+
+    [STATestMethod]
+    public void MultipleStyleEventsCoalesceIntoOneTargetedRead()
+    {
+        var original = DrawingOptions(
+            Color.FromArgb(220, 80, 40),
+            0,
+            Color.FromArgb(80, 20, 10),
+            0);
+        var updated = original with
+        {
+            FillColor = Color.FromArgb(20, 140, 230)
+        };
+        var map = new FakeLayerMapAdapter(
+            Layer(1, "Polygon", 0, geometryType: 5, drawingOptions: original));
+        using var control = new LayerControl();
+        control.AttachAdapterForTesting(map);
+        map.SetDrawingOptions(1, updated);
+        PumpUi(() => control.DisplayedLayers.Single().DrawingOptions == updated);
+        int initialReads = map.GetDrawingOptionsCalls;
+        var next = updated with { FillTransparency = 64 };
+        map.ReplaceDrawingOptionsForTesting(1, next);
+
+        Task.WhenAll(
+                Enumerable.Range(0, 20)
+                    .Select(_ => Task.Run(() => map.RaiseLayerStyleChanged(1))))
+            .GetAwaiter()
+            .GetResult();
+        PumpUi(() => control.DisplayedLayers.Single().DrawingOptions == next);
+
+        Assert.AreEqual(initialReads + 1, map.GetDrawingOptionsCalls);
+        Assert.AreEqual(1, map.GetLayersCalls);
     }
 
     [STATestMethod]
