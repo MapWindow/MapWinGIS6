@@ -42,6 +42,19 @@ public sealed class LayerControlTests
         Assert.AreSame(drawingOptions, layer.DrawingOptions);
     }
 
+    [TestMethod]
+    public void LayerSnapshotWithoutStylesUsesCoreDefaults()
+    {
+        MapLayer layer = Layer(1, "Polygon", 0);
+
+        Assert.AreEqual(Color.FromArgb(61, 122, 169), layer.DrawingOptions.FillColor);
+        Assert.AreEqual(0, layer.DrawingOptions.FillTransparency);
+        Assert.AreEqual(Color.FromArgb(24, 58, 82), layer.DrawingOptions.OutlineColor);
+        Assert.AreEqual(1, layer.DrawingOptions.OutlineWidth);
+        Assert.AreEqual(6, layer.DrawingOptions.PointDiameter);
+        Assert.AreEqual(1, layer.DrawingOptions.PointOutlineWidth);
+    }
+
     [STATestMethod]
     public void AttachDisplaysPreExistingLayersWithTopLayerFirst()
     {

@@ -177,6 +177,9 @@ namespace mwg
 
         /// Adds a layer with caller-supplied drawing options that are retained
         /// instead of generated defaults.
+        /// \throws InvalidArgument as Map::AddLayer does, including when the
+        ///         drawing-option dimensions are invalid.
+        /// \throws CoreError as Map::AddLayer does.
         LayerId AddLayer(
             std::shared_ptr<VectorDataset> dataset,
             int layerIndex,
@@ -203,6 +206,10 @@ namespace mwg
                          int layerIndex = 0);
 
         /// Adds a prepared layer with caller-supplied drawing options.
+        /// \throws InvalidArgument when scene is null, drawing-option dimensions
+        ///         are invalid, or Map::AddLayer otherwise rejects the source.
+        /// \throws CoreError as Map::AddLayer does.
+        /// \throws std::bad_alloc when memory runs out.
         LayerId AddLayer(
             std::shared_ptr<VectorDataset> dataset,
             std::shared_ptr<const rendering::VectorRenderScene> scene,

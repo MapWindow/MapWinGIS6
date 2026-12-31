@@ -88,7 +88,8 @@ namespace mwg::activex
             const Viewport& viewport,
             bool retainStagingBuffer = true,
             VectorRenderMode renderMode = VectorRenderMode::Fill,
-            const PointSymbolStyle& pointStyle = {}) noexcept override;
+            const std::optional<PointSymbolStyle>& pointStyle =
+                std::nullopt) noexcept override;
 
         [[nodiscard]] std::wstring_view GetLastFailureReason() const noexcept
         {
@@ -191,7 +192,7 @@ namespace mwg::activex
             const ViewTransform& transform,
             VectorRenderMode renderMode,
             const LayerDrawingOptions& drawingOptions,
-            const PointSymbolStyle& pointStyle) noexcept;
+            const std::optional<PointSymbolStyle>& pointStyle) noexcept;
         [[nodiscard]] bool PruneGpuBufferCache(
             const rendering::MapRenderScene& scene) noexcept;
         void ClearGpuBufferCache() noexcept;
@@ -237,7 +238,7 @@ namespace mwg::activex
             const Viewport& viewport,
             const Target& target,
             VectorRenderMode renderMode,
-            const PointSymbolStyle& pointStyle) noexcept;
+            const std::optional<PointSymbolStyle>& pointStyle) noexcept;
         [[nodiscard]] HRESULT DrawTileScene(
             const rendering::TileRenderScene* scene,
             const ViewTransform& transform) noexcept;

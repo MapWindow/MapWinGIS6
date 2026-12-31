@@ -53,7 +53,8 @@ namespace mwg::activex
             const Viewport& viewport,
             bool retainStagingBuffer = true,
             VectorRenderMode renderMode = VectorRenderMode::Fill,
-            const PointSymbolStyle& pointStyle = {}) noexcept;
+            const std::optional<PointSymbolStyle>& pointStyle =
+                std::nullopt) noexcept;
 
         /// Layers skipped by the last Draw call; empty when every layer was
         /// drawn, when OpenGL drew the frame, or when no backend attempted

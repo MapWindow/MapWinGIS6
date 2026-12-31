@@ -73,6 +73,15 @@ namespace mwg::activex
             return static_cast<GLubyte>(255 - transparency);
         }
 
+        [[nodiscard]] bool NeedsFillMesh(
+            const rendering::LayerRenderScene& layer) noexcept
+        {
+            return layer.scene != nullptr &&
+                !layer.scene->polygons.empty() &&
+                layer.drawingOptions.fillVisible &&
+                layer.drawingOptions.fillTransparency < 255;
+        }
+
         void SetOpenGlColor(
             const RgbColor& color,
             const std::uint8_t transparency) noexcept
@@ -90,36 +99,6 @@ namespace mwg::activex
             glColor4ub(color.red, color.green, color.blue, alpha);
         }
 
-        [[nodiscard]] PointSymbolStyle ResolvePointStyle(
-            const LayerDrawingOptions& options,
-            const PointSymbolStyle& overrideStyle) noexcept
-        {
-            const PointSymbolStyle defaults;
-            if (overrideStyle.visible != defaults.visible ||
-                overrideStyle.diameter != defaults.diameter ||
-                overrideStyle.fillColor != defaults.fillColor ||
-                overrideStyle.outlineColor != defaults.outlineColor ||
-                overrideStyle.outlineWidth != defaults.outlineWidth ||
-                overrideStyle.fillTransparency != defaults.fillTransparency ||
-                overrideStyle.outlineTransparency != defaults.outlineTransparency)
-            {
-                return overrideStyle;
-            }
-            return {
-                options.pointVisible,
-                options.pointDiameter,
-                RGB(
-                    options.fillColor.red,
-                    options.fillColor.green,
-                    options.fillColor.blue),
-                RGB(
-                    options.outlineColor.red,
-                    options.outlineColor.green,
-                    options.outlineColor.blue),
-                options.pointOutlineWidth,
-                options.fillTransparency,
-                options.outlineTransparency};
-        }
     }
 
     struct OpenGlVectorLayerRenderer::TileTextureCache final
@@ -490,6 +469,7 @@ namespace mwg::activex
                 }
                 const rendering::VectorRenderScene& vectorScene = *layer.scene;
                 if (renderMode == VectorRenderMode::Fill &&
+                    NeedsFillMesh(layer) &&
                     !vectorScene.fillMeshes.empty())
                 {
                     if (vectorScene.fillMeshes.size() != vectorScene.polygons.size())
@@ -725,6 +705,34 @@ namespace mwg::activex
             glEnd();
         }
 
+        void DrawPointRing(
+            const double x,
+            const double y,
+            const double outerRadius,
+            const double innerRadius) noexcept
+        {
+            constexpr std::size_t segmentCount = 32U;
+            constexpr double kTwoPi = 6.28318530717958647692;
+            glBegin(GL_TRIANGLE_STRIP);
+            for (std::size_t segment = 0;
+                 segment <= segmentCount;
+                 ++segment)
+            {
+                const double angle =
+                    kTwoPi * static_cast<double>(segment) /
+                    static_cast<double>(segmentCount);
+                const double cosine = std::cos(angle);
+                const double sine = std::sin(angle);
+                glVertex2d(
+                    x + cosine * outerRadius,
+                    y + sine * outerRadius);
+                glVertex2d(
+                    x + cosine * innerRadius,
+                    y + sine * innerRadius);
+            }
+            glEnd();
+        }
+
         void DrawPointGeometry(
             const double x,
             const double y,
@@ -735,6 +743,10 @@ namespace mwg::activex
                 ? style.diameter - 2 * outlineWidth
                 : 0;
             const double radius = static_cast<double>(style.diameter) / 2.0;
+            const double centerX =
+                outlineWidth > 0 ? std::floor(x) + 0.5 : x;
+            const double centerY =
+                outlineWidth > 0 ? std::floor(y) + 0.5 : y;
             if (outlineWidth > 0)
             {
                 SetOpenGlColor(
@@ -746,7 +758,18 @@ namespace mwg::activex
                         static_cast<std::uint8_t>(
                             GetBValue(style.outlineColor))},
                     style.outlineTransparency);
-                DrawPointDisk(x, y, radius);
+                if (fillDiameter > 0)
+                {
+                    DrawPointRing(
+                        centerX,
+                        centerY,
+                        radius,
+                        static_cast<double>(fillDiameter) / 2.0);
+                }
+                else
+                {
+                    DrawPointDisk(centerX, centerY, radius);
+                }
             }
             else
             {
@@ -759,7 +782,7 @@ namespace mwg::activex
                         static_cast<std::uint8_t>(
                             GetBValue(style.fillColor))},
                     style.fillTransparency);
-                DrawPointDisk(x, y, radius);
+                DrawPointDisk(centerX, centerY, radius);
             }
             if (outlineWidth > 0 && fillDiameter > 0)
             {
@@ -773,8 +796,8 @@ namespace mwg::activex
                             GetBValue(style.fillColor))},
                     style.fillTransparency);
                 DrawPointDisk(
-                    x,
-                    y,
+                    centerX,
+                    centerY,
                     static_cast<double>(fillDiameter) / 2.0);
             }
         }
@@ -824,7 +847,7 @@ namespace mwg::activex
             const ViewTransform& transform,
             const VectorRenderMode renderMode,
             const LayerDrawingOptions& drawingOptions,
-            const PointSymbolStyle& pointStyle) noexcept
+            const std::optional<PointSymbolStyle>& pointStyle) noexcept
         {
             const diagnostics::PerformanceScope submissionScope(
                 diagnostics::PerformanceOperation::OpenGlGeometrySubmission);
@@ -835,7 +858,9 @@ namespace mwg::activex
             std::vector<GLdouble> deviceVertices;
             for (std::size_t index = 0; index < scene.polygons.size(); ++index)
             {
-                if (renderMode == VectorRenderMode::Fill && drawingOptions.fillVisible)
+                if (renderMode == VectorRenderMode::Fill &&
+                    drawingOptions.fillVisible &&
+                    drawingOptions.fillTransparency < 255)
                 {
                     SetOpenGlColor(
                         drawingOptions.fillColor,
@@ -1030,15 +1055,9 @@ namespace mwg::activex
                 return FillMeshReadiness::Failed;
             }
             const rendering::VectorRenderScene& vectorScene = *layer.scene;
-            if (vectorScene.polygons.empty())
+            if (!NeedsFillMesh(layer))
             {
-                // A polygon-free layer needs no meshes; only a mismatched
-                // explicit mesh list rejects it.
-                if (vectorScene.fillMeshes.empty())
-                {
-                    continue;
-                }
-                return FillMeshReadiness::Failed;
+                continue;
             }
             if (!vectorScene.fillMeshes.empty())
             {
@@ -1140,6 +1159,13 @@ namespace mwg::activex
     {
         try
         {
+            if (std::none_of(
+                    scene.layers.begin(),
+                    scene.layers.end(),
+                    NeedsFillMesh))
+            {
+                return;
+            }
             if (_fillMeshCache == nullptr)
             {
                 _fillMeshCache = std::make_shared<FillMeshCache>();
@@ -1158,6 +1184,7 @@ namespace mwg::activex
             for (const rendering::LayerRenderScene& layer : scene.layers)
             {
                 if (layer.scene == nullptr ||
+                    !NeedsFillMesh(layer) ||
                     !layer.scene->fillMeshes.empty() ||
                     layer.scene->polygons.empty())
                 {
@@ -1911,7 +1938,7 @@ namespace mwg::activex
         const ViewTransform& transform,
         const VectorRenderMode renderMode,
         const LayerDrawingOptions& drawingOptions,
-        const PointSymbolStyle& pointStyle) noexcept
+        const std::optional<PointSymbolStyle>& pointStyle) noexcept
     {
         if (_bufferFunctions == nullptr)
         {
@@ -1940,7 +1967,9 @@ namespace mwg::activex
             }
             const bool needFill =
                 renderMode == VectorRenderMode::Fill &&
-                !scene->polygons.empty();
+                !scene->polygons.empty() &&
+                drawingOptions.fillVisible &&
+                drawingOptions.fillTransparency < 255;
             if (cached != _gpuBufferCache->layers.end() &&
                 (cached->second.scene.lock() != scene ||
                  (needFill && !cached->second.hasFill)))
@@ -2400,7 +2429,7 @@ namespace mwg::activex
                 glTranslated(translateX, translateY, 0.0);
                 glScaled(inverseResolution, -inverseResolution, 1.0);
 
-                if (needFill && drawingOptions.fillVisible)
+                if (needFill)
                 {
                     SetOpenGlColor(
                         drawingOptions.fillColor,
@@ -2554,6 +2583,7 @@ namespace mwg::activex
                             x > transform.halfWidth * 2.0 ||
                             y < 0.0 ||
                             y > transform.halfHeight * 2.0 ||
+                            outlineWidth > 0 ||
                             !useBufferedCoordinates)
                         {
                             if (useBufferedCoordinates)
@@ -2563,6 +2593,8 @@ namespace mwg::activex
                                 glLoadIdentity();
                             }
                             DrawPointGeometry(x, y, resolvedPointStyle);
+                            glEnable(GL_BLEND);
+                            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
                             if (useBufferedCoordinates)
                             {
                                 glEnableClientState(GL_VERTEX_ARRAY);
@@ -2870,6 +2902,13 @@ namespace mwg::activex
         {
             return S_FALSE;
         }
+        if (std::none_of(
+                scene.layers.begin(),
+                scene.layers.end(),
+                NeedsFillMesh))
+        {
+            return S_OK;
+        }
 
         std::shared_ptr<FillMeshCache> cache;
         try
@@ -2881,7 +2920,8 @@ namespace mwg::activex
             cache = _fillMeshCache;
             for (const rendering::LayerRenderScene& layer : scene.layers)
             {
-                if (layer.scene == nullptr || !layer.scene->fillMeshes.empty())
+                if (!NeedsFillMesh(layer) ||
+                    !layer.scene->fillMeshes.empty())
                 {
                     continue;
                 }
@@ -2968,7 +3008,7 @@ namespace mwg::activex
 
         for (const rendering::LayerRenderScene& layer : scene.layers)
         {
-            if (layer.scene == nullptr || !layer.scene->fillMeshes.empty())
+            if (!NeedsFillMesh(layer) || !layer.scene->fillMeshes.empty())
             {
                 continue;
             }
@@ -3453,7 +3493,7 @@ namespace mwg::activex
         const Viewport& viewport,
         const Target& target,
         const VectorRenderMode renderMode,
-        const PointSymbolStyle& pointStyle) noexcept
+        const std::optional<PointSymbolStyle>& pointStyle) noexcept
     {
         const auto transform = ViewTransform::Create(viewport);
         if (!transform.has_value())
@@ -3518,11 +3558,14 @@ namespace mwg::activex
         {
             // IsSupported above rejected null layer scenes.
             const rendering::LayerRenderScene& layer = scene.layers[index];
+            const bool needsFill =
+                renderMode == VectorRenderMode::Fill &&
+                NeedsFillMesh(layer);
             const std::span<const std::optional<rendering::TriangleMesh>> fillMeshes =
-                renderMode == VectorRenderMode::Fill
+                needsFill
                     ? GetFillMeshes(layer.layerId, *layer.scene)
                     : std::span<const std::optional<rendering::TriangleMesh>>();
-            if (renderMode == VectorRenderMode::Fill &&
+            if (needsFill &&
                 !AreFillMeshesUsable(fillMeshes, layer.scene->polygons.size()))
             {
                 _lastFailureReason =
@@ -3650,7 +3693,7 @@ namespace mwg::activex
         const Viewport& viewport,
         const bool retainStagingBuffer,
         const VectorRenderMode renderMode,
-        const PointSymbolStyle& pointStyle) noexcept
+        const std::optional<PointSymbolStyle>& pointStyle) noexcept
     {
         if (!retainStagingBuffer)
         {

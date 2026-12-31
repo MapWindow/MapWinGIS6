@@ -44,7 +44,7 @@ public sealed class MapLayer
         SourcePath = sourcePath;
         Kind = kind;
         DrawingOptions = drawingOptions ?? new MapLayerDrawingOptions(
-            Color.SteelBlue,
+            Color.FromArgb(61, 122, 169),
             0,
             true,
             Color.FromArgb(24, 58, 82),

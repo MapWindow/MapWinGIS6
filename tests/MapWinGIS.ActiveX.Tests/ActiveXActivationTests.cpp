@@ -1298,6 +1298,79 @@ namespace
         return false;
     }
 
+    void ExpectLayerFillNear(
+        const HDC deviceContext,
+        const int x,
+        const int y,
+        IUnknown* const automation,
+        const int layerPosition = -1)
+    {
+        ComPtr<IMapWinGISControl4> control;
+        ASSERT_EQ(automation->QueryInterface(
+            IID_PPV_ARGS(&control)), S_OK);
+        ComPtr<IMapWinGISControlLayerStyle> style;
+        ASSERT_EQ(automation->QueryInterface(IID_PPV_ARGS(&style)), S_OK);
+        LONG layerCount = 0;
+        ASSERT_EQ(control->get_LayerCount(&layerCount), S_OK);
+        const int first = layerPosition < 0 ? 0 : layerPosition;
+        const int end = layerPosition < 0 ? layerCount : layerPosition + 1;
+        COLORREF expected = GetSysColor(COLOR_WINDOW);
+        for (int position = first; position < end; ++position)
+        {
+            LONGLONG layerId = 0;
+            ASSERT_EQ(control->GetLayerId(position, &layerId), S_OK);
+            OLE_COLOR fillColor{};
+            LONG fillTransparency = 0;
+            VARIANT_BOOL fillVisible = VARIANT_FALSE;
+            OLE_COLOR outlineColor{};
+            LONG outlineTransparency = 0;
+            LONG outlineWidth = 0;
+            VARIANT_BOOL outlineVisible = VARIANT_FALSE;
+            LONG lineWidth = 0;
+            VARIANT_BOOL lineVisible = VARIANT_FALSE;
+            LONG pointDiameter = 0;
+            LONG pointOutlineWidth = 0;
+            VARIANT_BOOL pointVisible = VARIANT_FALSE;
+            ASSERT_EQ(style->GetLayerDrawingOptions(
+                          layerId,
+                          &fillColor,
+                          &fillTransparency,
+                          &fillVisible,
+                          &outlineColor,
+                          &outlineTransparency,
+                          &outlineWidth,
+                          &outlineVisible,
+                          &lineWidth,
+                          &lineVisible,
+                          &pointDiameter,
+                          &pointOutlineWidth,
+                          &pointVisible),
+                      S_OK);
+            if (fillVisible != VARIANT_TRUE)
+            {
+                continue;
+            }
+            const int opacity = 255 - fillTransparency;
+            expected = RGB(
+                static_cast<unsigned int>(GetRValue(fillColor)) *
+                        static_cast<unsigned int>(opacity) / 255U +
+                    static_cast<unsigned int>(GetRValue(expected)) *
+                        static_cast<unsigned int>(255 - opacity) / 255U,
+                static_cast<unsigned int>(GetGValue(fillColor)) *
+                        static_cast<unsigned int>(opacity) / 255U +
+                    static_cast<unsigned int>(GetGValue(expected)) *
+                        static_cast<unsigned int>(255 - opacity) / 255U,
+                static_cast<unsigned int>(GetBValue(fillColor)) *
+                        static_cast<unsigned int>(opacity) / 255U +
+                    static_cast<unsigned int>(GetBValue(expected)) *
+                        static_cast<unsigned int>(255 - opacity) / 255U);
+        }
+        const COLORREF actual = GetPixel(deviceContext, x, y);
+        EXPECT_NEAR(GetRValue(actual), GetRValue(expected), 2);
+        EXPECT_NEAR(GetGValue(actual), GetGValue(expected), 2);
+        EXPECT_NEAR(GetBValue(actual), GetBValue(expected), 2);
+    }
+
     class TestHostWindow final
     {
     public:
@@ -2482,9 +2555,8 @@ TEST_F(ActiveXMapTest, ExposesStableLayerIdsAndMapNavigation)
         ASSERT_LT(pixel->x, width);
         ASSERT_GE(pixel->y, 0);
         ASSERT_LT(pixel->y, height);
-        EXPECT_NE(
-            GetPixel(zoomed.Get(), pixel->x, pixel->y),
-            GetSysColor(COLOR_WINDOW));
+        ExpectLayerFillNear(
+            zoomed.Get(), pixel->x, pixel->y, control.Get(), 0);
     };
 
     ASSERT_EQ(control->FitToMap(), S_OK);
@@ -4007,9 +4079,19 @@ TEST_F(ActiveXMapTest, ExtendedLoadRefitsAnExistingNavigationView)
     ASSERT_TRUE(HasDifferentPixel(initial.Get(), zoomed.Get(), 120, 100));
     ASSERT_EQ(control->LoadVectorDatasetEx(ATL::CComBSTR(path.c_str()), &id), S_OK);
     ASSERT_EQ(Draw(refitted.Get(), 120, 100), S_OK);
-    EXPECT_NE(
-        GetPixel(refitted.Get(), 60, 50),
-        GetSysColor(COLOR_WINDOW));
+    mwg::Viewport expected(120, 100);
+    ASSERT_TRUE(expected.FitExtent({0, 0, 10, 10}, 12.0));
+    using Access = mwg::activex::testing::MapWinGISControlTestAccess;
+    const mwg::Viewport actual =
+        Access::Viewport(Access::Control(_control.Get()));
+    ASSERT_TRUE(actual.Resolution().has_value());
+    ASSERT_TRUE(actual.Center().has_value());
+    ASSERT_TRUE(expected.Resolution().has_value());
+    ASSERT_TRUE(expected.Center().has_value());
+    EXPECT_DOUBLE_EQ(actual.Resolution().value(), expected.Resolution().value());
+    EXPECT_DOUBLE_EQ(actual.Center()->x, expected.Center()->x);
+    EXPECT_DOUBLE_EQ(actual.Center()->y, expected.Center()->y);
+    ExpectLayerFillNear(refitted.Get(), 60, 50, _control.Get());
 }
 
 TEST_F(ActiveXMapTest, RejectedLoadsLeaveTheMapAndRenderingUnchanged)
@@ -4110,9 +4192,7 @@ TEST_F(ActiveXMapTest, LoadsLayersWhenTheDriverCannotReportAFeatureCount)
     BitmapSurface surface(120, 100);
     ASSERT_TRUE(surface.IsValid());
     ASSERT_EQ(Draw(surface.Get(), 120, 100), S_OK);
-    EXPECT_NE(
-        GetPixel(surface.Get(), 60, 50),
-        GetSysColor(COLOR_WINDOW));
+    ExpectLayerFillNear(surface.Get(), 60, 50, _control.Get());
 }
 
 TEST_F(ActiveXMapTest, ValidatedLoadsDoNotRereadGeometryOnTheFirstDraw)
@@ -4127,9 +4207,7 @@ TEST_F(ActiveXMapTest, ValidatedLoadsDoNotRereadGeometryOnTheFirstDraw)
             ATL::CComBSTR(mwg::test::VectorReadTestDriver::kPath)), S_OK);
         ASSERT_EQ(Draw(surface.Get(), 120, 100), S_OK);
         EXPECT_EQ(_readDriver->readCalls, 4 * load);
-        EXPECT_NE(
-            GetPixel(surface.Get(), 60, 50),
-            GetSysColor(COLOR_WINDOW));
+        ExpectLayerFillNear(surface.Get(), 60, 50, _control.Get());
     }
 
     _readDriver->failOnSecondRead = true;
@@ -4140,9 +4218,7 @@ TEST_F(ActiveXMapTest, ValidatedLoadsDoNotRereadGeometryOnTheFirstDraw)
     EXPECT_EQ(count, 6);
     ASSERT_EQ(Draw(surface.Get(), 120, 100), S_OK);
     EXPECT_EQ(_readDriver->readCalls, 10);
-    EXPECT_NE(
-        GetPixel(surface.Get(), 60, 50),
-        GetSysColor(COLOR_WINDOW));
+    ExpectLayerFillNear(surface.Get(), 60, 50, _control.Get());
 }
 
 TEST_F(ActiveXMapTest, AlternateDrawBoundsDoNotChangeTheLiveSizeUsedForFitting)
@@ -4157,9 +4233,8 @@ TEST_F(ActiveXMapTest, AlternateDrawBoundsDoNotChangeTheLiveSizeUsedForFitting)
     ASSERT_TRUE(expected.FitExtent({0, 0, 10, 5}, 12.0));
     const auto sample = mwg::ToPixel(*expected.MapToScreen({1, 2.5}));
     ASSERT_TRUE(sample.has_value());
-    EXPECT_NE(
-        GetPixel(surface.Get(), sample->x, sample->y),
-        GetSysColor(COLOR_WINDOW));
+    ExpectLayerFillNear(
+        surface.Get(), sample->x, sample->y, _control.Get());
     ASSERT_EQ(Resize(200, 120), S_OK);
     BitmapSurface resized(200, 120);
     ASSERT_TRUE(resized.IsValid());
@@ -4167,9 +4242,8 @@ TEST_F(ActiveXMapTest, AlternateDrawBoundsDoNotChangeTheLiveSizeUsedForFitting)
     expected.SetSize(200, 120);
     const auto moved = mwg::ToPixel(*expected.MapToScreen({1, 2.5}));
     ASSERT_TRUE(moved.has_value());
-    EXPECT_NE(
-        GetPixel(resized.Get(), moved->x, moved->y),
-        GetSysColor(COLOR_WINDOW));
+    ExpectLayerFillNear(
+        resized.Get(), moved->x, moved->y, _control.Get());
 }
 
 TEST_F(ActiveXMapTest, AlternateSizeDrawsScaleTheLiveVisibleExtent)
@@ -4191,10 +4265,8 @@ TEST_F(ActiveXMapTest, AlternateSizeDrawsScaleTheLiveVisibleExtent)
     {
         const auto pixel = mwg::ToPixel(*printed.MapToScreen(point));
         ASSERT_TRUE(pixel.has_value());
-        EXPECT_NE(
-            GetPixel(surface.Get(), pixel->x, pixel->y),
-            GetSysColor(COLOR_WINDOW))
-            << point.x << ", " << point.y;
+        ExpectLayerFillNear(
+            surface.Get(), pixel->x, pixel->y, _control.Get());
     }
     const auto outside = mwg::ToPixel(*printed.MapToScreen({-0.5, 2.5}));
     ASSERT_TRUE(outside.has_value());
@@ -5181,12 +5253,11 @@ TEST(ActiveXHosting, ResizesRepaintsAndRecreatesControl)
             ATL::CComBSTR gdiBackend;
             ASSERT_TRUE(SUCCEEDED(rendererControl->get_RenderingBackend(&gdiBackend)));
             EXPECT_STREQ(gdiBackend, L"GDI");
-            EXPECT_NE(
-                GetPixel(
-                    resizedSurface.Get(),
-                    resizedWidth / 2,
-                    resizedHeight / 2),
-                GetSysColor(COLOR_WINDOW));
+            ExpectLayerFillNear(
+                resizedSurface.Get(),
+                resizedWidth / 2,
+                resizedHeight / 2,
+                hostedControl.p);
 
             ATL::CComQIPtr<IOleInPlaceObjectWindowless> inputControl(hostedControl);
             ASSERT_NE(inputControl.p, nullptr);
@@ -5367,12 +5438,11 @@ TEST(ActiveXHosting, ResizesRepaintsAndRecreatesControl)
             const auto expectedFeaturePixel =
                 mwg::ToPixel(*expectedNavigation.MapToScreen({1, 2.5}));
             ASSERT_TRUE(expectedFeaturePixel.has_value());
-            EXPECT_NE(
-                GetPixel(
-                    panNavigationSurface.Get(),
-                    expectedFeaturePixel->x,
-                    expectedFeaturePixel->y),
-                GetSysColor(COLOR_WINDOW));
+            ExpectLayerFillNear(
+                panNavigationSurface.Get(),
+                expectedFeaturePixel->x,
+                expectedFeaturePixel->y,
+                hostedControl.p);
 
             ASSERT_EQ(navigationControl->FitToMap(), S_OK);
             const mwg::ScreenPoint zoomInScreenPoint{
@@ -5852,12 +5922,11 @@ TEST(ActiveXHosting, ResizesRepaintsAndRecreatesControl)
             }
             else
             {
-                EXPECT_NE(
-                    GetPixel(
-                        resizedSurface.Get(),
-                        resizedWidth / 2,
-                        resizedHeight / 2),
-                    GetSysColor(COLOR_WINDOW));
+                ExpectLayerFillNear(
+                    resizedSurface.Get(),
+                    resizedWidth / 2,
+                    resizedHeight / 2,
+                    hostedControl.p);
             }
         }
 

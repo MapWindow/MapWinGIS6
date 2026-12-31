@@ -189,7 +189,9 @@ namespace mwg
 
         /// Adds a layer with explicit drawing options. The options are retained
         /// unchanged instead of generating defaults.
-        /// \throws InvalidArgument when the options contain invalid dimensions.
+        /// \throws InvalidArgument when the dataset is null, layerIndex is out
+        ///         of range, or the options contain invalid dimensions.
+        /// \throws CoreError when the map has exhausted its layer identity space.
         LayerId AddLayer(
             std::shared_ptr<VectorDataset> dataset,
             int layerIndex,

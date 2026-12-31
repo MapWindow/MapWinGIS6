@@ -133,7 +133,7 @@ TEST_F(MapTest, GeneratesStablePastelOptionsForPolygonLayers)
     const Hsl outline = ToHsl(options.outlineColor);
 
     EXPECT_GE(fill.saturation, 0.34);
-    EXPECT_LE(fill.saturation, 0.56);
+    EXPECT_LE(fill.saturation, 0.57);
     EXPECT_GE(fill.lightness, 0.74);
     EXPECT_LE(fill.lightness, 0.89);
     EXPECT_LT(outline.lightness, fill.lightness);

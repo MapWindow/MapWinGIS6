@@ -23,7 +23,7 @@ namespace mwg::activex
         const Viewport& viewport,
         const bool retainStagingBuffer,
         const VectorRenderMode renderMode,
-        const PointSymbolStyle& pointStyle) noexcept
+        const std::optional<PointSymbolStyle>& pointStyle) noexcept
     {
         _activeBackend.reset();
         _renderAttempted = true;
