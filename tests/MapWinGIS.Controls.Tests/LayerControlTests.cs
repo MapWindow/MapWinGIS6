@@ -158,6 +158,81 @@ public sealed class LayerControlTests
     }
 
     [STATestMethod]
+    public void PointIconsPreserveHollowAndTranslucentFills()
+    {
+        var hollowStyle = DrawingOptions(
+            Color.FromArgb(0, 255, 0),
+            255,
+            Color.FromArgb(0, 0, 255),
+            0,
+            pointDiameter: 12,
+            pointOutlineWidth: 2);
+        var translucentStyle = DrawingOptions(
+            Color.FromArgb(20, 150, 80),
+            128,
+            Color.FromArgb(128, 0, 128),
+            0,
+            pointDiameter: 12,
+            pointOutlineWidth: 2);
+        var map = new FakeLayerMapAdapter(
+            Layer(1, "Hollow", 0, geometryType: 1, drawingOptions: hollowStyle),
+            Layer(2, "Translucent", 1, geometryType: 1, drawingOptions: translucentStyle));
+        using var control = new LayerControl();
+        control.AttachAdapterForTesting(map);
+
+        Assert.AreEqual(0, IconPixel(control, 1, 12, 12).A);
+        Assert.AreEqual(hollowStyle.OutlineColor, IconPixel(control, 1, 7, 12));
+        Assert.IsTrue(
+            IconPixel(control, 2, 12, 12).A is >= 125 and <= 129);
+    }
+
+    [STATestMethod]
+    public void LargePointStylesFitTheirOutlinesWithoutClippingMultipoints()
+    {
+        var style = DrawingOptions(
+            Color.FromArgb(255, 0, 0),
+            0,
+            Color.FromArgb(0, 0, 255),
+            0,
+            pointDiameter: 100,
+            pointOutlineWidth: 10);
+        var map = new FakeLayerMapAdapter(
+            Layer(1, "Point", 0, geometryType: 1, drawingOptions: style),
+            Layer(2, "MultiPoint", 1, geometryType: 8, drawingOptions: style));
+        using var control = new LayerControl();
+        control.AttachAdapterForTesting(map);
+
+        Assert.AreEqual(style.FillColor, IconPixel(control, 1, 12, 12));
+        Assert.AreEqual(0, IconPixel(control, 2, 12, 11).A);
+    }
+
+    [STATestMethod]
+    public void WideLineAndPolygonStylesPreservePreviewGeometry()
+    {
+        var lineStyle = DrawingOptions(
+            Color.FromArgb(0, 255, 0),
+            0,
+            Color.FromArgb(0, 0, 255),
+            0,
+            lineWidth: 100);
+        var polygonStyle = DrawingOptions(
+            Color.FromArgb(255, 0, 0),
+            0,
+            Color.FromArgb(0, 0, 255),
+            0,
+            100);
+        var map = new FakeLayerMapAdapter(
+            Layer(1, "Line", 0, geometryType: 3, drawingOptions: lineStyle),
+            Layer(2, "Polygon", 1, geometryType: 5, drawingOptions: polygonStyle));
+        using var control = new LayerControl();
+        control.AttachAdapterForTesting(map);
+
+        Assert.AreEqual(lineStyle.OutlineColor, IconPixel(control, 1, 12, 12));
+        Assert.AreEqual(0, IconPixel(control, 1, 12, 4).A);
+        Assert.AreEqual(polygonStyle.FillColor, IconPixel(control, 2, 12, 12));
+    }
+
+    [STATestMethod]
     public void PolygonIconsEncodeTransparency()
     {
         var style = DrawingOptions(
@@ -199,13 +274,16 @@ public sealed class LayerControlTests
         int imageCount = control.ImageCountForTesting;
         Color originalPixel = IconPixel(control, 1, 12, 12);
 
-        for (int iteration = 0; iteration < 5; iteration++)
+        for (int iteration = 0; iteration < 4; iteration++)
         {
+            MapLayerDrawingOptions expected =
+                iteration % 2 == 0 ? updated : original;
             map.SetDrawingOptions(
                 1,
-                iteration % 2 == 0 ? updated : original);
+                expected);
             map.RaiseLayersChanged();
-            PumpUi();
+            PumpUi(() =>
+                control.DisplayedLayers.Single().DrawingOptions == expected);
         }
 
         map.SetDrawingOptions(1, updated);
@@ -315,21 +393,31 @@ public sealed class LayerControlTests
     public void MultipatchUsesNeutralIconAndDimensionalTypesUseBaseIcons()
     {
         var map = new FakeLayerMapAdapter(
-            Layer(1, "PointZ", 0, geometryType: 11),
-            Layer(2, "LineM", 1, geometryType: 23),
-            Layer(3, "PolygonZ", 2, geometryType: 15),
-            Layer(4, "MultiPointM", 3, geometryType: 28),
-            Layer(31, "MultiPatch", 4, geometryType: 31));
+            Layer(1, "Point", 0, geometryType: 1),
+            Layer(11, "PointZ", 1, geometryType: 11),
+            Layer(3, "Line", 2, geometryType: 3),
+            Layer(23, "LineM", 3, geometryType: 23),
+            Layer(5, "Polygon", 4, geometryType: 5),
+            Layer(15, "PolygonZ", 5, geometryType: 15),
+            Layer(8, "MultiPoint", 6, geometryType: 8),
+            Layer(28, "MultiPointM", 7, geometryType: 28),
+            Layer(31, "MultiPatch", 8, geometryType: 31));
         using var control = new LayerControl();
 
         control.AttachAdapterForTesting(map);
 
-        Assert.AreNotEqual(
+        Assert.AreEqual(
             control.ItemImageIndexForTesting(1),
-            control.ItemImageIndexForTesting(4));
-        Assert.AreNotEqual(
-            control.ItemImageIndexForTesting(2),
-            control.ItemImageIndexForTesting(3));
+            control.ItemImageIndexForTesting(11));
+        Assert.AreEqual(
+            control.ItemImageIndexForTesting(3),
+            control.ItemImageIndexForTesting(23));
+        Assert.AreEqual(
+            control.ItemImageIndexForTesting(5),
+            control.ItemImageIndexForTesting(15));
+        Assert.AreEqual(
+            control.ItemImageIndexForTesting(8),
+            control.ItemImageIndexForTesting(28));
         Assert.AreEqual(0, control.ItemImageIndexForTesting(31));
     }
 

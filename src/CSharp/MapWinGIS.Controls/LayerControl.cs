@@ -38,6 +38,7 @@ public sealed class LayerControl : UserControl
     private readonly ImageList _imageList = new();
     private readonly Dictionary<LayerIconKey, Bitmap> _iconCache = [];
     private readonly Dictionary<LayerIconKey, int> _iconIndexes = [];
+    private readonly HashSet<LayerIconKey> _populatedIconKeys = [];
     private readonly ContextMenuStrip _contextMenu = new();
     private readonly ToolStripMenuItem _moveUp = new("Move up");
     private readonly ToolStripMenuItem _moveDown = new("Move down");
@@ -51,6 +52,7 @@ public sealed class LayerControl : UserControl
     private bool _selectionPending;
     private bool _disposed;
     private int _iconPixelSize;
+    private int _populatedIconPixelSize;
     private long? _selectedLayerId;
     private IReadOnlyList<MapLayer> _displayedLayers = [];
 
@@ -285,7 +287,8 @@ public sealed class LayerControl : UserControl
     internal Bitmap ItemImageForTesting(long layerId)
     {
         ListViewItem item = FindItem(layerId);
-        return (Bitmap)_imageList.Images[item.ImageIndex].Clone();
+        using Image stored = _imageList.Images[item.ImageIndex];
+        return (Bitmap)stored.Clone();
     }
 
     internal bool IsItemCheckedForTesting(long layerId) =>
@@ -605,6 +608,13 @@ public sealed class LayerControl : UserControl
             }
         }
 
+        if (_populatedIconPixelSize == _iconPixelSize &&
+            _populatedIconKeys.SetEquals(desired))
+        {
+            return;
+        }
+
+        _imageList.Images.Clear();
         foreach ((LayerIconKey key, Bitmap image) in _iconCache.ToArray())
         {
             if (!desired.Contains(key))
@@ -614,7 +624,6 @@ public sealed class LayerControl : UserControl
             }
         }
 
-        _imageList.Images.Clear();
         _iconIndexes.Clear();
         foreach (LayerIconKey key in desiredKeys)
         {
@@ -627,6 +636,10 @@ public sealed class LayerControl : UserControl
             _iconIndexes[key] = _imageList.Images.Count;
             _imageList.Images.Add(image);
         }
+
+        _populatedIconKeys.Clear();
+        _populatedIconKeys.UnionWith(desired);
+        _populatedIconPixelSize = _iconPixelSize;
     }
 
     private Bitmap DrawLayerIcon(LayerIconKey key)
@@ -675,24 +688,28 @@ public sealed class LayerControl : UserControl
                 graphics,
                 options,
                 scale,
-                new PointF(12 * scale, 12 * scale));
+                new PointF(12 * scale, 12 * scale),
+                18);
             break;
         case ShapeIconKind.MultiPoint:
             DrawPointIcon(
                 graphics,
                 options,
                 scale,
-                new PointF(8 * scale, 9 * scale));
+                new PointF(8 * scale, 9 * scale),
+                7);
             DrawPointIcon(
                 graphics,
                 options,
                 scale,
-                new PointF(16 * scale, 8 * scale));
+                new PointF(16 * scale, 8 * scale),
+                7);
             DrawPointIcon(
                 graphics,
                 options,
                 scale,
-                new PointF(12 * scale, 16 * scale));
+                new PointF(12 * scale, 16 * scale),
+                7);
             break;
         }
 
@@ -723,7 +740,7 @@ public sealed class LayerControl : UserControl
         {
             using var pen = new Pen(
                 WithTransparency(options.OutlineColor, options.OutlineTransparency),
-                Math.Max(1, options.OutlineWidth) * scale);
+                Math.Clamp(options.OutlineWidth, 1, 6) * scale);
             graphics.DrawRectangle(pen, bounds.X, bounds.Y, bounds.Width, bounds.Height);
         }
     }
@@ -742,7 +759,7 @@ public sealed class LayerControl : UserControl
 
         using var pen = new Pen(
             WithTransparency(options.OutlineColor, options.OutlineTransparency),
-            Math.Max(1, options.LineWidth) * scale);
+            Math.Min(Math.Max(1, options.LineWidth), 8) * scale);
         graphics.DrawLine(
             pen,
             4 * scale,
@@ -755,29 +772,41 @@ public sealed class LayerControl : UserControl
         Graphics graphics,
         MapLayerDrawingOptions options,
         float scale,
-        PointF center)
+        PointF center,
+        float maximumDiameter)
     {
         if (!options.PointVisible || options.PointDiameter <= 0)
         {
             return;
         }
 
-        float diameter = Math.Min(
-            Math.Max(1, options.PointDiameter) * scale,
-            18 * scale);
+        float requestedDiameter = Math.Max(1, options.PointDiameter) * scale;
+        float diameter = Math.Min(requestedDiameter, maximumDiameter * scale);
+        bool hasVisibleOutline = options.OutlineVisible &&
+            options.OutlineTransparency < 255;
         float outlineWidth = Math.Clamp(
-            Math.Max(0, options.PointOutlineWidth) * scale,
+            hasVisibleOutline
+                ? Math.Max(0, options.PointOutlineWidth) *
+                    scale *
+                    diameter /
+                    requestedDiameter
+                : 0,
             0,
             diameter / 2);
-        float fillDiameter = diameter - 2 * outlineWidth;
-        if (outlineWidth > 0 && options.OutlineTransparency < 255)
+        if (outlineWidth > 0)
         {
-            using var brush = new SolidBrush(
-                WithTransparency(options.OutlineColor, options.OutlineTransparency));
-            FillCenteredEllipse(graphics, brush, center, diameter);
+            using var pen = new Pen(
+                WithTransparency(options.OutlineColor, options.OutlineTransparency),
+                outlineWidth);
+            DrawCenteredEllipse(graphics, pen, center, diameter - outlineWidth);
         }
 
-        if (fillDiameter > 0 && options.FillTransparency < 255)
+        float fillDiameter = outlineWidth > 0
+            ? diameter - 2 * outlineWidth
+            : diameter;
+        if (fillDiameter > 0 &&
+            options.FillVisible &&
+            options.FillTransparency < 255)
         {
             using var brush = new SolidBrush(
                 WithTransparency(options.FillColor, options.FillTransparency));
@@ -793,6 +822,20 @@ public sealed class LayerControl : UserControl
     {
         graphics.FillEllipse(
             brush,
+            center.X - diameter / 2,
+            center.Y - diameter / 2,
+            diameter,
+            diameter);
+    }
+
+    private static void DrawCenteredEllipse(
+        Graphics graphics,
+        Pen pen,
+        PointF center,
+        float diameter)
+    {
+        graphics.DrawEllipse(
+            pen,
             center.X - diameter / 2,
             center.Y - diameter / 2,
             diameter,
