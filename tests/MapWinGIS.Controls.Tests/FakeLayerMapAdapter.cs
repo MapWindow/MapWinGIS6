@@ -148,7 +148,8 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
             layer.GeometryType,
             layer.FeatureCount,
             layer.SourcePath,
-            layer.Kind));
+            layer.Kind,
+            layer.DrawingOptions));
     }
 
     public void Move(long layerId, int newPosition)
@@ -193,7 +194,8 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
             layer.GeometryType,
             layer.FeatureCount,
             layer.SourcePath,
-            layer.Kind));
+            layer.Kind,
+            layer.DrawingOptions));
     }
 
     public void RaiseLayersChanged()
@@ -236,7 +238,8 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
             layer.GeometryType,
             layer.FeatureCount,
             layer.SourcePath,
-            layer.Kind);
+            layer.Kind,
+            layer.DrawingOptions);
 
     private void NormalizePositions()
     {

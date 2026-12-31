@@ -477,6 +477,45 @@ namespace mwg::test
         return path;
     }
 
+    std::filesystem::path MakeLineDataset(
+        const std::filesystem::path& directory,
+        const std::string& fileName)
+    {
+        GdalEnvironment::Initialize();
+
+        const std::filesystem::path path = directory / fileName;
+        GDALDriver* driver = GetGDALDriverManager()->GetDriverByName("GPKG");
+        if (driver == nullptr)
+        {
+            throw std::runtime_error("GPKG driver is not available");
+        }
+
+        GDALDatasetUniquePtr dataset(
+            driver->Create(ToUtf8(path).c_str(), 0, 0, 0, GDT_Unknown, nullptr));
+        if (!dataset)
+        {
+            throw std::runtime_error("Cannot create " + ToUtf8(path));
+        }
+
+        OGRLayer* layer =
+            dataset->CreateLayer("line", nullptr, wkbLineString, nullptr);
+        if (layer == nullptr)
+        {
+            throw std::runtime_error("Cannot create line layer");
+        }
+        OGRLineString line;
+        line.addPoint(0.0, 0.0);
+        line.addPoint(1.0, 1.0);
+        OGRFeatureUniquePtr feature(
+            OGRFeature::CreateFeature(layer->GetLayerDefn()));
+        if (feature->SetGeometry(&line) != OGRERR_NONE ||
+            layer->CreateFeature(feature.get()) != OGRERR_NONE)
+        {
+            throw std::runtime_error("Cannot write line feature");
+        }
+        return path;
+    }
+
     void SetGeoPackageSrsId(const std::filesystem::path& path, const int srsId)
     {
         const GDALDatasetUniquePtr dataset(GDALDataset::Open(

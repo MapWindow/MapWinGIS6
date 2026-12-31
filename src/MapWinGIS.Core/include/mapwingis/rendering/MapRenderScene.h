@@ -4,7 +4,7 @@
  * @file MapRenderScene.h
  * @brief Declares backend-neutral render data for all layers of a map.
  *
- * A map render scene is a snapshot of the drawable geometry of a Map, in
+ * A map render scene is a snapshot of drawable geometry and layer styles in
  * drawing order. Layer geometry is immutable and shared through
  * reference-counted pointers. The scene holds no references to the map, its
  * layers, or their datasets, and it holds no view state: renderers draw it
@@ -18,6 +18,7 @@
 
 #include "mapwingis/core/Api.h"
 #include "mapwingis/map/Map.h"
+#include "mapwingis/rendering/LayerDrawingOptions.h"
 #include "mapwingis/rendering/TileRenderScene.h"
 #include "mapwingis/rendering/VectorRenderScene.h"
 
@@ -33,6 +34,8 @@ namespace mwg::rendering
         /// cache and the scenes it assembles; replace the pointer rather than
         /// modifying the geometry.
         std::shared_ptr<const VectorRenderScene> scene;
+        /// Stable drawing options copied from the source map layer.
+        LayerDrawingOptions drawingOptions;
     };
 
     /// Why CreateMapRenderScene left a map layer out of the scene.

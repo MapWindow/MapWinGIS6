@@ -32,7 +32,8 @@ namespace mwg::activex
             const Viewport& viewport,
             bool retainStagingBuffer = true,
             VectorRenderMode renderMode = VectorRenderMode::Fill,
-            const PointSymbolStyle& pointStyle = {}) noexcept override;
+            const std::optional<PointSymbolStyle>& pointStyle =
+                std::nullopt) noexcept override;
 
         /// Layers skipped by the last Draw call, in drawing order.
         [[nodiscard]] const std::vector<LayerId>& GetFailedLayers() const noexcept

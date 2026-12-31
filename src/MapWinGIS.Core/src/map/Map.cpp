@@ -2,12 +2,15 @@
 
 /**
  * @file Map.cpp
- * @brief Implements the map model, its layer collection, and extent aggregation.
+ * @brief Implements the map model, stable layer styles, and extent aggregation.
  */
 #include "mapwingis/map/Map.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <limits>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,15 +21,94 @@
 
 namespace mwg
 {
+    namespace
+    {
+        constexpr std::uint8_t kPastelFillTransparency = 204;
+        constexpr std::uint8_t kPastelOutlineTransparency = 230;
+
+        [[nodiscard]] double HueDistance(const double first, const double second) noexcept
+        {
+            const double distance = std::abs(first - second);
+            return std::min(distance, 1.0 - distance);
+        }
+
+        [[nodiscard]] RgbColor HslToRgb(
+            const double hue,
+            const double saturation,
+            const double lightness) noexcept
+        {
+            const double chroma = (1.0 - std::abs(2.0 * lightness - 1.0)) * saturation;
+            const double segment = hue * 6.0;
+            const double secondary = chroma * (1.0 - std::abs(std::fmod(segment, 2.0) - 1.0));
+            double red = 0.0;
+            double green = 0.0;
+            double blue = 0.0;
+            if (segment < 1.0)
+            {
+                red = chroma;
+                green = secondary;
+            }
+            else if (segment < 2.0)
+            {
+                red = secondary;
+                green = chroma;
+            }
+            else if (segment < 3.0)
+            {
+                green = chroma;
+                blue = secondary;
+            }
+            else if (segment < 4.0)
+            {
+                green = secondary;
+                blue = chroma;
+            }
+            else if (segment < 5.0)
+            {
+                red = secondary;
+                blue = chroma;
+            }
+            else
+            {
+                red = chroma;
+                blue = secondary;
+            }
+            const double match = lightness - chroma / 2.0;
+            const auto channel = [match](const double value)
+            {
+                return static_cast<std::uint8_t>(
+                    std::clamp(std::lround((value + match) * 255.0), 0L, 255L));
+            };
+            return {channel(red), channel(green), channel(blue)};
+        }
+
+        void ValidateDrawingOptions(const LayerDrawingOptions& options)
+        {
+            if (options.outlineWidth < 0 ||
+                options.lineWidth < 0 ||
+                options.pointDiameter < 1 ||
+                options.pointDiameter >= std::numeric_limits<int>::max() ||
+                options.pointOutlineWidth < 0)
+            {
+                throw InvalidArgument("Layer drawing-option dimensions are out of range");
+            }
+        }
+    }
+
     class MapLayer::Impl
     {
     public:
-        Impl(const LayerId id, std::shared_ptr<VectorDataset> dataset, const int sourceLayerIndex)
+        Impl(
+            const LayerId id,
+            std::shared_ptr<VectorDataset> dataset,
+            const int sourceLayerIndex,
+            LayerDrawingOptions drawingOptions)
             : _id(id),
               _dataset(std::move(dataset)),
               _source(&_dataset->Layer(sourceLayerIndex)),
               _sourceLayerIndex(sourceLayerIndex),
-              _name(_source->Name())
+              _name(_source->Name()),
+              _drawingOptions(std::move(drawingOptions))
         {
         }
 
@@ -36,6 +118,7 @@ namespace mwg
         int _sourceLayerIndex;
         bool _visible = true;
         std::string _name;
+        LayerDrawingOptions _drawingOptions;
         std::optional<mwg::Projection> _displayProjection;
     };
 
@@ -74,6 +157,11 @@ namespace mwg
     const std::string& MapLayer::Name() const noexcept
     {
         return _impl->_name;
+    }
+
+    const LayerDrawingOptions& MapLayer::DrawingOptions() const noexcept
+    {
+        return _impl->_drawingOptions;
     }
 
     const std::optional<mwg::Projection>& MapLayer::DisplayProjection() const noexcept
@@ -169,6 +257,9 @@ namespace mwg
         std::vector<std::pair<MapLayerChangeObserverId, MapLayerChangeObserver>> _observers;
         MapLayerChangeObserverId _lastObserverId = 0;
         std::optional<mwg::Projection> _projection;
+        std::mt19937 _random{
+            static_cast<std::mt19937::result_type>(
+                std::chrono::steady_clock::now().time_since_epoch().count())};
     };
 
     Map::Map()
@@ -180,6 +271,87 @@ namespace mwg
 
     LayerId Map::AddLayer(std::shared_ptr<VectorDataset> dataset, const int layerIndex)
     {
+        if (dataset == nullptr)
+        {
+            throw InvalidArgument("Cannot add a layer without a dataset");
+        }
+        if (layerIndex < 0 || layerIndex >= dataset->LayerCount())
+        {
+            throw InvalidArgument("Dataset layer index out of range: " + std::to_string(layerIndex));
+        }
+
+        LayerDrawingOptions options;
+        if (BaseShapeType(dataset->Layer(layerIndex).Type()) == ShapeType::Polygon)
+        {
+            std::uniform_real_distribution<double> hueDistribution(0.0, 1.0);
+            std::uniform_real_distribution<double> saturationDistribution(0.35, 0.55);
+            std::uniform_real_distribution<double> lightnessDistribution(0.75, 0.88);
+            double selectedHue = hueDistribution(_impl->_random);
+            const double selectedSaturation = saturationDistribution(_impl->_random);
+            const double selectedLightness = lightnessDistribution(_impl->_random);
+            std::vector<double> existingHues;
+            existingHues.reserve(_impl->_layers.size());
+            for (const std::unique_ptr<MapLayer>& existing : _impl->_layers)
+            {
+                if (BaseShapeType(existing->Source().Type()) == ShapeType::Polygon)
+                {
+                    const RgbColor color = existing->DrawingOptions().fillColor;
+                    const double red = static_cast<double>(color.red) / 255.0;
+                    const double green = static_cast<double>(color.green) / 255.0;
+                    const double blue = static_cast<double>(color.blue) / 255.0;
+                    const double maximum = std::max({red, green, blue});
+                    const double minimum = std::min({red, green, blue});
+                    const double delta = maximum - minimum;
+                    if (delta != 0.0)
+                    {
+                        double hue = maximum == red
+                            ? std::fmod((green - blue) / delta, 6.0)
+                            : maximum == green
+                                ? (blue - red) / delta + 2.0
+                                : (red - green) / delta + 4.0;
+                        hue /= 6.0;
+                        existingHues.push_back(hue < 0.0 ? hue + 1.0 : hue);
+                    }
+                }
+            }
+
+            if (!existingHues.empty())
+            {
+                double bestDistance = -1.0;
+                for (int attempt = 0; attempt < 32; ++attempt)
+                {
+                    const double hue = hueDistribution(_impl->_random);
+                    double nearest = 1.0;
+                    for (const double existing : existingHues)
+                    {
+                        nearest = std::min(nearest, HueDistance(hue, existing));
+                    }
+                    if (nearest > bestDistance)
+                    {
+                        bestDistance = nearest;
+                        selectedHue = hue;
+                    }
+                }
+            }
+
+            options.fillColor = HslToRgb(
+                selectedHue, selectedSaturation, selectedLightness);
+            options.outlineColor = HslToRgb(
+                selectedHue,
+                std::min(0.65, selectedSaturation + 0.10),
+                std::max(0.35, selectedLightness - 0.24));
+            options.fillTransparency = kPastelFillTransparency;
+            options.outlineTransparency = kPastelOutlineTransparency;
+        }
+        return AddLayer(std::move(dataset), layerIndex, options);
+    }
+
+    LayerId Map::AddLayer(
+        std::shared_ptr<VectorDataset> dataset,
+        const int layerIndex,
+        const LayerDrawingOptions& drawingOptions)
+    {
+        ValidateDrawingOptions(drawingOptions);
         if (dataset == nullptr)
         {
             throw InvalidArgument("Cannot add a layer without a dataset");
@@ -210,7 +382,8 @@ namespace mwg
             }
         }
         auto layer = std::unique_ptr<MapLayer>(
-            new MapLayer(std::make_unique<MapLayer::Impl>(id, std::move(dataset), layerIndex)));
+            new MapLayer(std::make_unique<MapLayer::Impl>(
+                id, std::move(dataset), layerIndex, drawingOptions)));
         _impl->_layers.push_back(std::move(layer));
         _impl->_lastId = id.value;
         if (!_impl->_projection.has_value() && !layerProjection.IsEmpty())

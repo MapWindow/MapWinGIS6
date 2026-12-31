@@ -541,10 +541,21 @@ can still be displayed.
 The GDI backend draws point symbols, independent polyline parts, and the
 original rings of the whole supported polygon scene, including interior rings
 and concave boundaries. Both backends draw coordinates Core placed in the
-immutable scene; those may be source or display coordinates. Point symbols keep
-a device-pixel size while navigating: the initial style is a circle with fill,
-outline, width, and visibility controls internal to the rendering layer. The
-COM automation surface does not yet expose that style. Scene preparation supports
+immutable scene; those may be source or display coordinates.
+
+Each Core `MapLayer` owns one `LayerDrawingOptions` snapshot. Unstyled polygon
+layers receive one randomized HSL-derived pastel fill, a darker matching
+outline, 80% fill transparency, and 90% outline transparency when the layer is
+added. Callers can supply the complete options at add time to bypass generation.
+The immutable `LayerRenderScene` copies those values so the GDI and OpenGL
+backends use the same colors, widths, visibility, and 0-255 transparency
+convention. The independent `IMapWinGISControlLayerStyle` capability returns all
+fields in one snapshot call.
+
+Point symbols keep a device-pixel size while navigating. Their fill, outline,
+diameter, outline width, visibility, and transparency are included in the
+layer-owned options, although editing advanced symbols and per-feature styles
+remains outside the current contract. Scene preparation supports
 Point, LineString, Polygon, their multi-part forms, curved line and polygon
 families, and supported geometry collection members; ActiveX loads and draws
 point, polyline, and polygon layers.

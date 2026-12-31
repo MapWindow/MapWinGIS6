@@ -644,11 +644,14 @@ namespace mwg
 
     LayerId MapView::AddLayerWithoutNotification(
         std::shared_ptr<VectorDataset> dataset,
-        const int layerIndex)
+        const int layerIndex,
+        const std::optional<LayerDrawingOptions>& drawingOptions)
     {
         const std::optional<mwg::Projection> previousProjection =
             _impl->_map.Projection();
-        const LayerId id = _impl->_map.AddLayer(std::move(dataset), layerIndex);
+        const LayerId id = drawingOptions.has_value()
+            ? _impl->_map.AddLayer(std::move(dataset), layerIndex, *drawingOptions)
+            : _impl->_map.AddLayer(std::move(dataset), layerIndex);
         _impl->_sceneStale = true;
         if (!_impl->_viewport.HasView())
         {
@@ -679,6 +682,22 @@ namespace mwg
         return id;
     }
 
+    LayerId MapView::AddLayer(
+        std::shared_ptr<VectorDataset> dataset,
+        const int layerIndex,
+        const LayerDrawingOptions& drawingOptions)
+    {
+        const LayerId id = AddLayerWithoutNotification(
+            std::move(dataset), layerIndex, drawingOptions);
+        _impl->NotifyLayerChange({
+            MapLayerChangeType::Added,
+            id,
+            0,
+            static_cast<int>(_impl->_map.LayerCount()) - 1,
+            true});
+        return id;
+    }
+
     LayerId MapView::AddLayer(std::shared_ptr<VectorDataset> dataset,
                              rendering::VectorRenderScene scene, const int layerIndex)
     {
@@ -691,6 +710,29 @@ namespace mwg
     LayerId MapView::AddLayer(std::shared_ptr<VectorDataset> dataset,
                              std::shared_ptr<const rendering::VectorRenderScene> scene,
                              const int layerIndex)
+    {
+        return AddPreparedLayer(
+            std::move(dataset), std::move(scene), layerIndex, std::nullopt);
+    }
+
+    LayerId MapView::AddLayer(
+        std::shared_ptr<VectorDataset> dataset,
+        std::shared_ptr<const rendering::VectorRenderScene> scene,
+        const int layerIndex,
+        const LayerDrawingOptions& drawingOptions)
+    {
+        return AddPreparedLayer(
+            std::move(dataset),
+            std::move(scene),
+            layerIndex,
+            drawingOptions);
+    }
+
+    LayerId MapView::AddPreparedLayer(
+        std::shared_ptr<VectorDataset> dataset,
+        std::shared_ptr<const rendering::VectorRenderScene> scene,
+        const int layerIndex,
+        const std::optional<LayerDrawingOptions>& drawingOptions)
     {
         if (scene == nullptr)
         {
@@ -727,8 +769,18 @@ namespace mwg
         auto cachedScene = staged.extract(staged.begin());
 
         const LayerId id = AddLayerWithoutNotification(
-            std::move(dataset), layerIndex);
+            std::move(dataset), layerIndex, drawingOptions);
         cachedScene.key() = id;
+        const MapLayer* addedLayer = _impl->_map.FindLayer(id);
+        if (addedLayer == nullptr)
+        {
+            throw CoreError("The added map layer is missing");
+        }
+        if (auto* drawable =
+                std::get_if<rendering::LayerRenderScene>(&cachedScene.mapped().scene))
+        {
+            drawable->drawingOptions = addedLayer->DrawingOptions();
+        }
         if (empty)
         {
             std::get<rendering::SkippedLayer>(cachedScene.mapped().scene).layerId = id;
@@ -745,7 +797,8 @@ namespace mwg
         }
         else
         {
-            _impl->_scene.layers.push_back({id, std::move(scene)});
+            _impl->_scene.layers.push_back(
+                {id, std::move(scene), addedLayer->DrawingOptions()});
         }
         _impl->_sceneStale = false;
         _impl->NotifyLayerChange({

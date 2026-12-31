@@ -16,6 +16,45 @@ public sealed class LayerControlTests
         Assert.IsTrue(control.IsHandleCreated);
     }
 
+    [TestMethod]
+    public void LayerSnapshotRetainsDrawingOptions()
+    {
+        var drawingOptions = new MapLayerDrawingOptions(
+            Color.FromArgb(220, 180, 200),
+            204,
+            true,
+            Color.FromArgb(80, 40, 60),
+            230,
+            2,
+            true,
+            3,
+            true,
+            12,
+            2,
+            true);
+
+        MapLayer layer = Layer(
+            1,
+            "Polygons",
+            0,
+            drawingOptions: drawingOptions);
+
+        Assert.AreSame(drawingOptions, layer.DrawingOptions);
+    }
+
+    [TestMethod]
+    public void LayerSnapshotWithoutStylesUsesCoreDefaults()
+    {
+        MapLayer layer = Layer(1, "Polygon", 0);
+
+        Assert.AreEqual(Color.FromArgb(61, 122, 169), layer.DrawingOptions.FillColor);
+        Assert.AreEqual(0, layer.DrawingOptions.FillTransparency);
+        Assert.AreEqual(Color.FromArgb(24, 58, 82), layer.DrawingOptions.OutlineColor);
+        Assert.AreEqual(1, layer.DrawingOptions.OutlineWidth);
+        Assert.AreEqual(6, layer.DrawingOptions.PointDiameter);
+        Assert.AreEqual(1, layer.DrawingOptions.PointOutlineWidth);
+    }
+
     [STATestMethod]
     public void AttachDisplaysPreExistingLayersWithTopLayerFirst()
     {
@@ -362,7 +401,8 @@ public sealed class LayerControlTests
         string name,
         int position,
         bool visible = true,
-        int geometryType = 999) =>
+        int geometryType = 999,
+        MapLayerDrawingOptions? drawingOptions = null) =>
         new(
             id,
             name,
@@ -371,7 +411,8 @@ public sealed class LayerControlTests
             geometryType,
             id * 10,
             $@"C:\data\{name}.shp",
-            geometryType == 999 ? MapLayerKind.Unknown : MapLayerKind.Vector);
+            geometryType == 999 ? MapLayerKind.Unknown : MapLayerKind.Vector,
+            drawingOptions);
 
     private static void PumpUi(Func<bool>? completed = null)
     {

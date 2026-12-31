@@ -176,11 +176,14 @@ display-only reprojection. OpenGL fills the triangulated meshes Core prepares
 for convex, concave, holed, and multipart polygons; GDI
 draws the original rings as the CPU fallback for scenes and systems OpenGL
 cannot handle.
-Points use an initial fixed-shape circle renderer with fill, outline, width,
-size, and visibility values at the native backend boundary. The v6 COM
-surface does not yet expose point drawing options, and advanced MapWinGIS 5
-symbols, font markers, images, rotation, and per-feature styles remain outside
-the current contract.
+Map layers own simple point, line, and polygon drawing options. The v6 COM
+surface exposes those values through `IMapWinGISControlLayerStyle`; it does
+not yet provide COM setters or advanced MapWinGIS 5 symbols, font markers,
+images, rotation, categories, or per-feature styles. Unstyled polygon layers
+receive a Core-generated pastel style once at add time. Core remains
+responsible for preserving explicit options supplied through its add overload;
+project and `.mwsymb` loading is not implemented in the current repository, so
+there is no existing loader for this phase to alter.
 
 Keep these gaps visible when extending the COM surface. Reuse Core behavior,
 add only the automation members required by a concrete use case, and retain a

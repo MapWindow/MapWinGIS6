@@ -26,6 +26,7 @@ set(MWG_CORE_PUBLIC_HEADERS
     include/mapwingis/map/MapView.h
     include/mapwingis/map/Viewport.h
     include/mapwingis/projection/Projection.h
+    include/mapwingis/rendering/LayerDrawingOptions.h
     include/mapwingis/rendering/MapRenderScene.h
     include/mapwingis/rendering/PolygonTriangulation.h
     include/mapwingis/rendering/TileRenderScene.h
