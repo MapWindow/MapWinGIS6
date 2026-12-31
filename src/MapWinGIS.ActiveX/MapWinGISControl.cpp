@@ -4326,17 +4326,38 @@ STDMETHODIMP CMapWinGISControl::SetLayerDrawingOptions(
             E_INVALIDARG);
     }
 
+    COLORREF translatedFillColor{};
+    COLORREF translatedOutlineColor{};
+    const HRESULT fillColorResult =
+        ::OleTranslateColor(fillColor, nullptr, &translatedFillColor);
+    if (FAILED(fillColorResult))
+    {
+        return SetControlComErrorInfo(
+            "The fill color could not be translated.",
+            IID_IMapWinGISControlLayerStyle2,
+            fillColorResult);
+    }
+    const HRESULT outlineColorResult =
+        ::OleTranslateColor(outlineColor, nullptr, &translatedOutlineColor);
+    if (FAILED(outlineColorResult))
+    {
+        return SetControlComErrorInfo(
+            "The outline color could not be translated.",
+            IID_IMapWinGISControlLayerStyle2,
+            outlineColorResult);
+    }
+
     const mwg::LayerDrawingOptions options{
         .fillColor = {
-            static_cast<std::uint8_t>(GetRValue(fillColor)),
-            static_cast<std::uint8_t>(GetGValue(fillColor)),
-            static_cast<std::uint8_t>(GetBValue(fillColor))},
+            static_cast<std::uint8_t>(GetRValue(translatedFillColor)),
+            static_cast<std::uint8_t>(GetGValue(translatedFillColor)),
+            static_cast<std::uint8_t>(GetBValue(translatedFillColor))},
         .fillTransparency = static_cast<std::uint8_t>(fillTransparency),
         .fillVisible = fillVisible == VARIANT_TRUE,
         .outlineColor = {
-            static_cast<std::uint8_t>(GetRValue(outlineColor)),
-            static_cast<std::uint8_t>(GetGValue(outlineColor)),
-            static_cast<std::uint8_t>(GetBValue(outlineColor))},
+            static_cast<std::uint8_t>(GetRValue(translatedOutlineColor)),
+            static_cast<std::uint8_t>(GetGValue(translatedOutlineColor)),
+            static_cast<std::uint8_t>(GetBValue(translatedOutlineColor))},
         .outlineTransparency = static_cast<std::uint8_t>(outlineTransparency),
         .outlineWidth = static_cast<int>(outlineWidth),
         .outlineVisible = outlineVisible == VARIANT_TRUE,

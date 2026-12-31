@@ -474,8 +474,16 @@ public sealed class LayerControl : UserControl
                 continue;
             }
 
-            MapLayerDrawingOptions drawingOptions =
-                _adapter.GetLayerDrawingOptions(layerId);
+            MapLayerDrawingOptions drawingOptions;
+            try
+            {
+                drawingOptions = _adapter.GetLayerDrawingOptions(layerId);
+            }
+            catch (COMException ex) when (ex.HResult == InvalidArgumentHResult)
+            {
+                continue;
+            }
+
             if (layer.DrawingOptions == drawingOptions)
             {
                 continue;

@@ -102,7 +102,15 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
     {
         GetDrawingOptionsCalls++;
         LastGetDrawingOptionsThreadId = Environment.CurrentManagedThreadId;
-        return Find(layerId).DrawingOptions;
+        MapLayer? layer = _layers.SingleOrDefault(value => value.Id == layerId);
+        if (layer is null)
+        {
+            throw new System.Runtime.InteropServices.COMException(
+                "The layer no longer exists.",
+                unchecked((int)0x80070057));
+        }
+
+        return layer.DrawingOptions;
     }
 
     public void SetLayerVisible(long layerId, bool visible)
@@ -162,6 +170,11 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
     {
         _layers.Clear();
         RaiseLayersChanged();
+    }
+
+    public void RemoveLayerWithoutNotification(long layerId)
+    {
+        _layers.RemoveAll(layer => layer.Id == layerId);
     }
 
     public void Rename(long layerId, string name)

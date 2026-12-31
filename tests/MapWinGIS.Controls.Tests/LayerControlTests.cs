@@ -711,6 +711,42 @@ public sealed class LayerControlTests
     }
 
     [STATestMethod]
+    public void MissingCoalescedStyleLayerDoesNotDiscardOtherUpdatesOrReportError()
+    {
+        var original = DrawingOptions(
+            Color.FromArgb(220, 80, 40),
+            0,
+            Color.FromArgb(80, 20, 10),
+            0);
+        var updated = original with
+        {
+            FillColor = Color.FromArgb(30, 140, 220)
+        };
+        var map = new FakeLayerMapAdapter(
+            Layer(1, "First", 0, geometryType: 5, drawingOptions: original),
+            Layer(2, "Removed", 1, geometryType: 5, drawingOptions: original));
+        using var control = new LayerControl();
+        Exception? reported = null;
+        control.Error += (_, args) => reported = args.Exception;
+        control.AttachAdapterForTesting(map);
+
+        map.ReplaceDrawingOptionsForTesting(1, updated);
+        map.RemoveLayerWithoutNotification(2);
+        map.RaiseLayerStyleChanged(2);
+        map.RaiseLayerStyleChanged(1);
+        PumpUi(() => control.DisplayedLayers
+            .Single(layer => layer.Id == 1)
+            .DrawingOptions == updated);
+
+        Assert.IsNull(reported);
+        Assert.AreEqual(
+            updated,
+            control.DisplayedLayers.Single(layer => layer.Id == 1).DrawingOptions);
+        Assert.AreEqual(2, map.GetDrawingOptionsCalls);
+        Assert.AreEqual(1, map.GetLayersCalls);
+    }
+
+    [STATestMethod]
     public void FailedUiCommandReportsErrorAndRestoresCheckbox()
     {
         var map = new FakeLayerMapAdapter(Layer(1, "One", 0))

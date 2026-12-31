@@ -83,7 +83,8 @@ and transparency, while callers can preserve explicit Core options. The
 independent `IMapWinGISControlLayerStyle` capability exposes one complete
 style snapshot per layer, while the derived
 `IMapWinGISControlLayerStyle2` capability replaces it at runtime and raises a
-coalesced `LayerStyleChanged` event for presentation clients. Visibility changes
+`LayerStyleChanged` event, which the managed layer control coalesces for
+presentation updates. Visibility changes
 reuse geometry without rereading datasets or triangulating polygons again. The
 control paints a pending
 `Automatic` frame with GDI while bounded background workers prepare missing

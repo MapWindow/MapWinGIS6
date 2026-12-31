@@ -3708,6 +3708,102 @@ TEST_F(ActiveXMapTest, MutatesLayerDrawingOptionsAndRaisesStyleEvent)
     EXPECT_EQ(retainedFill, fillColor);
 }
 
+TEST_F(ActiveXMapTest, TranslatesSystemOleColorsBeforeStoringStyle)
+{
+    ASSERT_EQ(LoadRectangles({{0, 0, 1, 1}}), S_OK);
+    ComPtr<IMapWinGISControl7> control;
+    ASSERT_EQ(_control.As(&control), S_OK);
+    LONGLONG layerId = 0;
+    ASSERT_EQ(control->GetLayerId(0, &layerId), S_OK);
+    ComPtr<IMapWinGISControlLayerStyle2> style;
+    ASSERT_EQ(_control.As(&style), S_OK);
+
+    constexpr OLE_COLOR systemFill = static_cast<OLE_COLOR>(
+        0x80000000UL | static_cast<ULONG>(COLOR_WINDOW));
+    constexpr OLE_COLOR systemOutline = static_cast<OLE_COLOR>(
+        0x80000000UL | static_cast<ULONG>(COLOR_WINDOWTEXT));
+    ASSERT_EQ(style->SetLayerDrawingOptions(
+                  layerId,
+                  systemFill,
+                  0,
+                  VARIANT_TRUE,
+                  systemOutline,
+                  0,
+                  1,
+                  VARIANT_TRUE,
+                  1,
+                  VARIANT_TRUE,
+                  6,
+                  1,
+                  VARIANT_TRUE),
+              S_OK);
+
+    OLE_COLOR fillColor{};
+    LONG fillTransparency = 0;
+    VARIANT_BOOL fillVisible = VARIANT_FALSE;
+    OLE_COLOR outlineColor{};
+    LONG outlineTransparency = 0;
+    LONG outlineWidth = 0;
+    VARIANT_BOOL outlineVisible = VARIANT_FALSE;
+    LONG lineWidth = 0;
+    VARIANT_BOOL lineVisible = VARIANT_FALSE;
+    LONG pointDiameter = 0;
+    LONG pointOutlineWidth = 0;
+    VARIANT_BOOL pointVisible = VARIANT_FALSE;
+    ASSERT_EQ(style->GetLayerDrawingOptions(
+                  layerId,
+                  &fillColor,
+                  &fillTransparency,
+                  &fillVisible,
+                  &outlineColor,
+                  &outlineTransparency,
+                  &outlineWidth,
+                  &outlineVisible,
+                  &lineWidth,
+                  &lineVisible,
+                  &pointDiameter,
+                  &pointOutlineWidth,
+                  &pointVisible),
+              S_OK);
+    EXPECT_EQ(fillColor, ::GetSysColor(COLOR_WINDOW));
+    EXPECT_EQ(outlineColor, ::GetSysColor(COLOR_WINDOWTEXT));
+
+    constexpr OLE_COLOR invalidSystemColor =
+        static_cast<OLE_COLOR>(0x800000FFUL);
+    EXPECT_EQ(style->SetLayerDrawingOptions(
+                  layerId,
+                  invalidSystemColor,
+                  0,
+                  VARIANT_TRUE,
+                  systemOutline,
+                  0,
+                  1,
+                  VARIANT_TRUE,
+                  1,
+                  VARIANT_TRUE,
+                  6,
+                  1,
+                  VARIANT_TRUE),
+              E_INVALIDARG);
+    OLE_COLOR retainedFill{};
+    ASSERT_EQ(style->GetLayerDrawingOptions(
+                  layerId,
+                  &retainedFill,
+                  &fillTransparency,
+                  &fillVisible,
+                  &outlineColor,
+                  &outlineTransparency,
+                  &outlineWidth,
+                  &outlineVisible,
+                  &lineWidth,
+                  &lineVisible,
+                  &pointDiameter,
+                  &pointOutlineWidth,
+                  &pointVisible),
+              S_OK);
+    EXPECT_EQ(retainedFill, ::GetSysColor(COLOR_WINDOW));
+}
+
 TEST_F(ActiveXMapTest, DeliversReentrantLayerChangesToAllSinksInOrder)
 {
     GdalEventSubscription first(_control.Get());
