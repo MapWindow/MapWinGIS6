@@ -84,6 +84,8 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
 
     public bool ThrowInvalidArgumentOnCommands { get; set; }
 
+    public bool ThrowArgumentExceptionForMissingDrawingOptions { get; set; }
+
     public bool ThrowOnDispose { get; set; }
 
     public IReadOnlyList<MapLayer> GetLayers()
@@ -105,6 +107,13 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
         MapLayer? layer = _layers.SingleOrDefault(value => value.Id == layerId);
         if (layer is null)
         {
+            if (ThrowArgumentExceptionForMissingDrawingOptions)
+            {
+                throw new ArgumentException(
+                    "The layer no longer exists.",
+                    nameof(layerId));
+            }
+
             throw new System.Runtime.InteropServices.COMException(
                 "The layer no longer exists.",
                 unchecked((int)0x80070057));
