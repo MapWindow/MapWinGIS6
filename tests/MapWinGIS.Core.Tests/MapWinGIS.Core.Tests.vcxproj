@@ -41,7 +41,7 @@
 
   <ItemDefinitionGroup>
     <ClCompile>
-      <AdditionalIncludeDirectories>$(MwgRepoRoot)src\MapWinGIS.Core\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(MwgRepoRoot)src\MapWinGIS.Core\include;$(MwgRepoRoot)src\MapWinGIS.Core\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -55,6 +55,7 @@
   </ItemDefinitionGroup>
 
   <ItemGroup>
+    <ClCompile Include="CategoryTests.cpp" />
     <ClInclude Include="TestData.h" />
   </ItemGroup>
 

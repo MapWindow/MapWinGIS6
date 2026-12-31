@@ -531,11 +531,24 @@ namespace mwg
         mutable bool _storedExtentDirty = false;
     };
 
+    const OGRFeatureDefn& detail::VectorLayerAccess::FeatureDefinition(
+        const VectorLayer& layer)
+    {
+        const OGRFeatureDefn* const definition =
+            layer._impl->_layer->GetLayerDefn();
+        if (definition == nullptr)
+        {
+            throw CoreError("Cannot read vector layer feature definition");
+        }
+        return *definition;
+    }
+
     std::int64_t detail::VectorLayerAccess::ForEachGeometry(
         const VectorLayer& layer,
-        const std::function<void(const OGRGeometry&)>& callback,
+        const std::function<void(OGRFeature&, const OGRGeometry&)>& callback,
         Extent* extent,
-        const Extent* spatialFilter)
+        const Extent* spatialFilter,
+        const bool readAttributes)
     {
         OGRLayer& ogrLayer = *layer._impl->_layer;
         GIntBig unfilteredFeatureCount = -1;
@@ -648,8 +661,12 @@ namespace mwg
             }
         }
 
-        const VectorLayer::Impl::IgnoredFields ignoredFields(
-            ogrLayer, layer._impl->_fields, false);
+        std::optional<VectorLayer::Impl::IgnoredFields> ignoredFields;
+        if (!readAttributes)
+        {
+            ignoredFields.emplace(
+                ogrLayer, layer._impl->_fields, false);
+        }
         ogrLayer.ResetReading();
         const ReadingReset readingReset{ogrLayer};
 
@@ -690,7 +707,7 @@ namespace mwg
                         ? computedExtent->Union(featureExtent)
                         : featureExtent;
                 }
-                callback(*geometry);
+                callback(*feature, *geometry);
             }
         }
         if (extent != nullptr)

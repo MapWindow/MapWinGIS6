@@ -241,6 +241,14 @@ state; hosts and renderers read from it.
   lives as long as any map layer or other owner uses it.
 - **Duplicates.** The same source layer may be added more than once; each
   addition is an independent map layer with its own identity and visibility.
+- **Categories.** Each `MapLayer` owns an ordered `CategoryCollection`.
+  Categories have layer-local stable `CategoryId` values, names, complete
+  `LayerDrawingOptions` snapshots, enabled state, and compiled OGR WHERE
+  expressions. `Map` is the only mutation boundary. It validates and compiles
+  a change before committing it and publishes `CategoriesChanged` only after
+  a successful mutation. Collection position is evaluation priority and the
+  first enabled match wins. Duplicate names are allowed; position and name do
+  not identify a category.
 - **Visibility.** Layers are visible when added. `Map::SetLayerVisible`
   changes visibility. Hidden layers are excluded from
   `GetExtent(ExtentScope::VisibleLayers)`, the default and the extent used for
@@ -556,10 +564,31 @@ runtime. Core validates the request, updates the layer and MapView caches
 without rereading geometry, then raises `LayerStyleChanged` at DISPID 9. The
 managed layer control consumes that event and fetches only the changed style.
 
+Map-layer categories use complete drawing-option snapshots and do not inherit
+partial fields from the layer default. Category expressions are OGR
+feature-query WHERE expressions, compiled once against the source feature
+definition and evaluated without changing the layer's active attribute filter.
+They support typed field comparisons, logical `AND`, `OR`, and `NOT`,
+parentheses, and null tests such as `IS NULL` and `IS NOT NULL`. String and
+numeric equality/inequality and ordered numeric comparisons use OGR semantics.
+Datasource `SELECT` statements, subqueries, and driver-specific SQL are not
+part of this expression contract. Missing fields and invalid syntax fail at
+assignment with `CoreError`; they are not treated as non-matching rules.
+
+`VectorRenderScene` separates category resolution from rendering. Its compact
+`styles` table stores distinct complete drawing options, with the layer default
+at index 0, and each `FeatureGeometryRanges` entry stores one `styleIndex`.
+All geometry from multipart geometries and geometry collections therefore uses
+the source feature's single resolved style without duplicating coordinates.
+Features with null or empty geometry do not add a feature range. No enabled
+category match means the default layer style. Standalone vector scenes use the
+default-constructed drawing options. Renderers will consume this resolved data;
+they do not compile or evaluate category expressions.
+
 Point symbols keep a device-pixel size while navigating. Their fill, outline,
 diameter, outline width, visibility, and transparency are included in the
 layer-owned options, although editing advanced symbols and per-feature styles
-remains outside the current contract. Scene preparation supports
+through ActiveX remains outside the current contract. Scene preparation supports
 Point, LineString, Polygon, their multi-part forms, curved line and polygon
 families, and supported geometry collection members; ActiveX loads and draws
 point, polyline, and polygon layers.

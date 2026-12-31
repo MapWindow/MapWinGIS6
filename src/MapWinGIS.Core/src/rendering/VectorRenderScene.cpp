@@ -5,13 +5,14 @@
  * @brief Builds owned vector geometry and optional polygon fill meshes.
  *
  * Reads vector geometries sequentially and copies supported point, polyline,
- * and polygon coordinates into owned scene data before releasing each feature.
- * Triangulation is a separate, opt-in preparation step after source
- * geometry conversion. Unsupported or degenerate parts are skipped and
- * counted rather than failing the layer.
+ * and polygon coordinates into owned scene data, resolving feature styles
+ * before releasing each OGR feature. Triangulation is a separate, opt-in
+ * preparation step after source geometry conversion. Unsupported or
+ * degenerate parts are skipped and counted rather than failing the layer.
  */
 #include "mapwingis/rendering/VectorRenderScene.h"
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -23,6 +24,7 @@
 #include "mapwingis/diagnostics/PerformanceDiagnostics.h"
 #include "mapwingis/vector/VectorDataset.h"
 
+#include "internal/CategoryCollectionAccess.h"
 #include "internal/VectorLayerAccess.h"
 #include "internal/VectorRenderSceneBuilder.h"
 #include "mapwingis/rendering/PolygonTriangulation.h"
@@ -432,11 +434,22 @@ namespace mwg::rendering
         const VectorLayer& layer,
         const VectorRenderSceneOptions& options)
     {
+        return BuildVectorRenderScene(
+            layer, options, LayerDrawingOptions{}, nullptr);
+    }
+
+    VectorRenderScene detail::BuildVectorRenderScene(
+        const VectorLayer& layer,
+        const VectorRenderSceneOptions& options,
+        const LayerDrawingOptions& defaultDrawingOptions,
+        const CategoryCollection* categories)
+    {
         const diagnostics::PerformanceScope scope(
             diagnostics::PerformanceOperation::SceneBuild);
         detail::ValidateVectorRenderSceneOptions(options);
 
         VectorRenderScene scene;
+        scene.styles.front() = defaultDrawingOptions;
         const bool supportsFastExtent =
             mwg::detail::VectorLayerAccess::HasFastExtent(layer);
         const bool hasFastExtent =
@@ -448,21 +461,45 @@ namespace mwg::rendering
         GeometryBuilder builder(scene);
         scene.sourceFeatureCount = mwg::detail::VectorLayerAccess::ForEachGeometry(
             layer,
-            [&builder, &scene](const OGRGeometry& geometry)
+            [&builder, &scene, categories](OGRFeature& feature,
+                                           const OGRGeometry& geometry)
             {
                 const diagnostics::PerformanceScope conversionScope(
                     diagnostics::PerformanceOperation::GeometryConversion);
                 const std::size_t pointOffset = scene.points.size();
                 const std::size_t polylineOffset = scene.polylines.size();
                 const std::size_t polygonOffset = scene.polygons.size();
+                const LayerDrawingOptions* resolvedStyle = &scene.styles.front();
+                if (categories != nullptr)
+                {
+                    if (const Category* category =
+                            mwg::detail::CategoryCollectionAccess::Resolve(
+                                *categories, feature);
+                        category != nullptr)
+                    {
+                        resolvedStyle = &category->DrawingOptions();
+                    }
+                }
+                const auto existing = std::find(
+                    scene.styles.begin(), scene.styles.end(), *resolvedStyle);
+                const std::size_t styleIndex = existing == scene.styles.end()
+                    ? scene.styles.size()
+                    : static_cast<std::size_t>(
+                        existing - scene.styles.begin());
+                if (existing == scene.styles.end())
+                {
+                    scene.styles.push_back(*resolvedStyle);
+                }
                 builder.AppendGeometry(geometry);
                 scene.features.push_back({
                     {pointOffset, scene.points.size() - pointOffset},
                     {polylineOffset, scene.polylines.size() - polylineOffset},
-                    {polygonOffset, scene.polygons.size() - polygonOffset}});
+                    {polygonOffset, scene.polygons.size() - polygonOffset},
+                    styleIndex});
             },
             hasFastExtent ? nullptr : &scene.extent,
-            options.spatialFilter ? &*options.spatialFilter : nullptr);
+            options.spatialFilter ? &*options.spatialFilter : nullptr,
+            categories != nullptr && categories->Count() > 0);
 
         if (!scene.extent.IsValid())
         {

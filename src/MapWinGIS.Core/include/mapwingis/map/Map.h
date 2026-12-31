@@ -5,8 +5,9 @@
  * @brief Declares the map model: an ordered collection of map layers.
  *
  * The map owns its layer collection and map-level layer state, such as
- * visibility, coordinate reference system, drawing options, and calculated
- * extents. It holds no windowing, COM, or rendering-backend state.
+ * visibility, coordinate reference system, drawing options, feature
+ * categories, and calculated extents. It holds no windowing, COM, or
+ * rendering-backend state.
  *
  * Source coordinates remain immutable. A map layer can optionally assign a
  * display projection so its scene and extent are transformed without changing
@@ -25,6 +26,7 @@
 #include "mapwingis/core/Extent.h"
 #include "mapwingis/projection/Projection.h"
 #include "mapwingis/rendering/LayerDrawingOptions.h"
+#include "mapwingis/symbology/Category.h"
 
 namespace mwg
 {
@@ -66,6 +68,7 @@ namespace mwg
         NameChanged,
         Cleared,
         DrawingOptionsChanged,
+        CategoriesChanged,
     };
 
     /// Describes a layer change raised after the map has committed it.
@@ -74,7 +77,8 @@ namespace mwg
     /// positions, VisibilityChanged uses visible, and the other types do not
     /// use those fields. Positions are 0-based and position 0 is the bottom
     /// layer. DrawingOptionsChanged is raised after the layer owns the new
-    /// snapshot.
+    /// snapshot. CategoriesChanged is raised after one successful category
+    /// collection mutation.
     struct MapLayerChange
     {
         MapLayerChangeType type;
@@ -127,6 +131,10 @@ namespace mwg
         /// unstyled polygon layers and copied into later render scenes.
         [[nodiscard]] const LayerDrawingOptions& DrawingOptions() const noexcept;
 
+        /// Ordered feature categories. External access is read-only; mutate
+        /// categories through Map.
+        [[nodiscard]] const CategoryCollection& Categories() const noexcept;
+
         /// Explicit display projection, or std::nullopt when the source CRS
         /// is used. Reprojection is display-only; editing remains in source
         /// coordinates.
@@ -142,6 +150,21 @@ namespace mwg
 
     private:
         friend class Map;
+
+        CategoryId AddCategory(
+            std::string name,
+            std::string expression,
+            const LayerDrawingOptions& drawingOptions,
+            bool isEnabled);
+        bool RemoveCategory(CategoryId id) noexcept;
+        bool ClearCategories() noexcept;
+        bool MoveCategory(CategoryId id, int newPosition);
+        bool SetCategoryName(CategoryId id, std::string name);
+        bool SetCategoryExpression(CategoryId id, std::string expression);
+        bool SetCategoryDrawingOptions(
+            CategoryId id,
+            const LayerDrawingOptions& drawingOptions);
+        bool SetCategoryEnabled(CategoryId id, bool isEnabled) noexcept;
 
         class Impl;
         explicit MapLayer(std::unique_ptr<Impl> impl);
@@ -253,6 +276,67 @@ namespace mwg
         bool SetLayerDrawingOptions(
             LayerId id,
             const LayerDrawingOptions& drawingOptions);
+
+        /// Adds a category on top of the layer's category priority order.
+        /// Returns std::nullopt for an unknown layer.
+        /// \throws InvalidArgument when the name is empty or drawing options
+        ///         contain invalid dimensions.
+        /// \throws CoreError when the expression does not compile or the
+        ///         layer's category identity space is exhausted.
+        [[nodiscard]] std::optional<CategoryId> AddCategory(
+            LayerId layerId,
+            std::string name,
+            std::string expression,
+            const LayerDrawingOptions& drawingOptions = LayerDrawingOptions{},
+            bool isEnabled = true);
+
+        /// Removes one category. Returns false for an unknown layer or
+        /// category.
+        bool RemoveCategory(LayerId layerId, CategoryId categoryId) noexcept;
+
+        /// Removes all categories from one layer. Returns false for an unknown
+        /// layer or a layer with no categories.
+        bool ClearCategories(LayerId layerId) noexcept;
+
+        /// Moves a category to a 0-based priority position. Position 0 is
+        /// evaluated first. Returns false for an unknown layer or category,
+        /// or a same-position move.
+        /// \throws InvalidArgument when newPosition is out of range.
+        bool MoveCategory(
+            LayerId layerId,
+            CategoryId categoryId,
+            int newPosition);
+
+        /// Renames a category. Duplicate names are allowed.
+        /// Returns false for an unknown layer/category or an unchanged name.
+        /// \throws InvalidArgument when name is empty.
+        bool SetCategoryName(
+            LayerId layerId,
+            CategoryId categoryId,
+            std::string name);
+
+        /// Replaces and compiles a category expression before committing it.
+        /// Returns false for an unknown layer/category or unchanged expression.
+        /// \throws CoreError when the expression does not compile.
+        bool SetCategoryExpression(
+            LayerId layerId,
+            CategoryId categoryId,
+            std::string expression);
+
+        /// Replaces one category's complete drawing-options snapshot.
+        /// Returns false for an unknown layer/category or unchanged options.
+        /// \throws InvalidArgument when options contain invalid dimensions.
+        bool SetCategoryDrawingOptions(
+            LayerId layerId,
+            CategoryId categoryId,
+            const LayerDrawingOptions& drawingOptions);
+
+        /// Enables or disables a category. Returns false for an unknown
+        /// layer/category or an unchanged enabled state.
+        bool SetCategoryEnabled(
+            LayerId layerId,
+            CategoryId categoryId,
+            bool isEnabled) noexcept;
 
         /// Adds an observer and returns its subscription identity.
         /// Notifications run synchronously on the mutating thread after one

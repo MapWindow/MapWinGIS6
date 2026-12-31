@@ -14,6 +14,7 @@ set(MWG_CORE_TEST_HEADERS
 )
 
 set(MWG_CORE_TEST_SOURCES
+    CategoryTests.cpp
     GdalAlgorithmRunnerTests.cpp
     GdalEnvironmentTests.cpp
     GdalModernCapabilitiesTests.cpp
@@ -59,6 +60,8 @@ if("full-drivers" IN_LIST VCPKG_MANIFEST_FEATURES)
 endif()
 
 mwg_apply_common_options(MapWinGIS.Core.Tests)
+target_include_directories(MapWinGIS.Core.Tests PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/MapWinGIS.Core/src")
 target_link_options(MapWinGIS.Core.Tests PRIVATE /SUBSYSTEM:CONSOLE)
 set_target_properties(MapWinGIS.Core.Tests PROPERTIES FOLDER "tests")
 

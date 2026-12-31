@@ -2,7 +2,7 @@
 
 /**
  * @file Map.cpp
- * @brief Implements the map model, stable layer styles, and extent aggregation.
+ * @brief Implements the map model, layer styles, categories, and extents.
  */
 #include "mapwingis/map/Map.h"
 
@@ -15,6 +15,8 @@
 #include <utility>
 #include <vector>
 
+#include "internal/CategoryCollectionAccess.h"
+#include "internal/LayerDrawingOptionsValidation.h"
 #include "mapwingis/core/Error.h"
 #include "mapwingis/gdal/GdalEnvironment.h"
 #include "mapwingis/vector/VectorDataset.h"
@@ -82,17 +84,6 @@ namespace mwg
             return {channel(red), channel(green), channel(blue)};
         }
 
-        void ValidateDrawingOptions(const LayerDrawingOptions& options)
-        {
-            if (options.outlineWidth < 0 ||
-                options.lineWidth < 0 ||
-                options.pointDiameter < 1 ||
-                options.pointDiameter >= std::numeric_limits<int>::max() ||
-                options.pointOutlineWidth < 0)
-            {
-                throw InvalidArgument("Layer drawing-option dimensions are out of range");
-            }
-        }
     }
 
     class MapLayer::Impl
@@ -108,7 +99,8 @@ namespace mwg
               _source(&_dataset->Layer(sourceLayerIndex)),
               _sourceLayerIndex(sourceLayerIndex),
               _name(_source->Name()),
-              _drawingOptions(std::move(drawingOptions))
+              _drawingOptions(std::move(drawingOptions)),
+              _categories(detail::CategoryCollectionAccess::Create(*_source))
         {
         }
 
@@ -119,6 +111,7 @@ namespace mwg
         bool _visible = true;
         std::string _name;
         LayerDrawingOptions _drawingOptions;
+        std::unique_ptr<CategoryCollection> _categories;
         std::optional<mwg::Projection> _displayProjection;
     };
 
@@ -162,6 +155,71 @@ namespace mwg
     const LayerDrawingOptions& MapLayer::DrawingOptions() const noexcept
     {
         return _impl->_drawingOptions;
+    }
+
+    const CategoryCollection& MapLayer::Categories() const noexcept
+    {
+        return *_impl->_categories;
+    }
+
+    CategoryId MapLayer::AddCategory(
+        std::string name,
+        std::string expression,
+        const LayerDrawingOptions& drawingOptions,
+        const bool isEnabled)
+    {
+        return _impl->_categories->Add(
+            std::move(name),
+            std::move(expression),
+            drawingOptions,
+            isEnabled);
+    }
+
+    bool MapLayer::RemoveCategory(const CategoryId id) noexcept
+    {
+        return _impl->_categories->Remove(id);
+    }
+
+    bool MapLayer::ClearCategories() noexcept
+    {
+        return _impl->_categories->Clear();
+    }
+
+    bool MapLayer::MoveCategory(
+        const CategoryId id,
+        const int newPosition)
+    {
+        return _impl->_categories->Move(id, newPosition);
+    }
+
+    bool MapLayer::SetCategoryName(
+        const CategoryId id,
+        std::string name)
+    {
+        return _impl->_categories->SetName(id, std::move(name));
+    }
+
+    bool MapLayer::SetCategoryExpression(
+        const CategoryId id,
+        std::string expression)
+    {
+        return _impl->_categories->SetExpression(
+            id,
+            std::move(expression));
+    }
+
+    bool MapLayer::SetCategoryDrawingOptions(
+        const CategoryId id,
+        const LayerDrawingOptions& drawingOptions)
+    {
+        return _impl->_categories->SetDrawingOptions(id, drawingOptions);
+    }
+
+    bool MapLayer::SetCategoryEnabled(
+        const CategoryId id,
+        const bool isEnabled) noexcept
+    {
+        return _impl->_categories->SetEnabled(id, isEnabled);
     }
 
     const std::optional<mwg::Projection>& MapLayer::DisplayProjection() const noexcept
@@ -351,7 +409,7 @@ namespace mwg
         const int layerIndex,
         const LayerDrawingOptions& drawingOptions)
     {
-        ValidateDrawingOptions(drawingOptions);
+        detail::ValidateDrawingOptions(drawingOptions);
         if (dataset == nullptr)
         {
             throw InvalidArgument("Cannot add a layer without a dataset");
@@ -563,7 +621,7 @@ namespace mwg
         {
             return false;
         }
-        ValidateDrawingOptions(drawingOptions);
+        detail::ValidateDrawingOptions(drawingOptions);
         if ((*layer)->_impl->_drawingOptions == drawingOptions)
         {
             return false;
@@ -571,6 +629,139 @@ namespace mwg
 
         (*layer)->_impl->_drawingOptions = drawingOptions;
         _impl->Notify({MapLayerChangeType::DrawingOptionsChanged, id});
+        return true;
+    }
+
+    std::optional<CategoryId> Map::AddCategory(
+        const LayerId layerId,
+        std::string name,
+        std::string expression,
+        const LayerDrawingOptions& drawingOptions,
+        const bool isEnabled)
+    {
+        const auto layer = _impl->Find(layerId);
+        if (layer == _impl->_layers.end())
+        {
+            return std::nullopt;
+        }
+        const CategoryId id = (*layer)->AddCategory(
+            std::move(name),
+            std::move(expression),
+            drawingOptions,
+            isEnabled);
+        _impl->Notify({MapLayerChangeType::CategoriesChanged, layerId});
+        return id;
+    }
+
+    bool Map::RemoveCategory(
+        const LayerId layerId,
+        const CategoryId categoryId) noexcept
+    {
+        const auto layer = _impl->Find(layerId);
+        if (layer == _impl->_layers.end() ||
+            !(*layer)->RemoveCategory(categoryId))
+        {
+            return false;
+        }
+        _impl->Notify({MapLayerChangeType::CategoriesChanged, layerId});
+        return true;
+    }
+
+    bool Map::ClearCategories(const LayerId layerId) noexcept
+    {
+        const auto layer = _impl->Find(layerId);
+        if (layer == _impl->_layers.end() ||
+            !(*layer)->ClearCategories())
+        {
+            return false;
+        }
+        _impl->Notify({MapLayerChangeType::CategoriesChanged, layerId});
+        return true;
+    }
+
+    bool Map::MoveCategory(
+        const LayerId layerId,
+        const CategoryId categoryId,
+        const int newPosition)
+    {
+        const auto layer = _impl->Find(layerId);
+        if (layer == _impl->_layers.end())
+        {
+            return false;
+        }
+        if (!(*layer)->MoveCategory(categoryId, newPosition))
+        {
+            return false;
+        }
+        _impl->Notify({MapLayerChangeType::CategoriesChanged, layerId});
+        return true;
+    }
+
+    bool Map::SetCategoryName(
+        const LayerId layerId,
+        const CategoryId categoryId,
+        std::string name)
+    {
+        const auto layer = _impl->Find(layerId);
+        if (layer == _impl->_layers.end() ||
+            !(*layer)->SetCategoryName(
+                categoryId,
+                std::move(name)))
+        {
+            return false;
+        }
+        _impl->Notify({MapLayerChangeType::CategoriesChanged, layerId});
+        return true;
+    }
+
+    bool Map::SetCategoryExpression(
+        const LayerId layerId,
+        const CategoryId categoryId,
+        std::string expression)
+    {
+        const auto layer = _impl->Find(layerId);
+        if (layer == _impl->_layers.end() ||
+            !(*layer)->SetCategoryExpression(
+                categoryId,
+                std::move(expression)))
+        {
+            return false;
+        }
+        _impl->Notify({MapLayerChangeType::CategoriesChanged, layerId});
+        return true;
+    }
+
+    bool Map::SetCategoryDrawingOptions(
+        const LayerId layerId,
+        const CategoryId categoryId,
+        const LayerDrawingOptions& drawingOptions)
+    {
+        const auto layer = _impl->Find(layerId);
+        if (layer == _impl->_layers.end() ||
+            !(*layer)->SetCategoryDrawingOptions(
+                categoryId,
+                drawingOptions))
+        {
+            return false;
+        }
+        _impl->Notify({MapLayerChangeType::CategoriesChanged, layerId});
+        return true;
+    }
+
+    bool Map::SetCategoryEnabled(
+        const LayerId layerId,
+        const CategoryId categoryId,
+        const bool isEnabled) noexcept
+    {
+        const auto layer = _impl->Find(layerId);
+        if (layer == _impl->_layers.end() ||
+            !(*layer)->SetCategoryEnabled(
+                categoryId,
+                isEnabled))
+        {
+            return false;
+        }
+        _impl->Notify({MapLayerChangeType::CategoriesChanged, layerId});
         return true;
     }
 

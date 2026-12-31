@@ -41,6 +41,13 @@ with the programmatic navigation and asynchronous vector loading.
 The control also supports left-button drag panning and cursor-anchored
 mouse-wheel zoom. Resizing keeps the current map center and resolution.
 
+Core map layers also own ordered feature categories. Each category has a
+stable ID, OGR WHERE expression, complete drawing-style snapshot, and enabled
+state. Scene construction evaluates enabled expressions in priority order and
+stores deduplicated per-feature styles for the rendering backends. This Core
+classification API is available now; ActiveX exposure and renderer consumption
+are separate follow-up work.
+
 Core tile infrastructure is available for provider metadata, Web Mercator XYZ
 and TMS matrix calculations, asynchronous WinHTTP downloading, decoded-image
 LRU caching, and persistent SQLite caching. The standard OpenStreetMap provider

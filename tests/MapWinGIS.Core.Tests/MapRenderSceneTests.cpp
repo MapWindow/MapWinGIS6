@@ -4,8 +4,8 @@
  * @file MapRenderSceneTests.cpp
  * @brief Tests render-scene creation for all layers of a map.
  *
- * Verifies drawing order, visibility, skipped layers, per-layer failure
- * isolation, and that the scene is an owned snapshot of the map.
+ * Verifies drawing order, visibility, style metadata, skipped layers,
+ * per-layer failure isolation, and that the scene is an owned map snapshot.
  */
 #include <gtest/gtest.h>
 
@@ -222,6 +222,13 @@ TEST_F(MapRenderSceneTest, ContainsEveryVisibleLayerInDrawingOrder)
     for (const rendering::LayerRenderScene& layer : scene.layers)
     {
         EXPECT_TRUE(layer.scene->fillMeshes.empty());
+        ASSERT_EQ(layer.scene->styles.size(), 1U);
+        EXPECT_EQ(layer.scene->styles[0], layer.drawingOptions);
+        for (const rendering::FeatureGeometryRanges& feature :
+             layer.scene->features)
+        {
+            EXPECT_EQ(feature.styleIndex, 0U);
+        }
     }
 }
 

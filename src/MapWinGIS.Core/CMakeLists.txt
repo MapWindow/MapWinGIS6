@@ -31,6 +31,7 @@ set(MWG_CORE_PUBLIC_HEADERS
     include/mapwingis/rendering/PolygonTriangulation.h
     include/mapwingis/rendering/TileRenderScene.h
     include/mapwingis/rendering/VectorRenderScene.h
+    include/mapwingis/symbology/Category.h
     include/mapwingis/tiles/TileCache.h
     include/mapwingis/tiles/TileLayer.h
     include/mapwingis/tiles/TileManager.h
@@ -44,6 +45,8 @@ set(MWG_CORE_PRIVATE_HEADERS
     src/internal/GdalDiagnosticDispatch.h
     src/internal/GdalExecution.h
     src/internal/GdalProgressAdapterAccess.h
+    src/internal/CategoryCollectionAccess.h
+    src/internal/LayerDrawingOptionsValidation.h
     src/internal/Utf8.h
     src/internal/VectorLayerAccess.h
     src/internal/VectorRenderSceneBuilder.h
@@ -61,6 +64,7 @@ set(MWG_CORE_SOURCES
     src/map/Map.cpp
     src/map/MapView.cpp
     src/map/Viewport.cpp
+    src/symbology/Category.cpp
     src/projection/Projection.cpp
     src/rendering/MapRenderScene.cpp
     src/rendering/PolygonTriangulation.cpp

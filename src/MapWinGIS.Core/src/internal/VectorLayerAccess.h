@@ -2,10 +2,10 @@
 
 /**
  * @file VectorLayerAccess.h
- * @brief Declares private sequential access to vector layer geometries.
+ * @brief Declares private OGR access for vector definitions and geometries.
  *
- * Gives Core algorithms direct OGR geometry access without exposing GDAL
- * types through the public VectorLayer API.
+ * Gives Core algorithms direct non-owning access to each OGR feature and its
+ * geometry without exposing GDAL types through the public VectorLayer API.
  */
 #pragma once
 
@@ -20,14 +20,22 @@ namespace mwg::detail
 {
     struct VectorLayerAccess final
     {
+        /// Feature definition used by category expression compilation.
+        [[nodiscard]] static const OGRFeatureDefn& FeatureDefinition(
+            const VectorLayer& layer);
+
         /// Returns the exact number of features, including absent geometries.
         /// When extent is supplied, computes and caches exact bounds in the
-        /// same traversal. Neither cached result changes after a failed scan.
+        /// same traversal. The feature and geometry are non-owning and valid
+        /// only during callback invocation. Neither cached result changes
+        /// after a failed scan. Attributes are ignored for geometry-only
+        /// callbacks unless readAttributes is true.
         static std::int64_t ForEachGeometry(
             const VectorLayer& layer,
-            const std::function<void(const OGRGeometry&)>& callback,
+            const std::function<void(OGRFeature&, const OGRGeometry&)>& callback,
             Extent* extent = nullptr,
-            const Extent* spatialFilter = nullptr);
+            const Extent* spatialFilter = nullptr,
+            bool readAttributes = false);
 
         /// Whether the source driver can return an extent without scanning
         /// every feature.

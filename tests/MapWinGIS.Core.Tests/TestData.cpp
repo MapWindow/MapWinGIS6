@@ -516,6 +516,58 @@ namespace mwg::test
         return path;
     }
 
+    std::filesystem::path MakeWktGeometryDataset(
+        const std::filesystem::path& directory,
+        const std::string& fileName,
+        const int geometryType,
+        const char* const geometryWkt)
+    {
+        GdalEnvironment::Initialize();
+        const std::filesystem::path path = directory / fileName;
+        GDALDriver* const driver =
+            GetGDALDriverManager()->GetDriverByName("GPKG");
+        if (driver == nullptr)
+        {
+            throw std::runtime_error("GeoPackage driver is not available");
+        }
+        GDALDatasetUniquePtr output(driver->Create(
+            ToUtf8(path).c_str(), 0, 0, 0, GDT_Unknown, nullptr));
+        if (output == nullptr)
+        {
+            throw std::runtime_error("Cannot create WKT geometry dataset");
+        }
+
+        OGRLayer* const layer =
+            output->CreateLayer(
+                "geometry",
+                nullptr,
+                static_cast<OGRwkbGeometryType>(geometryType),
+                nullptr);
+        if (layer == nullptr)
+        {
+            throw std::runtime_error("Cannot create WKT geometry layer");
+        }
+        const char* cursor = geometryWkt;
+        OGRGeometry* geometry = nullptr;
+        if (OGRGeometryFactory::createFromWkt(
+                &cursor, nullptr, &geometry) != OGRERR_NONE ||
+            geometry == nullptr)
+        {
+            throw std::runtime_error("Cannot parse WKT geometry");
+        }
+        OGRFeatureUniquePtr feature(
+            OGRFeature::CreateFeature(layer->GetLayerDefn()));
+        const OGRErr result = feature->SetGeometry(geometry);
+        OGRGeometryFactory::destroyGeometry(geometry);
+        if (result != OGRERR_NONE ||
+            layer->CreateFeature(feature.get()) != OGRERR_NONE)
+        {
+            throw std::runtime_error("Cannot write WKT geometry feature");
+        }
+        output.reset();
+        return path;
+    }
+
     void SetGeoPackageSrsId(const std::filesystem::path& path, const int srsId)
     {
         const GDALDatasetUniquePtr dataset(GDALDataset::Open(

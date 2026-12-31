@@ -6,8 +6,8 @@
  *
  * Stores scene coordinates and multipart ranges in flat buffers. Borrowed
  * views let renderers read them without per-geometry allocations. Feature
- * ranges associate the stored geometry with its source feature. Fill meshes
- * are prepared only when explicitly requested.
+ * ranges associate the stored geometry and resolved drawing style with each
+ * source feature. Fill meshes are prepared only when explicitly requested.
  */
 #pragma once
 
@@ -20,6 +20,7 @@
 
 #include "mapwingis/core/Api.h"
 #include "mapwingis/core/Extent.h"
+#include "mapwingis/rendering/LayerDrawingOptions.h"
 
 namespace mwg
 {
@@ -200,6 +201,9 @@ namespace mwg
             GeometryRange points;
             GeometryRange polylines;
             GeometryRange polygons;
+            /// Index into VectorRenderScene::styles. Every feature entry has
+            /// a valid index.
+            std::size_t styleIndex = 0;
         };
 
         /// Owned point, polyline, and polygon geometry with source feature ranges.
@@ -219,8 +223,12 @@ namespace mwg
             std::vector<std::optional<TriangleMesh>> fillMeshes;
             std::vector<Point> points;
             PolylineBuffer polylines;
+            /// Distinct drawing options used by the scene. The first entry is
+            /// the layer's default style and is always present.
+            std::vector<LayerDrawingOptions> styles{LayerDrawingOptions{}};
             /// One entry per non-empty source geometry visited while building
             /// the scene. Null and empty source geometries do not add entries.
+            /// Entries follow source-feature order and retain one resolved style.
             std::vector<FeatureGeometryRanges> features;
 
             [[nodiscard]] bool Empty() const noexcept
