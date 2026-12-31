@@ -187,6 +187,51 @@ public sealed class LayerControlTests
     }
 
     [STATestMethod]
+    public void PointIconsFollowPointStyleRatherThanPolygonVisibility()
+    {
+        var hiddenFill = DrawingOptions(
+            Color.FromArgb(0, 255, 0),
+            0,
+            Color.FromArgb(0, 0, 255),
+            0,
+            fillVisible: false,
+            pointDiameter: 12,
+            pointOutlineWidth: 2);
+        var transparentOutline = DrawingOptions(
+            Color.FromArgb(0, 255, 0),
+            0,
+            Color.FromArgb(0, 0, 255),
+            255,
+            pointDiameter: 12,
+            pointOutlineWidth: 3);
+        var hiddenOutline = DrawingOptions(
+            Color.FromArgb(0, 255, 0),
+            0,
+            Color.FromArgb(0, 0, 255),
+            0,
+            outlineVisible: false,
+            pointDiameter: 12,
+            pointOutlineWidth: 2);
+        var map = new FakeLayerMapAdapter(
+            Layer(1, "Hidden fill", 0, geometryType: 1, drawingOptions: hiddenFill),
+            Layer(2, "Transparent outline", 1, geometryType: 1, drawingOptions: transparentOutline),
+            Layer(3, "Hidden outline", 2, geometryType: 1, drawingOptions: hiddenOutline));
+        using var control = new LayerControl();
+        control.AttachAdapterForTesting(map);
+
+        Assert.AreEqual(
+            hiddenFill.FillColor,
+            IconPixel(control, 1, 12, 12));
+        Assert.AreEqual(
+            transparentOutline.FillColor,
+            IconPixel(control, 2, 12, 12));
+        Assert.AreEqual(0, IconPixel(control, 2, 7, 12).A);
+        Assert.AreEqual(
+            hiddenOutline.OutlineColor,
+            IconPixel(control, 3, 7, 12));
+    }
+
+    [STATestMethod]
     public void LargePointStylesFitTheirOutlinesWithoutClippingMultipoints()
     {
         var style = DrawingOptions(
@@ -230,6 +275,37 @@ public sealed class LayerControlTests
         Assert.AreEqual(lineStyle.OutlineColor, IconPixel(control, 1, 12, 12));
         Assert.AreEqual(0, IconPixel(control, 1, 12, 4).A);
         Assert.AreEqual(polygonStyle.FillColor, IconPixel(control, 2, 12, 12));
+    }
+
+    [STATestMethod]
+    public void IconCacheIgnoresOptionsUnusedByGeometryKind()
+    {
+        var lineStyle = DrawingOptions(
+            Color.Green,
+            64,
+            Color.FromArgb(180, 40, 110),
+            0,
+            lineWidth: 4);
+        var changedUnusedOptions = lineStyle with
+        {
+            FillColor = Color.Magenta,
+            FillTransparency = 255,
+            FillVisible = false,
+            OutlineWidth = 100,
+            OutlineVisible = false,
+            PointDiameter = 100,
+            PointOutlineWidth = 20,
+            PointVisible = false
+        };
+        var map = new FakeLayerMapAdapter(
+            Layer(1, "Line 1", 0, geometryType: 3, drawingOptions: lineStyle),
+            Layer(2, "Line 2", 1, geometryType: 3, drawingOptions: changedUnusedOptions));
+        using var control = new LayerControl();
+        control.AttachAdapterForTesting(map);
+
+        Assert.AreEqual(
+            control.ItemImageIndexForTesting(1),
+            control.ItemImageIndexForTesting(2));
     }
 
     [STATestMethod]
@@ -658,15 +734,17 @@ public sealed class LayerControlTests
         int outlineWidth = 1,
         int lineWidth = 1,
         int pointDiameter = 6,
-        int pointOutlineWidth = 1) =>
+        int pointOutlineWidth = 1,
+        bool fillVisible = true,
+        bool outlineVisible = true) =>
         new(
             fillColor,
             fillTransparency,
-            true,
+            fillVisible,
             outlineColor,
             outlineTransparency,
             outlineWidth,
-            true,
+            outlineVisible,
             lineWidth,
             true,
             pointDiameter,

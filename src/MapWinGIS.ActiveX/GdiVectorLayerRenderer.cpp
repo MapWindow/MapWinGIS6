@@ -1600,35 +1600,22 @@ namespace mwg::activex
         const int height = static_cast<int>(bounds.bottom - bounds.top);
         const double originX = static_cast<double>(bounds.left);
         const double originY = static_cast<double>(bounds.top);
-        int maximumStrokeWidth = 0;
-        for (const rendering::LayerRenderScene& layer : scene.layers)
-        {
-            const LayerDrawingOptions& options = layer.drawingOptions;
-            if (options.outlineVisible && options.outlineWidth > 0)
-            {
-                maximumStrokeWidth =
-                    std::max(maximumStrokeWidth, options.outlineWidth);
-            }
-            if (options.lineVisible && options.lineWidth > 0)
-            {
-                maximumStrokeWidth =
-                    std::max(maximumStrokeWidth, options.lineWidth);
-            }
-        }
         const RECT localBounds{0, 0, width, height};
-        const DeviceClipBounds coordinateClipBounds =
-            MakeDeviceClipBounds(localBounds, maximumStrokeWidth);
-        const DeviceClipBounds deviceCoordinateClipBounds =
-            MakeDeviceClipBounds(bounds, maximumStrokeWidth);
-        const DeviceClipBounds mapClipBounds = MakeMapClipBounds(
-            coordinateClipBounds, *transform, 0.0, 0.0);
-        const DeviceClipBounds deviceMapClipBounds = MakeMapClipBounds(
-            deviceCoordinateClipBounds, *transform, originX, originY);
+        const double viewportMargin =
+            static_cast<double>(std::max(width, height)) + 1.0;
+        const DeviceClipBounds viewportCoordinateClipBounds =
+            MakeDeviceClipBounds(localBounds);
+        const DeviceClipBounds viewportDeviceCoordinateClipBounds =
+            MakeDeviceClipBounds(bounds);
+        const DeviceClipBounds viewportMapClipBounds = MakeMapClipBounds(
+            viewportCoordinateClipBounds, *transform, 0.0, 0.0);
+        const DeviceClipBounds viewportDeviceMapClipBounds = MakeMapClipBounds(
+            viewportDeviceCoordinateClipBounds, *transform, originX, originY);
         if (width <= 0 || height <= 0 ||
-            coordinateClipBounds.minimumX > 0 ||
-            coordinateClipBounds.maximumX < width ||
-            coordinateClipBounds.minimumY > 0 ||
-            coordinateClipBounds.maximumY < height)
+            viewportCoordinateClipBounds.minimumX > 0 ||
+            viewportCoordinateClipBounds.maximumX < width ||
+            viewportCoordinateClipBounds.minimumY > 0 ||
+            viewportCoordinateClipBounds.maximumY < height)
         {
             return E_INVALIDARG;
         }
@@ -1649,6 +1636,39 @@ namespace mwg::activex
                 }
 
                 const LayerDrawingOptions& options = layer.drawingOptions;
+                int layerStrokeWidth = 0;
+                if (options.outlineVisible && options.outlineWidth > 0)
+                {
+                    layerStrokeWidth = options.outlineWidth;
+                }
+                if (options.lineVisible && options.lineWidth > layerStrokeWidth)
+                {
+                    layerStrokeWidth = options.lineWidth;
+                }
+                const bool needsExpandedClip =
+                    static_cast<double>(layerStrokeWidth) / 2.0 + 1.0 >
+                    viewportMargin;
+                const DeviceClipBounds coordinateClipBounds =
+                    needsExpandedClip
+                        ? MakeDeviceClipBounds(localBounds, layerStrokeWidth)
+                        : viewportCoordinateClipBounds;
+                const DeviceClipBounds deviceCoordinateClipBounds =
+                    needsExpandedClip
+                        ? MakeDeviceClipBounds(bounds, layerStrokeWidth)
+                        : viewportDeviceCoordinateClipBounds;
+                const DeviceClipBounds mapClipBounds =
+                    needsExpandedClip
+                        ? MakeMapClipBounds(
+                            coordinateClipBounds, *transform, 0.0, 0.0)
+                        : viewportMapClipBounds;
+                const DeviceClipBounds deviceMapClipBounds =
+                    needsExpandedClip
+                        ? MakeMapClipBounds(
+                            deviceCoordinateClipBounds,
+                            *transform,
+                            originX,
+                            originY)
+                        : viewportDeviceMapClipBounds;
                 const PointSymbolStyle resolvedPointStyle =
                     ResolvePointStyle(options, pointStyle);
                 if (resolvedPointStyle.visible &&

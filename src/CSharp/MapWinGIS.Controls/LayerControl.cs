@@ -782,18 +782,15 @@ public sealed class LayerControl : UserControl
 
         float requestedDiameter = Math.Max(1, options.PointDiameter) * scale;
         float diameter = Math.Min(requestedDiameter, maximumDiameter * scale);
-        bool hasVisibleOutline = options.OutlineVisible &&
-            options.OutlineTransparency < 255;
         float outlineWidth = Math.Clamp(
-            hasVisibleOutline
-                ? Math.Max(0, options.PointOutlineWidth) *
-                    scale *
-                    diameter /
-                    requestedDiameter
-                : 0,
+            Math.Max(0, options.PointOutlineWidth) *
+                scale *
+                diameter /
+                requestedDiameter,
             0,
             diameter / 2);
-        if (outlineWidth > 0)
+        if (outlineWidth > 0 &&
+            options.OutlineTransparency < 255)
         {
             using var pen = new Pen(
                 WithTransparency(options.OutlineColor, options.OutlineTransparency),
@@ -805,7 +802,6 @@ public sealed class LayerControl : UserControl
             ? diameter - 2 * outlineWidth
             : diameter;
         if (fillDiameter > 0 &&
-            options.FillVisible &&
             options.FillTransparency < 255)
         {
             using var brush = new SolidBrush(
@@ -847,16 +843,58 @@ public sealed class LayerControl : UserControl
             255 - Math.Clamp(transparency, 0, 255),
             color);
 
-    private static LayerIconKey IconKey(MapLayer layer) =>
-        new(NormalizeShapeIconKind(layer.GeometryType), IsSupportedGeometry(layer.GeometryType)
-            ? layer.DrawingOptions
-            : null);
+    private static LayerIconKey IconKey(MapLayer layer)
+    {
+        ShapeIconKind kind = NormalizeShapeIconKind(layer.GeometryType);
+        return new(
+            kind,
+            NormalizeIconDrawingOptions(kind, layer.DrawingOptions));
+    }
+
+    private static MapLayerDrawingOptions? NormalizeIconDrawingOptions(
+        ShapeIconKind kind,
+        MapLayerDrawingOptions? options)
+    {
+        if (options is null)
+        {
+            return null;
+        }
+
+        return kind switch
+        {
+            ShapeIconKind.Point or ShapeIconKind.MultiPoint => options with
+            {
+                FillVisible = true,
+                OutlineWidth = 0,
+                OutlineVisible = true,
+                LineWidth = 0,
+                LineVisible = false
+            },
+            ShapeIconKind.Line => options with
+            {
+                FillColor = default,
+                FillTransparency = 0,
+                FillVisible = false,
+                OutlineWidth = 0,
+                OutlineVisible = true,
+                PointDiameter = 0,
+                PointOutlineWidth = 0,
+                PointVisible = false
+            },
+            ShapeIconKind.Polygon => options with
+            {
+                LineWidth = 0,
+                LineVisible = false,
+                PointDiameter = 0,
+                PointOutlineWidth = 0,
+                PointVisible = false
+            },
+            _ => null
+        };
+    }
 
     private int LayerImageIndex(MapLayer layer) =>
         _iconIndexes[IconKey(layer)];
-
-    private static bool IsSupportedGeometry(int geometryType) =>
-        NormalizeShapeIconKind(geometryType) != ShapeIconKind.Unknown;
 
     private static ShapeIconKind NormalizeShapeIconKind(int geometryType)
     {
