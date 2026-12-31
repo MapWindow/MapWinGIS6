@@ -198,6 +198,22 @@ internal sealed class FakeLayerMapAdapter : ILayerMapAdapter
             layer.DrawingOptions));
     }
 
+    public void SetDrawingOptions(
+        long layerId,
+        MapLayerDrawingOptions drawingOptions)
+    {
+        Replace(layerId, layer => new MapLayer(
+            layer.Id,
+            layer.Name,
+            layer.Position,
+            layer.Visible,
+            layer.GeometryType,
+            layer.FeatureCount,
+            layer.SourcePath,
+            layer.Kind,
+            drawingOptions));
+    }
+
     public void RaiseLayersChanged()
     {
         _layersChanged?.Invoke(this, EventArgs.Empty);

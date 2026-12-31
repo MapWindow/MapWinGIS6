@@ -671,6 +671,41 @@ TEST_F(MapViewTest, SharedPreparedSceneIsStoredWithoutCopyAndOutlivesInvalidatio
     EXPECT_EQ(held->polygons.front().front().size(), 5U);
 }
 
+TEST_F(MapViewTest, PreparedLayersKeepExplicitDrawingOptionsInMapCacheAndScene)
+{
+    const auto dataset = OpenRectangles({{0.0, 0.0, 1.0, 1.0}});
+    const auto prepared = std::make_shared<const rendering::VectorRenderScene>(
+        rendering::CreateVectorRenderScene(*dataset));
+    const LayerDrawingOptions options{
+        .fillColor = {200, 90, 40},
+        .fillTransparency = 37,
+        .fillVisible = true,
+        .outlineColor = {70, 20, 10},
+        .outlineTransparency = 62,
+        .outlineWidth = 7,
+        .outlineVisible = true,
+        .lineWidth = 5,
+        .lineVisible = true,
+        .pointDiameter = 14,
+        .pointOutlineWidth = 3,
+        .pointVisible = true};
+
+    const LayerId id = _view.AddLayer(dataset, prepared, 0, options);
+    const MapLayer* mapLayer = _view.GetMap().FindLayer(id);
+    ASSERT_NE(mapLayer, nullptr);
+    EXPECT_EQ(mapLayer->DrawingOptions(), options);
+
+    const auto& firstScene = _view.Scene();
+    ASSERT_EQ(firstScene.layers.size(), 1U);
+    EXPECT_EQ(firstScene.layers.front().scene, prepared);
+    EXPECT_EQ(firstScene.layers.front().drawingOptions, options);
+
+    const auto& cachedScene = _view.Scene();
+    ASSERT_EQ(cachedScene.layers.size(), 1U);
+    EXPECT_EQ(cachedScene.layers.front().scene, prepared);
+    EXPECT_EQ(cachedScene.layers.front().drawingOptions, options);
+}
+
 TEST_F(MapViewTest, NullPreparedSceneIsRejectedBeforeTheMapChanges)
 {
     const auto dataset = OpenRectangles({{0.0, 0.0, 1.0, 1.0}});

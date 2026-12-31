@@ -68,7 +68,24 @@ corresponding commands. Standard WinForms properties such as `Font`,
 The COM control remains authoritative. The layer control refreshes from the
 automation API after add, remove, move, rename, visibility, and clear events.
 It suppresses UI feedback while applying a refresh, so one native operation
-does not cause a second operation.
+does not cause a second operation. Refreshes preserve selection by stable layer
+ID. Events are coalesced so repeated or concurrent notifications produce one
+snapshot refresh.
+
+## Style previews
+
+The list uses 24 logical-pixel, 32-bit icons that scale with the control DPI.
+Each supported icon is generated from the layer's current drawing options:
+polygon fill and outline, polyline color and width, or point fill, outline,
+diameter, and visibility. Transparency is represented as image alpha, using
+the same 0-255 convention as the rendering API. Unknown geometry types keep a
+neutral question-mark icon.
+
+The icon list is keyed by geometry family and drawing options. A refresh reuses
+unchanged bitmaps, replaces changed previews, and removes unused images, so the
+`ImageList` remains bounded by the styles currently displayed. The managed
+control does not keep a separate color configuration and does not change
+engine-owned symbology.
 
 COM layer events can arrive on the OCX's control thread or another thread.
 The internal adapter marshals them to the WinForms thread before it touches
@@ -81,5 +98,6 @@ The first release displays vector layers. Tile layers are managed outside the
 ordered Core map collection and are not shown. Unknown future layer or geometry
 types use a neutral icon and retain their numeric geometry value. Raster
 layers and layer groups remain out of scope until the engine exposes them. The
-drawing options are already available in the snapshot; this phase does not yet
-replace the static layer-control icons with style-derived previews.
+drawing options are already available in the snapshot. Hosts change symbology
+through the engine and ask the control to refresh; the layer control only
+previews the resulting snapshot.

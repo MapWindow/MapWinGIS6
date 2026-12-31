@@ -725,6 +725,36 @@ TEST(VectorLayerRenderer, GdiCompositesOverlappingTranslucentLinesInSceneOrder)
     ExpectColorNear(MapPixel(surface.Get(), viewport, 5.0, 5.0), expected);
 }
 
+TEST(VectorLayerRenderer, GdiKeepsVeryWideTranslucentStrokeVisibleAtViewportBoundary)
+{
+    BitmapSurface surface(80, 80);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 80, 80};
+    const COLORREF background = GetSysColor(COLOR_WINDOW);
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+
+    mwg::rendering::VectorRenderScene layer;
+    layer.extent = {-130.0, -100.0, -130.0, 100.0};
+    layer.sourceFeatureCount = 1;
+    const std::vector<mwg::rendering::Point> coordinates{
+        {-130.0, -100.0}, {-130.0, 100.0}};
+    const std::vector<std::size_t> partEnds{2};
+    layer.polylines.AppendParts(coordinates, partEnds);
+    auto scene = MakeMapScene({std::move(layer)});
+    scene.layers[0].drawingOptions.lineWidth = 200;
+    scene.layers[0].drawingOptions.outlineColor = {40, 120, 210};
+    scene.layers[0].drawingOptions.outlineTransparency = 128;
+    mwg::Viewport viewport(80, 80);
+    viewport.SetView({0.0, 0.0}, 1.0);
+
+    mwg::activex::GdiVectorLayerRenderer renderer;
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+
+    ExpectColorNear(
+        GetPixel(surface.Get(), 5, 40),
+        BlendOver(RGB(40, 120, 210), background, 128));
+}
+
 TEST(VectorLayerRenderer, GdiKeepsDefaultPointOutlineVisible)
 {
     BitmapSurface surface(120, 100);

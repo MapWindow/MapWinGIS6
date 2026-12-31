@@ -755,13 +755,21 @@ namespace mwg::activex
             double maximumY;
         };
 
-        [[nodiscard]] DeviceClipBounds MakeDeviceClipBounds(const RECT& bounds) noexcept
+        [[nodiscard]] DeviceClipBounds MakeDeviceClipBounds(
+            const RECT& bounds,
+            const int maximumStrokeWidth = 0) noexcept
         {
             const double left = static_cast<double>(bounds.left);
             const double right = static_cast<double>(bounds.right);
             const double top = static_cast<double>(bounds.top);
             const double bottom = static_cast<double>(bounds.bottom);
-            const double margin = std::max(right - left, bottom - top) + 1.0;
+            const double viewportMargin =
+                std::max(right - left, bottom - top) + 1.0;
+            const double strokeMargin = maximumStrokeWidth > 0
+                ? static_cast<double>(maximumStrokeWidth) / 2.0 + 1.0
+                : 0.0;
+            const double margin =
+                std::max(viewportMargin, strokeMargin);
             return {
                 std::max(-kMaximumGdiCoordinate, left - margin),
                 std::min(kMaximumGdiCoordinate, right + margin),
@@ -1592,11 +1600,26 @@ namespace mwg::activex
         const int height = static_cast<int>(bounds.bottom - bounds.top);
         const double originX = static_cast<double>(bounds.left);
         const double originY = static_cast<double>(bounds.top);
+        int maximumStrokeWidth = 0;
+        for (const rendering::LayerRenderScene& layer : scene.layers)
+        {
+            const LayerDrawingOptions& options = layer.drawingOptions;
+            if (options.outlineVisible && options.outlineWidth > 0)
+            {
+                maximumStrokeWidth =
+                    std::max(maximumStrokeWidth, options.outlineWidth);
+            }
+            if (options.lineVisible && options.lineWidth > 0)
+            {
+                maximumStrokeWidth =
+                    std::max(maximumStrokeWidth, options.lineWidth);
+            }
+        }
         const RECT localBounds{0, 0, width, height};
         const DeviceClipBounds coordinateClipBounds =
-            MakeDeviceClipBounds(localBounds);
+            MakeDeviceClipBounds(localBounds, maximumStrokeWidth);
         const DeviceClipBounds deviceCoordinateClipBounds =
-            MakeDeviceClipBounds(bounds);
+            MakeDeviceClipBounds(bounds, maximumStrokeWidth);
         const DeviceClipBounds mapClipBounds = MakeMapClipBounds(
             coordinateClipBounds, *transform, 0.0, 0.0);
         const DeviceClipBounds deviceMapClipBounds = MakeMapClipBounds(

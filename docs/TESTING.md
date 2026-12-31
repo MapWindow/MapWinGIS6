@@ -160,8 +160,8 @@ instead of a manually populated sample list.
 
 In manual mode, use `Open` or drag files onto the host to add vector
 datasets. The layer control shows names, feature counts, stable IDs, visibility,
-geometry icons, and source paths. Its context menu supports zoom, rename,
-reorder, and remove. Each dataset contributes only its first layer.
+style-derived geometry icons, and source paths. Its context menu supports zoom,
+rename, reorder, and remove. Each dataset contributes only its first layer.
 The file formats available depend on the GDAL build.
 
 Use `Clear` to remove all layers, `Zoom +` and `Zoom -` to change zoom,
