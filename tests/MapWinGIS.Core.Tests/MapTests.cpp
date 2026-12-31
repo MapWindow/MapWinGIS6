@@ -9,6 +9,8 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <string>
@@ -17,6 +19,7 @@
 #include "TestData.h"
 #include "mapwingis/core/Error.h"
 #include "mapwingis/map/Map.h"
+#include "mapwingis/rendering/MapRenderScene.h"
 #include "mapwingis/vector/VectorDataset.h"
 
 using namespace mwg;
@@ -38,6 +41,41 @@ namespace
         EXPECT_NEAR(actual.yMin, expected.yMin, 1e-10);
         EXPECT_NEAR(actual.xMax, expected.xMax, 1e-10);
         EXPECT_NEAR(actual.yMax, expected.yMax, 1e-10);
+    }
+
+    struct Hsl final
+    {
+        double hue;
+        double saturation;
+        double lightness;
+    };
+
+    [[nodiscard]] Hsl ToHsl(const RgbColor& color)
+    {
+        const double red = static_cast<double>(color.red) / 255.0;
+        const double green = static_cast<double>(color.green) / 255.0;
+        const double blue = static_cast<double>(color.blue) / 255.0;
+        const double maximum = std::max({red, green, blue});
+        const double minimum = std::min({red, green, blue});
+        const double delta = maximum - minimum;
+        const double lightness = (maximum + minimum) / 2.0;
+        double hue = 0.0;
+        double saturation = 0.0;
+        if (delta != 0.0)
+        {
+            saturation = delta / (1.0 - std::abs(2.0 * lightness - 1.0));
+            hue = maximum == red
+                ? std::fmod((green - blue) / delta, 6.0)
+                : maximum == green
+                    ? (blue - red) / delta + 2.0
+                    : (red - green) / delta + 4.0;
+            hue /= 6.0;
+            if (hue < 0.0)
+            {
+                hue += 1.0;
+            }
+        }
+        return {hue, saturation, lightness};
     }
 
     class MapTest : public testing::Test
@@ -83,6 +121,87 @@ TEST_F(MapTest, AddsLayersWithDistinctValidIdentities)
     EXPECT_EQ(_map.Layer(0).Source().Name(), "rectangles");
     EXPECT_EQ(_map.Layer(0).SourceLayerIndex(), 0);
     EXPECT_TRUE(_map.Layer(0).IsVisible());
+}
+
+TEST_F(MapTest, GeneratesStablePastelOptionsForPolygonLayers)
+{
+    const LayerId id = _map.AddLayer(OpenRectangles({{0, 0, 1, 1}}));
+    const MapLayer* layer = _map.FindLayer(id);
+    ASSERT_NE(layer, nullptr);
+    const LayerDrawingOptions options = layer->DrawingOptions();
+    const Hsl fill = ToHsl(options.fillColor);
+    const Hsl outline = ToHsl(options.outlineColor);
+
+    EXPECT_GE(fill.saturation, 0.34);
+    EXPECT_LE(fill.saturation, 0.56);
+    EXPECT_GE(fill.lightness, 0.74);
+    EXPECT_LE(fill.lightness, 0.89);
+    EXPECT_LT(outline.lightness, fill.lightness);
+    EXPECT_EQ(options.fillTransparency, 204);
+    EXPECT_EQ(options.outlineTransparency, 230);
+
+    const auto firstScene = rendering::CreateMapRenderScene(_map);
+    const auto secondScene = rendering::CreateMapRenderScene(_map);
+    ASSERT_EQ(firstScene.layers.size(), 1U);
+    ASSERT_EQ(secondScene.layers.size(), 1U);
+    EXPECT_EQ(firstScene.layers[0].drawingOptions, options);
+    EXPECT_EQ(secondScene.layers[0].drawingOptions, options);
+    EXPECT_EQ(layer->DrawingOptions(), options);
+}
+
+TEST_F(MapTest, GeneratesVisuallyDistinctPolygonColors)
+{
+    const LayerId first = _map.AddLayer(OpenRectangles({{0, 0, 1, 1}}));
+    const LayerId second = _map.AddLayer(OpenRectangles({{2, 2, 3, 3}}));
+    const Hsl firstColor = ToHsl(_map.FindLayer(first)->DrawingOptions().fillColor);
+    const Hsl secondColor = ToHsl(_map.FindLayer(second)->DrawingOptions().fillColor);
+    const double hueDistance = std::abs(firstColor.hue - secondColor.hue);
+    const double circularDistance = std::min(hueDistance, 1.0 - hueDistance);
+
+    EXPECT_GT(circularDistance, 0.08);
+    EXPECT_NE(_map.FindLayer(first)->DrawingOptions().fillColor,
+              _map.FindLayer(second)->DrawingOptions().fillColor);
+}
+
+TEST_F(MapTest, PreservesExplicitDrawingOptions)
+{
+    LayerDrawingOptions explicitOptions;
+    explicitOptions.fillColor = {240, 20, 10};
+    explicitOptions.outlineColor = {12, 30, 48};
+    explicitOptions.fillTransparency = 17;
+    explicitOptions.outlineTransparency = 29;
+    explicitOptions.outlineWidth = 3;
+    explicitOptions.pointDiameter = 12;
+
+    const LayerId id =
+        _map.AddLayer(OpenRectangles({{0, 0, 1, 1}}), 0, explicitOptions);
+    const MapLayer* layer = _map.FindLayer(id);
+    ASSERT_NE(layer, nullptr);
+    EXPECT_EQ(layer->DrawingOptions(), explicitOptions);
+    EXPECT_EQ(
+        rendering::CreateMapRenderScene(_map).layers[0].drawingOptions,
+        explicitOptions);
+}
+
+TEST_F(MapTest, DoesNotGeneratePastelOptionsForNonPolygonLayers)
+{
+    const LayerId id = _map.AddLayer(
+        VectorDataset::Open(MakeLineDataset(_directory.Path(), "line.gpkg")));
+    const MapLayer* layer = _map.FindLayer(id);
+    ASSERT_NE(layer, nullptr);
+
+    EXPECT_EQ(layer->DrawingOptions(), LayerDrawingOptions{});
+    EXPECT_EQ(layer->Source().Type(), ShapeType::PolyLine);
+}
+
+TEST_F(MapTest, RejectsInvalidExplicitDrawingOptionDimensions)
+{
+    const std::shared_ptr<VectorDataset> dataset =
+        OpenRectangles({{0, 0, 1, 1}});
+    LayerDrawingOptions options;
+    options.pointDiameter = 0;
+    EXPECT_THROW((void)_map.AddLayer(dataset, 0, options), InvalidArgument);
+    EXPECT_EQ(_map.LayerCount(), 0);
 }
 
 TEST_F(MapTest, AdoptsTheFirstProjectedLayerProjection)

@@ -135,6 +135,12 @@ namespace mwg::test
                                                 const std::string& fileName,
                                                 std::span<const Extent> rectangles);
 
+    /// Writes a projectionless GeoPackage with one polyline layer and one
+    /// non-empty line feature.
+    std::filesystem::path MakeLineDataset(
+        const std::filesystem::path& directory,
+        const std::string& fileName);
+
     /// Sets the SRS ID in both metadata tables of a generated GeoPackage.
     void SetGeoPackageSrsId(const std::filesystem::path& path, int srsId);
 

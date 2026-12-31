@@ -12,6 +12,8 @@
 
 #include <Windows.h>
 
+#include <cstdint>
+
 #include "mapwingis/map/Viewport.h"
 #include "mapwingis/rendering/MapRenderScene.h"
 
@@ -48,6 +50,8 @@ namespace mwg::activex
         COLORREF fillColor = RGB(61, 122, 169);
         COLORREF outlineColor = RGB(24, 58, 82);
         int outlineWidth = 1;
+        std::uint8_t fillTransparency = 0;
+        std::uint8_t outlineTransparency = 0;
     };
 
     class IVectorRenderBackend

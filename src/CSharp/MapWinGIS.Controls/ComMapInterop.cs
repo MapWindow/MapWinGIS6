@@ -58,3 +58,25 @@ internal interface IMapWinGISControl7
     [DispId(32)]
     int GetLayerKind(long layerId);
 }
+
+[ComImport]
+[Guid("B943AA37-96AF-497C-B1D3-A8D1B6E8D0F7")]
+[InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
+internal interface IMapWinGISControlLayerStyle
+{
+    [DispId(1)]
+    void GetLayerDrawingOptions(
+        long layerId,
+        out uint fillColor,
+        out int fillTransparency,
+        [MarshalAs(UnmanagedType.VariantBool)] out bool fillVisible,
+        out uint outlineColor,
+        out int outlineTransparency,
+        out int outlineWidth,
+        [MarshalAs(UnmanagedType.VariantBool)] out bool outlineVisible,
+        out int lineWidth,
+        [MarshalAs(UnmanagedType.VariantBool)] out bool lineVisible,
+        out int pointDiameter,
+        out int pointOutlineWidth,
+        [MarshalAs(UnmanagedType.VariantBool)] out bool pointVisible);
+}

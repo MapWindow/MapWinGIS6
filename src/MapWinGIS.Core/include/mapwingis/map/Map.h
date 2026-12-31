@@ -5,8 +5,8 @@
  * @brief Declares the map model: an ordered collection of map layers.
  *
  * The map owns its layer collection and map-level layer state, such as
- * visibility, coordinate reference system, and calculates the combined
- * extent of its layers. It holds no windowing, COM, or rendering-backend state.
+ * visibility, coordinate reference system, drawing options, and calculated
+ * extents. It holds no windowing, COM, or rendering-backend state.
  *
  * Source coordinates remain immutable. A map layer can optionally assign a
  * display projection so its scene and extent are transformed without changing
@@ -24,6 +24,7 @@
 #include "mapwingis/core/Api.h"
 #include "mapwingis/core/Extent.h"
 #include "mapwingis/projection/Projection.h"
+#include "mapwingis/rendering/LayerDrawingOptions.h"
 
 namespace mwg
 {
@@ -120,6 +121,10 @@ namespace mwg
         /// Per-map display name. The default is the source layer name.
         [[nodiscard]] const std::string& Name() const noexcept;
 
+        /// Stable map-layer drawing options. These are generated once for
+        /// unstyled polygon layers and copied into later render scenes.
+        [[nodiscard]] const LayerDrawingOptions& DrawingOptions() const noexcept;
+
         /// Explicit display projection, or std::nullopt when the source CRS
         /// is used. Reprojection is display-only; editing remains in source
         /// coordinates.
@@ -181,6 +186,14 @@ namespace mwg
         ///         range.
         /// \throws CoreError when the map has exhausted its layer identity space.
         LayerId AddLayer(std::shared_ptr<VectorDataset> dataset, int layerIndex = 0);
+
+        /// Adds a layer with explicit drawing options. The options are retained
+        /// unchanged instead of generating defaults.
+        /// \throws InvalidArgument when the options contain invalid dimensions.
+        LayerId AddLayer(
+            std::shared_ptr<VectorDataset> dataset,
+            int layerIndex,
+            const LayerDrawingOptions& drawingOptions);
 
         /// Removes the layer with this identity. Returns false, and changes
         /// nothing, when the map has no such layer.

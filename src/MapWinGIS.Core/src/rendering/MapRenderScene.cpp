@@ -729,7 +729,10 @@ namespace mwg::rendering
                 : LayerSkipReason::NoGeometry;
             return SkippedLayer{layer.Id(), reason, {}};
         }
-        return LayerRenderScene{layer.Id(), std::make_shared<const VectorRenderScene>(std::move(scene))};
+        return LayerRenderScene{
+            layer.Id(),
+            std::make_shared<const VectorRenderScene>(std::move(scene)),
+            layer.DrawingOptions()};
     }
 
     MapRenderScene CreateMapRenderScene(const Map& map)

@@ -77,8 +77,11 @@ backend-neutral buffers and caches prepared geometry per map layer. Source
 feature boundaries are retained across all supported geometry families, and
 curved OGR geometry is linearized during scene construction. The current
 ActiveX renderers draw circular point symbols, polylines, and polygons. Point
-symbols have backend-internal defaults for size, fill, outline, width, and
-visibility; the COM surface does not expose symbology yet. Visibility changes
+symbols, lines, and polygons use layer-owned drawing options. Newly added
+unstyled polygon layers receive one stable pastel style with matching outline
+and transparency, while callers can preserve explicit Core options. The
+independent `IMapWinGISControlLayerStyle` capability exposes one complete
+style snapshot per layer. Visibility changes
 reuse geometry without rereading datasets or triangulating polygons again. The
 control paints a pending
 `Automatic` frame with GDI while bounded background workers prepare missing

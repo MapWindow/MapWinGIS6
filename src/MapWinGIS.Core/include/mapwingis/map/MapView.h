@@ -175,6 +175,13 @@ namespace mwg
         /// \throws InvalidArgument as Map::AddLayer does.
         LayerId AddLayer(std::shared_ptr<VectorDataset> dataset, int layerIndex = 0);
 
+        /// Adds a layer with caller-supplied drawing options that are retained
+        /// instead of generated defaults.
+        LayerId AddLayer(
+            std::shared_ptr<VectorDataset> dataset,
+            int layerIndex,
+            const LayerDrawingOptions& drawingOptions);
+
         /// Adds a layer with an already prepared snapshot of its geometry.
         /// The scene must match the specified source layer without intervening
         /// edits. An empty scene adds a layer with no drawable geometry.
@@ -194,6 +201,13 @@ namespace mwg
         LayerId AddLayer(std::shared_ptr<VectorDataset> dataset,
                          std::shared_ptr<const rendering::VectorRenderScene> scene,
                          int layerIndex = 0);
+
+        /// Adds a prepared layer with caller-supplied drawing options.
+        LayerId AddLayer(
+            std::shared_ptr<VectorDataset> dataset,
+            std::shared_ptr<const rendering::VectorRenderScene> scene,
+            int layerIndex,
+            const LayerDrawingOptions& drawingOptions);
 
         /// Removes a layer; see Map::RemoveLayer. The view is kept.
         bool RemoveLayer(LayerId id) noexcept;
@@ -333,7 +347,13 @@ namespace mwg
     private:
         LayerId AddLayerWithoutNotification(
             std::shared_ptr<VectorDataset> dataset,
-            int layerIndex);
+            int layerIndex,
+            const std::optional<LayerDrawingOptions>& drawingOptions = std::nullopt);
+        LayerId AddPreparedLayer(
+            std::shared_ptr<VectorDataset> dataset,
+            std::shared_ptr<const rendering::VectorRenderScene> scene,
+            int layerIndex,
+            const std::optional<LayerDrawingOptions>& drawingOptions);
         bool RemoveLayerWithoutNotification(LayerId id) noexcept;
 
         /// Clears a pending fit when changed is true and returns changed.

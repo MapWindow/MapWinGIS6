@@ -662,6 +662,7 @@ STDMETHODIMP CMapWinGISControl::InterfaceSupportsErrorInfo(REFIID interfaceId)
         IsEqualIID(interfaceId, IID_IMapWinGISControl7) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlGdal) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlProjection) ||
+        IsEqualIID(interfaceId, IID_IMapWinGISControlLayerStyle) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlTiles) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlTiles2) ||
         IsEqualIID(interfaceId, IID_IMapWinGISControlDiagnostics) ? S_OK : S_FALSE;
@@ -4167,6 +4168,7 @@ STDMETHODIMP CMapWinGISControl::GetLayerKind(
             IID_IMapWinGISControl7,
             E_POINTER);
     }
+
     *kind = LayerKindVector;
     if (layerId <= 0)
     {
@@ -4183,6 +4185,80 @@ STDMETHODIMP CMapWinGISControl::GetLayerKind(
             IID_IMapWinGISControl7,
             E_INVALIDARG);
     }
+    return S_OK;
+}
+
+STDMETHODIMP CMapWinGISControl::GetLayerDrawingOptions(
+    const LONGLONG layerId,
+    OLE_COLOR* const fillColor,
+    LONG* const fillTransparency,
+    VARIANT_BOOL* const fillVisible,
+    OLE_COLOR* const outlineColor,
+    LONG* const outlineTransparency,
+    LONG* const outlineWidth,
+    VARIANT_BOOL* const outlineVisible,
+    LONG* const lineWidth,
+    VARIANT_BOOL* const lineVisible,
+    LONG* const pointDiameter,
+    LONG* const pointOutlineWidth,
+    VARIANT_BOOL* const pointVisible)
+{
+    if (fillColor == nullptr ||
+        fillTransparency == nullptr ||
+        fillVisible == nullptr ||
+        outlineColor == nullptr ||
+        outlineTransparency == nullptr ||
+        outlineWidth == nullptr ||
+        outlineVisible == nullptr ||
+        lineWidth == nullptr ||
+        lineVisible == nullptr ||
+        pointDiameter == nullptr ||
+        pointOutlineWidth == nullptr ||
+        pointVisible == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "A layer drawing-options output pointer is null.",
+            IID_IMapWinGISControlLayerStyle,
+            E_POINTER);
+    }
+
+    mwg::LayerId id;
+    HRESULT result = ToLayerId(layerId, id);
+    if (FAILED(result))
+    {
+        return SetControlComErrorInfo(
+            "Layer ID must be positive.",
+            IID_IMapWinGISControlLayerStyle,
+            result);
+    }
+    const mwg::MapLayer* layer = _view.GetMap().FindLayer(id);
+    if (layer == nullptr)
+    {
+        return SetControlComErrorInfo(
+            "The layer ID is unknown.",
+            IID_IMapWinGISControlLayerStyle,
+            E_INVALIDARG);
+    }
+
+    const mwg::LayerDrawingOptions& options = layer->DrawingOptions();
+    *fillColor = RGB(
+        options.fillColor.red,
+        options.fillColor.green,
+        options.fillColor.blue);
+    *fillTransparency = static_cast<LONG>(options.fillTransparency);
+    *fillVisible = options.fillVisible ? VARIANT_TRUE : VARIANT_FALSE;
+    *outlineColor = RGB(
+        options.outlineColor.red,
+        options.outlineColor.green,
+        options.outlineColor.blue);
+    *outlineTransparency = static_cast<LONG>(options.outlineTransparency);
+    *outlineWidth = static_cast<LONG>(options.outlineWidth);
+    *outlineVisible = options.outlineVisible ? VARIANT_TRUE : VARIANT_FALSE;
+    *lineWidth = static_cast<LONG>(options.lineWidth);
+    *lineVisible = options.lineVisible ? VARIANT_TRUE : VARIANT_FALSE;
+    *pointDiameter = static_cast<LONG>(options.pointDiameter);
+    *pointOutlineWidth = static_cast<LONG>(options.pointOutlineWidth);
+    *pointVisible = options.pointVisible ? VARIANT_TRUE : VARIANT_FALSE;
     return S_OK;
 }
 

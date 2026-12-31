@@ -2,8 +2,9 @@
 
 `MapWinGIS.Controls` is a reusable .NET 10 Windows Forms library. Its
 `LayerControl` displays the vector layers exposed by the public
-`IMapWinGISControl7` ActiveX contract. It does not access the native Core API or
-create a map control.
+`IMapWinGISControl7` ActiveX contract and reads drawing options through the
+independent `IMapWinGISControlLayerStyle` capability. It does not access the
+native Core API or create a map control.
 The C# ActiveX test host is the first real consumer. It references this
 project, docks the control beside its `AxHost`, and binds `Map` after the
 OCX is created.
@@ -39,8 +40,11 @@ before disposing that object.
 ## Selection and commands
 
 `SelectedLayer` is `null` or a snapshot containing the stable layer ID, name,
-position, visibility, geometry type, feature count, source path, and layer
-kind. Subscribe to `SelectedLayerChanged` to react to selection changes:
+position, visibility, geometry type, feature count, source path, layer kind,
+and complete drawing options. Drawing values are read with one COM call per
+layer and include fill and outline colors, widths, visibility, point diameter,
+and 0-255 transparency. Subscribe to `SelectedLayerChanged` to react to
+selection changes:
 
 ```csharp
 layers.SelectedLayerChanged += (_, args) =>
@@ -76,4 +80,6 @@ Setting it to `null` detaches immediately.
 The first release displays vector layers. Tile layers are managed outside the
 ordered Core map collection and are not shown. Unknown future layer or geometry
 types use a neutral icon and retain their numeric geometry value. Raster
-layers and layer groups remain out of scope until the engine exposes them.
+layers and layer groups remain out of scope until the engine exposes them. The
+drawing options are already available in the snapshot; this phase does not yet
+replace the static layer-control icons with style-derived previews.

@@ -190,6 +190,7 @@ namespace mwg::activex
             std::span<const std::optional<rendering::TriangleMesh>> fillMeshes,
             const ViewTransform& transform,
             VectorRenderMode renderMode,
+            const LayerDrawingOptions& drawingOptions,
             const PointSymbolStyle& pointStyle) noexcept;
         [[nodiscard]] bool PruneGpuBufferCache(
             const rendering::MapRenderScene& scene) noexcept;

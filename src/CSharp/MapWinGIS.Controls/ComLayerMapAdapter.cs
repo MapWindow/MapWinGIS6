@@ -26,6 +26,7 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
     private readonly IComponent? _mapOwner;
     private readonly object _automation;
     private readonly IMapWinGISControl7 _control;
+    private readonly IMapWinGISControlLayerStyle _layerStyle;
     private readonly (int DispatchId, Delegate Handler)[] _eventSubscriptions;
     private int _subscribedEventCount;
     private bool _disposed;
@@ -37,6 +38,10 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
         _control = _automation as IMapWinGISControl7 ??
             throw new ArgumentException(
                 "The map does not expose IMapWinGISControl7.",
+                nameof(map));
+        _layerStyle = _automation as IMapWinGISControlLayerStyle ??
+            throw new ArgumentException(
+                "The map does not expose IMapWinGISControlLayerStyle.",
                 nameof(map));
         _eventSubscriptions =
         [
@@ -100,6 +105,20 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
             var kind = Enum.IsDefined(typeof(MapLayerKind), rawKind)
                 ? (MapLayerKind)rawKind
                 : MapLayerKind.Unknown;
+            _layerStyle.GetLayerDrawingOptions(
+                layerId,
+                out uint fillColor,
+                out int fillTransparency,
+                out bool fillVisible,
+                out uint outlineColor,
+                out int outlineTransparency,
+                out int outlineWidth,
+                out bool outlineVisible,
+                out int lineWidth,
+                out bool lineVisible,
+                out int pointDiameter,
+                out int pointOutlineWidth,
+                out bool pointVisible);
             layers.Add(new MapLayer(
                 layerId,
                 _control.GetLayerName(layerId),
@@ -108,7 +127,20 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
                 _control.GetLayerGeometryType(layerId),
                 _control.GetLayerFeatureCount(layerId),
                 _control.GetLayerSourcePath(layerId),
-                kind));
+                kind,
+                new MapLayerDrawingOptions(
+                    FromOleColor(fillColor),
+                    fillTransparency,
+                    fillVisible,
+                    FromOleColor(outlineColor),
+                    outlineTransparency,
+                    outlineWidth,
+                    outlineVisible,
+                    lineWidth,
+                    lineVisible,
+                    pointDiameter,
+                    pointOutlineWidth,
+                    pointVisible)));
         }
 
         return layers;
@@ -182,6 +214,12 @@ internal sealed class ComLayerMapAdapter : ILayerMapAdapter
                 "The map must expose IMapWinGISControl7 or an AutomationObject property.",
                 nameof(map));
     }
+
+    private static Color FromOleColor(uint value) =>
+        Color.FromArgb(
+            (int)(value & 0xff),
+            (int)((value >> 8) & 0xff),
+            (int)((value >> 16) & 0xff));
 
     private void OnMapDisposed(object? sender, EventArgs e)
     {

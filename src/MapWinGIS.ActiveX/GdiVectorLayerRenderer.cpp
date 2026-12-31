@@ -5,7 +5,8 @@
  * @brief Draws raster tiles and vector scenes into a Windows GDI device context.
  *
  * Transforms every layer through the same Core viewport and paints circular
- * point symbols, polygon fills and outlines, and solid polyline strokes
+ * point symbols, polygon fills and outlines, and solid polyline strokes from
+ * per-layer drawing options. Transparent polygons use bounded alpha masks
  * without retaining scene or host resources.
  */
 #include "GdiVectorLayerRenderer.h"
@@ -27,8 +28,44 @@ namespace mwg::activex
 {
     namespace
     {
-        constexpr COLORREF kFillColor = RGB(61, 122, 169);
-        constexpr COLORREF kOutlineColor = RGB(24, 58, 82);
+        [[nodiscard]] RgbColor ToRgb(const COLORREF color) noexcept
+        {
+            return {
+                static_cast<std::uint8_t>(GetRValue(color)),
+                static_cast<std::uint8_t>(GetGValue(color)),
+                static_cast<std::uint8_t>(GetBValue(color))};
+        }
+
+        [[nodiscard]] PointSymbolStyle ResolvePointStyle(
+            const LayerDrawingOptions& options,
+            const PointSymbolStyle& overrideStyle) noexcept
+        {
+            const PointSymbolStyle defaults;
+            if (overrideStyle.visible != defaults.visible ||
+                overrideStyle.diameter != defaults.diameter ||
+                overrideStyle.fillColor != defaults.fillColor ||
+                overrideStyle.outlineColor != defaults.outlineColor ||
+                overrideStyle.outlineWidth != defaults.outlineWidth ||
+                overrideStyle.fillTransparency != defaults.fillTransparency ||
+                overrideStyle.outlineTransparency != defaults.outlineTransparency)
+            {
+                return overrideStyle;
+            }
+            return {
+                options.pointVisible,
+                options.pointDiameter,
+                RGB(
+                    options.fillColor.red,
+                    options.fillColor.green,
+                    options.fillColor.blue),
+                RGB(
+                    options.outlineColor.red,
+                    options.outlineColor.green,
+                    options.outlineColor.blue),
+                options.pointOutlineWidth,
+                options.fillTransparency,
+                options.outlineTransparency};
+        }
 
         class ScopedDcState
         {
@@ -99,6 +136,153 @@ namespace mwg::activex
         private:
             HDC _deviceContext;
             HGDIOBJ _previous;
+        };
+
+        class AlphaMaskSurface final
+        {
+        public:
+            AlphaMaskSurface(HDC target, const int width, const int height)
+                : _width(width),
+                  _height(height),
+                  _deviceContext(CreateCompatibleDC(target))
+            {
+                if (_deviceContext == nullptr ||
+                    width <= 0 ||
+                    height <= 0 ||
+                    static_cast<std::size_t>(width) >
+                        std::numeric_limits<std::size_t>::max() /
+                            static_cast<std::size_t>(height) / 4U)
+                {
+                    return;
+                }
+
+                BITMAPINFO bitmapInfo{};
+                bitmapInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bitmapInfo.bmiHeader.biWidth = width;
+                bitmapInfo.bmiHeader.biHeight = -height;
+                bitmapInfo.bmiHeader.biPlanes = 1;
+                bitmapInfo.bmiHeader.biBitCount = 32;
+                bitmapInfo.bmiHeader.biCompression = BI_RGB;
+                void* pixels = nullptr;
+                _bitmap = CreateDIBSection(
+                    target,
+                    &bitmapInfo,
+                    DIB_RGB_COLORS,
+                    &pixels,
+                    nullptr,
+                    0);
+                if (_bitmap == nullptr)
+                {
+                    return;
+                }
+                _pixels = static_cast<RGBQUAD*>(pixels);
+                _previous = static_cast<HBITMAP>(
+                    SelectObject(_deviceContext, _bitmap));
+            }
+
+            ~AlphaMaskSurface()
+            {
+                if (_deviceContext != nullptr)
+                {
+                    if (_previous != nullptr)
+                    {
+                        (void)SelectObject(_deviceContext, _previous);
+                    }
+                    (void)DeleteDC(_deviceContext);
+                }
+                if (_bitmap != nullptr)
+                {
+                    (void)DeleteObject(_bitmap);
+                }
+            }
+
+            [[nodiscard]] bool IsValid() const noexcept
+            {
+                return _deviceContext != nullptr &&
+                    _bitmap != nullptr &&
+                    _previous != nullptr &&
+                    _pixels != nullptr;
+            }
+
+            [[nodiscard]] HDC Get() const noexcept
+            {
+                return _deviceContext;
+            }
+
+            bool Clear() noexcept
+            {
+                if (!IsValid())
+                {
+                    return false;
+                }
+                std::fill(
+                    _pixels,
+                    _pixels +
+                        static_cast<std::size_t>(_width) *
+                            static_cast<std::size_t>(_height),
+                    RGBQUAD{});
+                return true;
+            }
+
+            bool Blend(
+                HDC target,
+                const RECT& bounds,
+                const RgbColor& color,
+                const std::uint8_t transparency) noexcept
+            {
+                if (!IsValid())
+                {
+                    return false;
+                }
+                const std::uint8_t opacity =
+                    static_cast<std::uint8_t>(255 - transparency);
+                if (opacity == 0)
+                {
+                    return true;
+                }
+                (void)GdiFlush();
+                for (std::size_t index = 0;
+                     index < static_cast<std::size_t>(_width) *
+                                 static_cast<std::size_t>(_height);
+                     ++index)
+                {
+                    RGBQUAD& pixel = _pixels[index];
+                    if (pixel.rgbRed == 0 &&
+                        pixel.rgbGreen == 0 &&
+                        pixel.rgbBlue == 0)
+                    {
+                        continue;
+                    }
+                    pixel.rgbRed = static_cast<BYTE>(
+                        static_cast<unsigned int>(color.red) * opacity / 255U);
+                    pixel.rgbGreen = static_cast<BYTE>(
+                        static_cast<unsigned int>(color.green) * opacity / 255U);
+                    pixel.rgbBlue = static_cast<BYTE>(
+                        static_cast<unsigned int>(color.blue) * opacity / 255U);
+                    pixel.rgbReserved = opacity;
+                }
+                const BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+                return ::AlphaBlend(
+                    target,
+                    bounds.left,
+                    bounds.top,
+                    _width,
+                    _height,
+                    _deviceContext,
+                    0,
+                    0,
+                    _width,
+                    _height,
+                    blend) != FALSE;
+            }
+
+        private:
+            int _width = 0;
+            int _height = 0;
+            HDC _deviceContext = nullptr;
+            HBITMAP _bitmap = nullptr;
+            HBITMAP _previous = nullptr;
+            RGBQUAD* _pixels = nullptr;
         };
 
         struct DeviceTileVertex final
@@ -1078,7 +1262,7 @@ namespace mwg::activex
             return S_OK;
         }
 
-        [[nodiscard]] HRESULT DrawLayer(
+        [[nodiscard]] HRESULT DrawPolygons(
             const HDC deviceContext,
             const rendering::VectorRenderScene& scene,
             const ViewTransform& transform,
@@ -1087,17 +1271,21 @@ namespace mwg::activex
             const DeviceClipBounds& clipBounds,
             std::vector<POINT>& points,
             std::vector<int>& ringCounts,
-            const RECT& bounds,
-            const PointSymbolStyle& pointStyle,
-            const HGDIOBJ pointBrush,
-            const HGDIOBJ pointOutlineBrush,
-            const HGDIOBJ pointPen)
+            const std::size_t firstPolygon = 0,
+            const std::size_t polygonCount =
+                std::numeric_limits<std::size_t>::max())
         {
             const DeviceClipBounds mapClipBounds =
                 MakeMapClipBounds(clipBounds, transform, originX, originY);
             std::vector<DevicePoint> ringPoints;
             std::vector<DevicePoint> clippedPoints;
-            for (std::size_t polygonIndex = 0; polygonIndex < scene.polygons.size(); ++polygonIndex)
+            const std::size_t endPolygon = polygonCount >
+                    scene.polygons.size() - std::min(firstPolygon, scene.polygons.size())
+                ? scene.polygons.size()
+                : firstPolygon + polygonCount;
+            for (std::size_t polygonIndex = firstPolygon;
+                 polygonIndex < endPolygon;
+                 ++polygonIndex)
             {
                 const rendering::PolygonView polygon = scene.polygons[polygonIndex];
                 points.clear();
@@ -1170,29 +1358,7 @@ namespace mwg::activex
                     return E_FAIL;
                 }
             }
-            const HRESULT polylineResult = DrawPolylines(
-                deviceContext,
-                scene,
-                transform,
-                originX,
-                originY,
-                mapClipBounds,
-                points);
-            if (FAILED(polylineResult))
-            {
-                return polylineResult;
-            }
-            return DrawPoints(
-                deviceContext,
-                scene,
-                transform,
-                originX,
-                originY,
-                bounds,
-                pointStyle,
-                pointBrush,
-                pointOutlineBrush,
-                pointPen);
+            return S_OK;
         }
     }
 
@@ -1251,45 +1417,24 @@ namespace mwg::activex
             return tileResult;
         }
 
-        const ScopedGdiObject fillBrush(
-            renderMode == VectorRenderMode::Fill ? CreateSolidBrush(kFillColor) : nullptr);
-        const HGDIOBJ brush = renderMode == VectorRenderMode::Fill
-            ? fillBrush.Get()
-            : GetStockObject(NULL_BRUSH);
-        const ScopedGdiObject pen(CreatePen(PS_SOLID, 1, kOutlineColor));
-        const bool drawPoints = pointStyle.visible;
-        const int pointOutlineWidth =
-            drawPoints ? std::max(0, pointStyle.outlineWidth) : 0;
-        const ScopedGdiObject pointBrush(
-            drawPoints ? CreateSolidBrush(pointStyle.fillColor) : nullptr);
-        const ScopedGdiObject pointOutlineBrush(
-            drawPoints && pointOutlineWidth > 0
-                ? CreateSolidBrush(pointStyle.outlineColor)
-                : nullptr);
-        if (brush == nullptr || pen.Get() == nullptr ||
-            (drawPoints &&
-             (pointBrush.Get() == nullptr ||
-              (pointOutlineWidth > 0 &&
-               pointOutlineBrush.Get() == nullptr))))
-        {
-            return E_OUTOFMEMORY;
-        }
-
-        const ScopedSelection selectedBrush(deviceContext, brush);
-        const ScopedSelection selectedPen(deviceContext, pen.Get());
-        if (!selectedBrush.IsValid() || !selectedPen.IsValid() ||
-            SetPolyFillMode(deviceContext, ALTERNATE) == 0)
-        {
-            return E_FAIL;
-        }
-
+        const int width = static_cast<int>(bounds.right - bounds.left);
+        const int height = static_cast<int>(bounds.bottom - bounds.top);
         const double originX = static_cast<double>(bounds.left);
         const double originY = static_cast<double>(bounds.top);
-        const DeviceClipBounds coordinateClipBounds = MakeDeviceClipBounds(bounds);
-        if (coordinateClipBounds.minimumX > bounds.left ||
-            coordinateClipBounds.maximumX < bounds.right ||
-            coordinateClipBounds.minimumY > bounds.top ||
-            coordinateClipBounds.maximumY < bounds.bottom)
+        const RECT localBounds{0, 0, width, height};
+        const DeviceClipBounds coordinateClipBounds =
+            MakeDeviceClipBounds(localBounds);
+        const DeviceClipBounds deviceCoordinateClipBounds =
+            MakeDeviceClipBounds(bounds);
+        const DeviceClipBounds mapClipBounds = MakeMapClipBounds(
+            coordinateClipBounds, *transform, 0.0, 0.0);
+        const DeviceClipBounds deviceMapClipBounds = MakeMapClipBounds(
+            deviceCoordinateClipBounds, *transform, originX, originY);
+        if (width <= 0 || height <= 0 ||
+            coordinateClipBounds.minimumX > 0 ||
+            coordinateClipBounds.maximumX < width ||
+            coordinateClipBounds.minimumY > 0 ||
+            coordinateClipBounds.maximumY < height)
         {
             return E_INVALIDARG;
         }
@@ -1309,28 +1454,336 @@ namespace mwg::activex
                     continue;
                 }
 
-                const HRESULT layerResult = DrawLayer(
-                    deviceContext,
-                    *layer.scene,
-                    *transform,
-                    originX,
-                    originY,
-                    coordinateClipBounds,
-                    points,
-                    ringCounts,
-                    bounds,
-                    pointStyle,
-                    pointBrush.Get(),
-                    pointOutlineBrush.Get(),
-                    GetStockObject(NULL_PEN));
-                if (layerResult == E_INVALIDARG)
+                const LayerDrawingOptions& options = layer.drawingOptions;
+                const PointSymbolStyle resolvedPointStyle =
+                    ResolvePointStyle(options, pointStyle);
+                AlphaMaskSurface mask(deviceContext, width, height);
+                if (!mask.IsValid())
                 {
-                    _failedLayers.push_back(layer.layerId);
+                    return E_OUTOFMEMORY;
+                }
+                const auto prepareMask = [&mask]()
+                {
+                    if (!mask.Clear())
+                    {
+                        return false;
+                    }
+                    return SetPolyFillMode(mask.Get(), ALTERNATE) != 0;
+                };
+                const ScopedGdiObject whiteBrush(CreateSolidBrush(RGB(255, 255, 255)));
+                const ScopedGdiObject blackBrush(CreateSolidBrush(RGB(0, 0, 0)));
+                if (whiteBrush.Get() == nullptr || blackBrush.Get() == nullptr)
+                {
+                    return E_OUTOFMEMORY;
+                }
+
+                bool failedLayer = false;
+                for (std::size_t polygonIndex = 0;
+                     polygonIndex < layer.scene->polygons.size();
+                     ++polygonIndex)
+                {
+                    if (renderMode == VectorRenderMode::Fill &&
+                        options.fillVisible &&
+                        options.fillTransparency < 255)
+                    {
+                        if (!prepareMask())
+                        {
+                            return E_FAIL;
+                        }
+                        const ScopedSelection selectedBrush(
+                            mask.Get(), whiteBrush.Get());
+                        const ScopedSelection selectedPen(
+                            mask.Get(), GetStockObject(NULL_PEN));
+                        if (!selectedBrush.IsValid() || !selectedPen.IsValid())
+                        {
+                            return E_FAIL;
+                        }
+                        const HRESULT drawResult = DrawPolygons(
+                            mask.Get(),
+                            *layer.scene,
+                            *transform,
+                            0.0,
+                            0.0,
+                            coordinateClipBounds,
+                            points,
+                            ringCounts,
+                            polygonIndex,
+                            1);
+                        if (FAILED(drawResult))
+                        {
+                            if (drawResult == E_INVALIDARG)
+                            {
+                                _failedLayers.push_back(layer.layerId);
+                                failedLayer = true;
+                                break;
+                            }
+                            return drawResult;
+                        }
+                        if (!mask.Blend(
+                                deviceContext,
+                                bounds,
+                                options.fillColor,
+                                options.fillTransparency))
+                        {
+                            return E_FAIL;
+                        }
+                    }
+
+                    if (options.outlineVisible &&
+                        options.outlineWidth > 0 &&
+                        options.outlineTransparency < 255)
+                    {
+                        if (!prepareMask())
+                        {
+                            return E_FAIL;
+                        }
+                        const ScopedGdiObject outlinePen(CreatePen(
+                            PS_SOLID,
+                            options.outlineWidth,
+                            RGB(255, 255, 255)));
+                        if (outlinePen.Get() == nullptr)
+                        {
+                            return E_OUTOFMEMORY;
+                        }
+                        const ScopedSelection selectedBrush(
+                            mask.Get(), GetStockObject(NULL_BRUSH));
+                        const ScopedSelection selectedPen(mask.Get(), outlinePen.Get());
+                        if (!selectedBrush.IsValid() ||
+                            !selectedPen.IsValid())
+                        {
+                            return E_FAIL;
+                        }
+                        const HRESULT drawResult = DrawPolygons(
+                            mask.Get(),
+                            *layer.scene,
+                            *transform,
+                            0.0,
+                            0.0,
+                            coordinateClipBounds,
+                            points,
+                            ringCounts,
+                            polygonIndex,
+                            1);
+                        if (FAILED(drawResult))
+                        {
+                            if (drawResult == E_INVALIDARG)
+                            {
+                                _failedLayers.push_back(layer.layerId);
+                                failedLayer = true;
+                                break;
+                            }
+                            return drawResult;
+                        }
+                        if (!mask.Blend(
+                                deviceContext,
+                                bounds,
+                                options.outlineColor,
+                                options.outlineTransparency))
+                        {
+                            return E_FAIL;
+                        }
+                    }
+                }
+                if (failedLayer)
+                {
                     continue;
                 }
-                if (FAILED(layerResult))
+
+                if (options.lineVisible &&
+                    options.lineWidth > 0 &&
+                    options.outlineTransparency == 0 &&
+                    !layer.scene->polylines.empty())
                 {
-                    return layerResult;
+                    const ScopedGdiObject linePen(CreatePen(
+                        PS_SOLID,
+                        options.lineWidth,
+                        RGB(
+                            options.outlineColor.red,
+                            options.outlineColor.green,
+                            options.outlineColor.blue)));
+                    if (linePen.Get() == nullptr)
+                    {
+                        return E_OUTOFMEMORY;
+                    }
+                    const ScopedSelection selectedPen(
+                        deviceContext, linePen.Get());
+                    if (!selectedPen.IsValid())
+                    {
+                        return E_FAIL;
+                    }
+                    const HRESULT drawResult = DrawPolylines(
+                        deviceContext,
+                        *layer.scene,
+                        *transform,
+                        originX,
+                        originY,
+                        deviceMapClipBounds,
+                        points);
+                    if (FAILED(drawResult))
+                    {
+                        return drawResult;
+                    }
+                }
+                else if (options.lineVisible &&
+                    options.lineWidth > 0 &&
+                    options.outlineTransparency < 255 &&
+                    !layer.scene->polylines.empty())
+                {
+                    if (!prepareMask())
+                    {
+                        return E_FAIL;
+                    }
+                    const ScopedGdiObject linePen(CreatePen(
+                        PS_SOLID,
+                        options.lineWidth,
+                        RGB(255, 255, 255)));
+                    if (linePen.Get() == nullptr)
+                    {
+                        return E_OUTOFMEMORY;
+                    }
+                    const ScopedSelection selectedPen(mask.Get(), linePen.Get());
+                    if (!selectedPen.IsValid())
+                    {
+                        return E_FAIL;
+                    }
+                    const HRESULT drawResult = DrawPolylines(
+                        mask.Get(),
+                        *layer.scene,
+                        *transform,
+                        0.0,
+                        0.0,
+                        mapClipBounds,
+                        points);
+                    if (FAILED(drawResult))
+                    {
+                        return drawResult;
+                    }
+                    if (!mask.Blend(
+                            deviceContext,
+                            bounds,
+                            options.outlineColor,
+                            options.outlineTransparency))
+                    {
+                        return E_FAIL;
+                    }
+                }
+
+                if (resolvedPointStyle.visible &&
+                    resolvedPointStyle.fillTransparency == 0 &&
+                    resolvedPointStyle.outlineTransparency == 0 &&
+                    !layer.scene->points.empty())
+                {
+                    const ScopedGdiObject pointFillBrush(
+                        CreateSolidBrush(resolvedPointStyle.fillColor));
+                    const ScopedGdiObject pointOutlineBrush(
+                        resolvedPointStyle.outlineWidth > 0
+                            ? CreateSolidBrush(resolvedPointStyle.outlineColor)
+                            : nullptr);
+                    if (pointFillBrush.Get() == nullptr ||
+                        (resolvedPointStyle.outlineWidth > 0 &&
+                         pointOutlineBrush.Get() == nullptr))
+                    {
+                        return E_OUTOFMEMORY;
+                    }
+                    const HRESULT drawResult = DrawPoints(
+                        deviceContext,
+                        *layer.scene,
+                        *transform,
+                        originX,
+                        originY,
+                        bounds,
+                        resolvedPointStyle,
+                        pointFillBrush.Get(),
+                        pointOutlineBrush.Get(),
+                        GetStockObject(NULL_PEN));
+                    if (FAILED(drawResult))
+                    {
+                        return drawResult;
+                    }
+                }
+                else if (resolvedPointStyle.visible &&
+                    resolvedPointStyle.fillTransparency < 255 &&
+                    resolvedPointStyle.outlineWidth <=
+                        resolvedPointStyle.diameter / 2)
+                {
+                    const int fillDiameter =
+                        resolvedPointStyle.outlineWidth == 0
+                            ? resolvedPointStyle.diameter
+                            : resolvedPointStyle.diameter -
+                                2 * resolvedPointStyle.outlineWidth;
+                    if (fillDiameter > 0 && !layer.scene->points.empty())
+                    {
+                        if (!prepareMask())
+                        {
+                            return E_FAIL;
+                        }
+                        PointSymbolStyle fillStyle = resolvedPointStyle;
+                        fillStyle.diameter = fillDiameter;
+                        fillStyle.outlineWidth = 0;
+                        const HRESULT drawResult = DrawPoints(
+                            mask.Get(),
+                            *layer.scene,
+                            *transform,
+                            0.0,
+                            0.0,
+                            localBounds,
+                            fillStyle,
+                            whiteBrush.Get(),
+                            whiteBrush.Get(),
+                            GetStockObject(NULL_PEN));
+                        if (FAILED(drawResult))
+                        {
+                            return drawResult;
+                        }
+                        if (!mask.Blend(
+                                deviceContext,
+                                bounds,
+                                ToRgb(resolvedPointStyle.fillColor),
+                                resolvedPointStyle.fillTransparency))
+                        {
+                            return E_FAIL;
+                        }
+                    }
+                }
+
+                if (resolvedPointStyle.visible &&
+                    resolvedPointStyle.fillTransparency == 0 &&
+                    resolvedPointStyle.outlineTransparency == 0)
+                {
+                    // The complete symbol was drawn directly above.
+                }
+                else if (resolvedPointStyle.visible &&
+                    resolvedPointStyle.outlineWidth > 0 &&
+                    resolvedPointStyle.outlineTransparency < 255 &&
+                    !layer.scene->points.empty())
+                {
+                    if (!prepareMask())
+                    {
+                        return E_FAIL;
+                    }
+                    const HRESULT drawResult = DrawPoints(
+                        mask.Get(),
+                        *layer.scene,
+                        *transform,
+                        0.0,
+                        0.0,
+                        localBounds,
+                        resolvedPointStyle,
+                        blackBrush.Get(),
+                        whiteBrush.Get(),
+                        GetStockObject(NULL_PEN));
+                    if (FAILED(drawResult))
+                    {
+                        return drawResult;
+                    }
+                    if (!mask.Blend(
+                            deviceContext,
+                            bounds,
+                            ToRgb(resolvedPointStyle.outlineColor),
+                            resolvedPointStyle.outlineTransparency))
+                    {
+                        return E_FAIL;
+                    }
                 }
                 ++drawnLayers;
             }

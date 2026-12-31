@@ -8,6 +8,20 @@ public enum MapLayerKind
     Vector = 0
 }
 
+public sealed record MapLayerDrawingOptions(
+    Color FillColor,
+    int FillTransparency,
+    bool FillVisible,
+    Color OutlineColor,
+    int OutlineTransparency,
+    int OutlineWidth,
+    bool OutlineVisible,
+    int LineWidth,
+    bool LineVisible,
+    int PointDiameter,
+    int PointOutlineWidth,
+    bool PointVisible);
+
 public sealed class MapLayer
 {
     public MapLayer(
@@ -18,7 +32,8 @@ public sealed class MapLayer
         int geometryType,
         long featureCount,
         string sourcePath,
-        MapLayerKind kind)
+        MapLayerKind kind,
+        MapLayerDrawingOptions? drawingOptions = null)
     {
         Id = id;
         Name = name;
@@ -28,6 +43,19 @@ public sealed class MapLayer
         FeatureCount = featureCount;
         SourcePath = sourcePath;
         Kind = kind;
+        DrawingOptions = drawingOptions ?? new MapLayerDrawingOptions(
+            Color.SteelBlue,
+            0,
+            true,
+            Color.FromArgb(24, 58, 82),
+            0,
+            1,
+            true,
+            1,
+            true,
+            6,
+            1,
+            true);
     }
 
     public long Id { get; }
@@ -45,4 +73,6 @@ public sealed class MapLayer
     public string SourcePath { get; }
 
     public MapLayerKind Kind { get; }
+
+    public MapLayerDrawingOptions DrawingOptions { get; }
 }
