@@ -26,6 +26,7 @@
 #include "PanBlit.h"
 #include "OpenGlVectorLayerRendererTestAccess.h"
 #include "VectorLayerRenderer.h"
+#include "VectorSceneStyles.h"
 #include "ViewTransform.h"
 
 #include "mapwingis/core/Error.h"
@@ -276,6 +277,71 @@ namespace
             {2.0, 2.0},
             {5.0, 5.0},
             {8.0, 8.0}})});
+    }
+
+    [[nodiscard]] mwg::rendering::MapRenderScene MakeCategorizedScene()
+    {
+        mwg::rendering::VectorRenderScene layer;
+        layer.extent = {0.0, 0.0, 10.0, 10.0};
+        layer.sourceFeatureCount = 2;
+        layer.polygons = {
+            {{{1.0, 1.0}, {3.0, 1.0}, {3.0, 3.0},
+              {1.0, 3.0}, {1.0, 1.0}}},
+            {{{7.0, 1.0}, {9.0, 1.0}, {9.0, 3.0},
+              {7.0, 3.0}, {7.0, 1.0}}}};
+        const std::vector<mwg::rendering::Point> lineCoordinates{
+            {1.0, 5.0}, {3.0, 5.0},
+            {7.0, 5.0}, {9.0, 5.0}};
+        const std::vector<std::size_t> partEnds{2, 4};
+        layer.polylines.AppendParts(lineCoordinates, partEnds);
+        layer.points = {
+            {2.0, 8.0}, {2.0, 8.0},
+            {8.0, 8.0}, {8.0, 8.0}};
+
+        mwg::LayerDrawingOptions firstStyle;
+        firstStyle.fillColor = {220, 30, 40};
+        firstStyle.outlineColor = {220, 30, 40};
+        firstStyle.outlineVisible = false;
+        firstStyle.lineWidth = 3;
+        firstStyle.pointDiameter = 8;
+        firstStyle.pointOutlineWidth = 0;
+        mwg::LayerDrawingOptions secondStyle = firstStyle;
+        secondStyle.fillColor = {20, 180, 70};
+        secondStyle.fillTransparency = 128;
+        secondStyle.outlineColor = {20, 180, 70};
+        secondStyle.outlineTransparency = 96;
+        layer.styles = {firstStyle, secondStyle};
+        layer.features = {
+            {{0, 2}, {0, 1}, {0, 1}, 0, true},
+            {{2, 2}, {1, 1}, {1, 1}, 1, false}};
+        return MakeMapScene({std::move(layer)});
+    }
+
+    [[nodiscard]] mwg::rendering::MapRenderScene MakeDisjointCategorizedScene()
+    {
+        mwg::rendering::VectorRenderScene layer =
+            MakeRectangleLayer({1.0, 1.0, 3.0, 3.0});
+        layer.sourceFeatureCount = 2;
+        const std::vector<mwg::rendering::Point> lineCoordinates{
+            {7.0, 5.0}, {9.0, 5.0}};
+        const std::vector<std::size_t> partEnds{2};
+        layer.polylines.AppendParts(lineCoordinates, partEnds);
+        layer.points = {{2.0, 8.0}};
+
+        mwg::LayerDrawingOptions firstStyle;
+        firstStyle.fillColor = {220, 30, 40};
+        firstStyle.outlineColor = {220, 30, 40};
+        firstStyle.outlineVisible = false;
+        firstStyle.pointDiameter = 8;
+        firstStyle.pointOutlineWidth = 0;
+        mwg::LayerDrawingOptions secondStyle = firstStyle;
+        secondStyle.outlineColor = {20, 180, 70};
+        secondStyle.lineWidth = 3;
+        layer.styles = {firstStyle, secondStyle};
+        layer.features = {
+            {{0, 1}, {0, 0}, {0, 1}, 0, true},
+            {{1, 0}, {0, 1}, {1, 0}, 1, false}};
+        return MakeMapScene({std::move(layer)});
     }
 
     [[nodiscard]] mwg::rendering::MapRenderScene MakeConvexPolygonScene()
@@ -691,6 +757,309 @@ TEST(VectorLayerRenderer, OpenGlAppliesLayerFillColorAndTransparency)
         60 * 51 / 255 + GetGValue(background) * 204 / 255,
         200 * 51 / 255 + GetBValue(background) * 204 / 255);
     ExpectColorNear(MapPixel(surface.Get(), viewport, 5.0, 5.0), expected);
+}
+
+TEST(VectorLayerRenderer, GdiUsesResolvedStylesForEachGeometryType)
+{
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    const COLORREF background = GetSysColor(COLOR_WINDOW);
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+    const mwg::rendering::MapRenderScene scene = MakeCategorizedScene();
+    const mwg::Viewport viewport = FitViewport(bounds);
+
+    mwg::activex::GdiVectorLayerRenderer renderer;
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 2.0), RGB(220, 30, 40));
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 5.0), RGB(220, 30, 40));
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 8.0), RGB(220, 30, 40));
+    ExpectColorNear(
+        MapPixel(surface.Get(), viewport, 8.0, 2.0),
+        BlendOver(RGB(20, 180, 70), background, 128));
+    ExpectColorNear(
+        MapPixel(surface.Get(), viewport, 8.0, 5.0),
+        BlendOver(RGB(20, 180, 70), background, 96));
+    ExpectColorNear(
+        MapPixel(surface.Get(), viewport, 8.0, 8.0),
+        BlendOver(
+            RGB(20, 180, 70),
+            BlendOver(RGB(20, 180, 70), background, 128),
+            128));
+}
+
+TEST(VectorLayerRenderer, OpenGlUsesResolvedStylesForEachGeometryType)
+{
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    const COLORREF background = GetSysColor(COLOR_WINDOW);
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+    const mwg::rendering::MapRenderScene scene = MakeCategorizedScene();
+    const mwg::Viewport viewport = FitViewport(bounds);
+
+    mwg::activex::OpenGlVectorLayerRenderer renderer;
+    const HRESULT result =
+        renderer.Draw(surface.Get(), bounds, scene, viewport);
+    if (result == S_FALSE)
+    {
+        GTEST_SKIP() << "OpenGL vector rendering is unavailable on this host.";
+    }
+    ASSERT_EQ(result, S_OK);
+
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 2.0), RGB(220, 30, 40));
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 5.0), RGB(220, 30, 40));
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 8.0), RGB(220, 30, 40));
+    ExpectColorNear(
+        MapPixel(surface.Get(), viewport, 8.0, 2.0),
+        BlendOver(RGB(20, 180, 70), background, 128));
+    ExpectColorNear(
+        MapPixel(surface.Get(), viewport, 8.0, 5.0),
+        BlendOver(RGB(20, 180, 70), background, 96));
+    ExpectColorNear(
+        MapPixel(surface.Get(), viewport, 8.0, 8.0),
+        BlendOver(
+            RGB(20, 180, 70),
+            BlendOver(RGB(20, 180, 70), background, 128),
+            128));
+}
+
+TEST(VectorLayerRenderer, BackendsHandleDisjointCategorizedGeometryRanges)
+{
+    using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    const RECT bounds{0, 0, 120, 100};
+    const mwg::Viewport viewport = FitViewport(bounds);
+    const auto scene = MakeDisjointCategorizedScene();
+
+    BitmapSurface gdiSurface(120, 100);
+    ASSERT_TRUE(gdiSurface.IsValid());
+    ASSERT_NE(
+        FillRect(
+            gdiSurface.Get(),
+            &bounds,
+            GetSysColorBrush(COLOR_WINDOW)),
+        0);
+    mwg::activex::GdiVectorLayerRenderer gdi;
+    ASSERT_EQ(gdi.Draw(gdiSurface.Get(), bounds, scene, viewport), S_OK);
+    EXPECT_EQ(MapPixel(gdiSurface.Get(), viewport, 2.0, 2.0), RGB(220, 30, 40));
+    EXPECT_EQ(MapPixel(gdiSurface.Get(), viewport, 8.0, 5.0), RGB(20, 180, 70));
+    EXPECT_EQ(MapPixel(gdiSurface.Get(), viewport, 2.0, 8.0), RGB(220, 30, 40));
+
+    for (const bool disableGpuBuffers : {false, true})
+    {
+        BitmapSurface openGlSurface(120, 100);
+        ASSERT_TRUE(openGlSurface.IsValid());
+        ASSERT_NE(
+            FillRect(
+                openGlSurface.Get(),
+                &bounds,
+                GetSysColorBrush(COLOR_WINDOW)),
+            0);
+        mwg::activex::OpenGlVectorLayerRenderer openGl;
+        const HRESULT warmUp = openGl.WarmUp(120, 100);
+        if (warmUp == S_FALSE)
+        {
+            GTEST_SKIP() << "OpenGL vector rendering is unavailable on this host.";
+        }
+        ASSERT_EQ(warmUp, S_OK);
+        if (disableGpuBuffers)
+        {
+            Access::DisableGpuBuffers(openGl);
+        }
+        ASSERT_EQ(
+            openGl.Draw(openGlSurface.Get(), bounds, scene, viewport),
+            S_OK);
+        EXPECT_EQ(
+            MapPixel(openGlSurface.Get(), viewport, 2.0, 2.0),
+            RGB(220, 30, 40));
+        EXPECT_EQ(
+            MapPixel(openGlSurface.Get(), viewport, 8.0, 5.0),
+            RGB(20, 180, 70));
+        EXPECT_EQ(
+            MapPixel(openGlSurface.Get(), viewport, 2.0, 8.0),
+            RGB(220, 30, 40));
+    }
+}
+
+TEST(VectorLayerRenderer, StyleMapRejectsIncompleteOrConflictingRanges)
+{
+    auto validScene = MakeRectangleLayer({1.0, 1.0, 3.0, 3.0});
+    validScene.polygons.AppendPolygon(
+        mwg::rendering::Polygon{
+            {{7.0, 1.0}, {9.0, 1.0}, {9.0, 3.0},
+             {7.0, 3.0}, {7.0, 1.0}}});
+    validScene.styles = {mwg::LayerDrawingOptions{}};
+
+    auto withGap = validScene;
+    withGap.features = {
+        {{0, 0}, {0, 0}, {0, 1}, 0, true}};
+    EXPECT_FALSE(
+        mwg::activex::detail::BuildVectorSceneStyleMap(withGap).has_value());
+
+    auto withOverlap = validScene;
+    withOverlap.features = {
+        {{0, 0}, {0, 0}, {0, 1}, 0, true},
+        {{0, 0}, {0, 0}, {0, 1}, 0, true}};
+    EXPECT_FALSE(
+        mwg::activex::detail::BuildVectorSceneStyleMap(withOverlap)
+            .has_value());
+
+    auto withOutOfBoundsRange = validScene;
+    withOutOfBoundsRange.features = {
+        {{0, 0}, {0, 0}, {1, 2}, 0, true}};
+    EXPECT_FALSE(
+        mwg::activex::detail::BuildVectorSceneStyleMap(
+            withOutOfBoundsRange)
+            .has_value());
+
+    auto withInvalidStyle = validScene;
+    withInvalidStyle.features = {
+        {{0, 0}, {0, 0}, {0, 2}, 1, true}};
+    EXPECT_FALSE(
+        mwg::activex::detail::BuildVectorSceneStyleMap(withInvalidStyle)
+            .has_value());
+
+    auto withOutOfOrderRanges = validScene;
+    withOutOfOrderRanges.features = {
+        {{0, 0}, {0, 0}, {1, 1}, 0, true},
+        {{0, 0}, {0, 0}, {0, 1}, 0, true}};
+    EXPECT_FALSE(
+        mwg::activex::detail::BuildVectorSceneStyleMap(
+            withOutOfOrderRanges)
+            .has_value());
+
+    auto withTrailingOverlap = MakeRectangleLayer({1.0, 1.0, 3.0, 3.0});
+    withTrailingOverlap.styles = {mwg::LayerDrawingOptions{}};
+    withTrailingOverlap.features = {
+        {{0, 0}, {0, 0}, {0, 1}, 0, true},
+        {{0, 0}, {0, 0}, {0, 1}, 0, true}};
+    mwg::activex::detail::VectorSceneStyleCursor cursor(
+        withTrailingOverlap,
+        mwg::LayerDrawingOptions{},
+        mwg::activex::detail::VectorSceneStyleCursor::GeometryKind::Polygon);
+    ASSERT_TRUE(cursor.Next().has_value());
+    EXPECT_FALSE(cursor.Complete());
+}
+
+TEST(VectorLayerRenderer, StyleMapUsesResolvedCategoryFillState)
+{
+    auto scene = MakeRectangleLayer({1.0, 1.0, 3.0, 3.0});
+    scene.features = {
+        {{0, 0}, {0, 0}, {0, 1}, 0, true}};
+    mwg::LayerDrawingOptions categoryStyle;
+    categoryStyle.fillVisible = true;
+    categoryStyle.fillTransparency = 0;
+    scene.styles = {categoryStyle};
+    mwg::LayerDrawingOptions layerStyle;
+    layerStyle.fillVisible = false;
+
+    const auto styleMap =
+        mwg::activex::detail::BuildVectorSceneStyleMap(scene);
+    ASSERT_TRUE(styleMap.has_value());
+    EXPECT_EQ(styleMap->polygonStyles, (std::vector<std::size_t>{0}));
+    EXPECT_TRUE(
+        mwg::activex::detail::NeedsFeatureFill(scene, layerStyle));
+
+    scene.features.clear();
+    scene.styles.clear();
+    const auto fallbackMap =
+        mwg::activex::detail::BuildVectorSceneStyleMap(scene);
+    ASSERT_TRUE(fallbackMap.has_value());
+    EXPECT_EQ(fallbackMap->polygonStyles, (std::vector<std::size_t>{0}));
+    EXPECT_FALSE(
+        mwg::activex::detail::NeedsFeatureFill(scene, layerStyle));
+}
+
+TEST(VectorLayerRenderer, GdiRejectsInvalidStyleMapBeforeDrawingLayer)
+{
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    const COLORREF background = GetSysColor(COLOR_WINDOW);
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+
+    auto invalidLayer = MakeRectangleLayer({1.0, 1.0, 3.0, 3.0});
+    invalidLayer.styles = {mwg::LayerDrawingOptions{}};
+    invalidLayer.features = {
+        {{0, 0}, {0, 0}, {1, 1}, 0, true}};
+    auto scene = MakeMapScene({
+        std::move(invalidLayer),
+        MakeRectangleLayer({7.0, 1.0, 9.0, 3.0})});
+    const mwg::Viewport viewport = FitViewport(bounds);
+
+    mwg::activex::GdiVectorLayerRenderer renderer;
+    EXPECT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+    ASSERT_EQ(renderer.GetFailedLayers().size(), 1U);
+    EXPECT_EQ(renderer.GetFailedLayers().front(), scene.layers[0].layerId);
+    EXPECT_EQ(
+        MapPixel(surface.Get(), viewport, 2.0, 2.0),
+        background);
+    EXPECT_EQ(
+        MapPixel(surface.Get(), viewport, 8.0, 2.0),
+        kFill);
+}
+
+TEST(VectorLayerRenderer, OpenGlRejectsUnsupportedCategoryPointSizeBeforeDrawing)
+{
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    const COLORREF background = GetSysColor(COLOR_WINDOW);
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+
+    auto layer = MakePointLayer({{2.0, 5.0}, {8.0, 5.0}});
+    mwg::LayerDrawingOptions validStyle;
+    mwg::LayerDrawingOptions invalidStyle = validStyle;
+    invalidStyle.pointDiameter = std::numeric_limits<int>::max();
+    layer.styles = {validStyle, invalidStyle};
+    layer.features = {
+        {{0, 1}, {0, 0}, {0, 0}, 0, true},
+        {{1, 1}, {0, 0}, {0, 0}, 1, true}};
+    const auto scene = MakeMapScene({std::move(layer)});
+    const mwg::Viewport viewport = FitViewport(bounds);
+
+    mwg::activex::OpenGlVectorLayerRenderer renderer;
+    const HRESULT warmUp = renderer.WarmUp(120, 100);
+    if (warmUp == S_FALSE)
+    {
+        GTEST_SKIP() << "OpenGL vector rendering is unavailable on this host.";
+    }
+    ASSERT_EQ(warmUp, S_OK);
+    EXPECT_EQ(
+        renderer.Draw(surface.Get(), bounds, scene, viewport),
+        E_ABORT);
+    EXPECT_EQ(
+        renderer.GetLastFailureReason(),
+        std::wstring_view{
+            L"An OpenGL point size is outside the supported range; "
+            L"this frame was rendered with GDI."});
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 5.0), background);
+}
+
+TEST(VectorLayerRenderer, OpenGlNonBufferedPointsIgnoreHardwarePointSizeRange)
+{
+    using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    const RECT bounds{0, 0, 120, 100};
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+
+    auto scene = MakeMapScene({MakePointLayer({{5.0, 5.0}})});
+    scene.layers.front().drawingOptions.pointDiameter = 100000;
+    scene.layers.front().drawingOptions.pointOutlineWidth = 0;
+    const mwg::Viewport viewport = FitViewport(bounds);
+
+    mwg::activex::OpenGlVectorLayerRenderer renderer;
+    const HRESULT warmUp = renderer.WarmUp(120, 100);
+    if (warmUp == S_FALSE)
+    {
+        GTEST_SKIP() << "OpenGL vector rendering is unavailable on this host.";
+    }
+    ASSERT_EQ(warmUp, S_OK);
+    Access::DisableGpuBuffers(renderer);
+    EXPECT_EQ(
+        renderer.Draw(surface.Get(), bounds, scene, viewport),
+        S_OK);
 }
 
 TEST(VectorLayerRenderer, GdiCompositesOverlappingTranslucentLinesInSceneOrder)
@@ -3520,6 +3889,53 @@ TEST(VectorLayerRenderer, OpenGlFillSupportRequiresAMeshForEveryPolygon)
         mwg::activex::testing::OpenGlVectorLayerRendererTestAccess::IsSceneSupported(
             nonFinite,
             mwg::activex::VectorRenderMode::Outline));
+}
+
+TEST(VectorLayerRenderer, OpenGlOnlyTriangulatesPolygonsWithVisibleFills)
+{
+    using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    const RECT bounds{0, 0, 120, 100};
+    const mwg::Viewport viewport = FitViewport(bounds);
+    auto scene = MakeCategorizedScene();
+    mwg::rendering::VectorRenderScene& layer =
+        Edit(scene.layers.front());
+    layer.polygons = {
+        {{{1.0, 1.0}, {3.0, 1.0}, {3.0, 3.0},
+          {1.0, 3.0}, {1.0, 1.0}}},
+        {{{7.0, 1.0}, {9.0, 3.0}, {7.0, 3.0},
+          {9.0, 1.0}, {7.0, 1.0}}}};
+    layer.styles[1].fillVisible = false;
+    layer.styles[1].outlineVisible = true;
+    layer.styles[1].outlineWidth = 2;
+    layer.fillMeshes.clear();
+
+    EXPECT_TRUE(Access::IsSceneSupported(scene));
+    for (const bool disableGpuBuffers : {false, true})
+    {
+        BitmapSurface surface(120, 100);
+        ASSERT_TRUE(surface.IsValid());
+        ASSERT_NE(
+            FillRect(
+                surface.Get(),
+                &bounds,
+                GetSysColorBrush(COLOR_WINDOW)),
+            0);
+        mwg::activex::OpenGlVectorLayerRenderer renderer;
+        const HRESULT warmUp = renderer.WarmUp(120, 100);
+        if (warmUp == S_FALSE)
+        {
+            GTEST_SKIP()
+                << "OpenGL vector rendering is unavailable on this host.";
+        }
+        ASSERT_EQ(warmUp, S_OK);
+        if (disableGpuBuffers)
+        {
+            Access::DisableGpuBuffers(renderer);
+        }
+        EXPECT_EQ(
+            renderer.Draw(surface.Get(), bounds, scene, viewport),
+            S_OK);
+    }
 }
 
 TEST(VectorLayerRenderer, OpenGlSupportsConcaveMultipartAndHoledScenes)

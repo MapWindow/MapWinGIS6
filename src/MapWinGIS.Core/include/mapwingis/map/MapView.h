@@ -250,6 +250,38 @@ namespace mwg
             LayerId id,
             const LayerDrawingOptions& drawingOptions);
 
+        /// Category mutations invalidate only the affected layer's cached
+        /// scene. Notifications are raised after the map and cache state are
+        /// coherent. See the corresponding Map methods for validation rules.
+        [[nodiscard]] std::optional<CategoryId> AddCategory(
+            LayerId layerId,
+            std::string name,
+            std::string expression,
+            const LayerDrawingOptions& drawingOptions = LayerDrawingOptions{},
+            bool isEnabled = true);
+        bool RemoveCategory(LayerId layerId, CategoryId categoryId) noexcept;
+        bool ClearCategories(LayerId layerId) noexcept;
+        bool MoveCategory(
+            LayerId layerId,
+            CategoryId categoryId,
+            int newPosition);
+        bool SetCategoryName(
+            LayerId layerId,
+            CategoryId categoryId,
+            std::string name);
+        bool SetCategoryExpression(
+            LayerId layerId,
+            CategoryId categoryId,
+            std::string expression);
+        bool SetCategoryDrawingOptions(
+            LayerId layerId,
+            CategoryId categoryId,
+            const LayerDrawingOptions& drawingOptions);
+        bool SetCategoryEnabled(
+            LayerId layerId,
+            CategoryId categoryId,
+            bool isEnabled) noexcept;
+
         /// Adds an observer and returns its subscription identity.
         /// Notifications run synchronously on the mutating thread after one
         /// successful operation, in call order. The view is not thread-safe.

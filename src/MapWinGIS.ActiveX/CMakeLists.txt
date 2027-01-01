@@ -40,6 +40,7 @@ set(MWG_ACTIVEX_HEADERS
     PanBlit.h
     VectorLayerRenderer.h
     VectorRenderBackend.h
+    VectorSceneStyles.h
     ViewTransform.h
     resource.h
 )

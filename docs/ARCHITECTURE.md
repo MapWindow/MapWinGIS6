@@ -581,9 +581,17 @@ at index 0, and each `FeatureGeometryRanges` entry stores one `styleIndex`.
 All geometry from multipart geometries and geometry collections therefore uses
 the source feature's single resolved style without duplicating coordinates.
 Features with null or empty geometry do not add a feature range. No enabled
-category match means the default layer style. Standalone vector scenes use the
-default-constructed drawing options. Renderers will consume this resolved data;
-they do not compile or evaluate category expressions.
+category match means the default layer style. Standalone and legacy featureless
+vector scenes use the layer drawing options as their uniform style. GDI and
+OpenGL consume the resolved style table without compiling or evaluating
+category expressions. OpenGL stores the style index with cached geometry and
+reuses the uploaded buffers when only the viewport changes.
+
+Successful category mutations through `MapView` invalidate only the changed
+layer's cached scene before publishing `CategoriesChanged`. Other map layers
+retain their immutable geometry snapshots. Category expression, order, enabled
+state, and style changes therefore rebuild feature assignments without
+changing the source dataset or invalidating unrelated layers.
 
 Point symbols keep a device-pixel size while navigating. Their fill, outline,
 diameter, outline width, visibility, and transparency are included in the

@@ -92,6 +92,7 @@
     <ClInclude Include="PanBlit.h" />
     <ClInclude Include="VectorLayerRenderer.h" />
     <ClInclude Include="VectorRenderBackend.h" />
+    <ClInclude Include="VectorSceneStyles.h" />
     <ClInclude Include="ViewTransform.h" />
     <ClInclude Include="resource.h" />
   </ItemGroup>

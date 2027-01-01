@@ -1058,6 +1058,133 @@ namespace mwg
         return true;
     }
 
+    std::optional<CategoryId> MapView::AddCategory(
+        const LayerId layerId,
+        std::string name,
+        std::string expression,
+        const LayerDrawingOptions& drawingOptions,
+        const bool isEnabled)
+    {
+        const std::optional<CategoryId> categoryId = _impl->_map.AddCategory(
+            layerId,
+            std::move(name),
+            std::move(expression),
+            drawingOptions,
+            isEnabled);
+        if (!categoryId.has_value())
+        {
+            return std::nullopt;
+        }
+        (void)InvalidateLayerScene(layerId);
+        _impl->NotifyLayerChange({MapLayerChangeType::CategoriesChanged, layerId});
+        return categoryId;
+    }
+
+    bool MapView::RemoveCategory(
+        const LayerId layerId,
+        const CategoryId categoryId) noexcept
+    {
+        if (!_impl->_map.RemoveCategory(layerId, categoryId))
+        {
+            return false;
+        }
+        (void)InvalidateLayerScene(layerId);
+        _impl->NotifyLayerChange({MapLayerChangeType::CategoriesChanged, layerId});
+        return true;
+    }
+
+    bool MapView::ClearCategories(const LayerId layerId) noexcept
+    {
+        if (!_impl->_map.ClearCategories(layerId))
+        {
+            return false;
+        }
+        (void)InvalidateLayerScene(layerId);
+        _impl->NotifyLayerChange({MapLayerChangeType::CategoriesChanged, layerId});
+        return true;
+    }
+
+    bool MapView::MoveCategory(
+        const LayerId layerId,
+        const CategoryId categoryId,
+        const int newPosition)
+    {
+        if (!_impl->_map.MoveCategory(layerId, categoryId, newPosition))
+        {
+            return false;
+        }
+        (void)InvalidateLayerScene(layerId);
+        _impl->NotifyLayerChange({MapLayerChangeType::CategoriesChanged, layerId});
+        return true;
+    }
+
+    bool MapView::SetCategoryName(
+        const LayerId layerId,
+        const CategoryId categoryId,
+        std::string name)
+    {
+        if (!_impl->_map.SetCategoryName(
+                layerId,
+                categoryId,
+                std::move(name)))
+        {
+            return false;
+        }
+        _impl->NotifyLayerChange({MapLayerChangeType::CategoriesChanged, layerId});
+        return true;
+    }
+
+    bool MapView::SetCategoryExpression(
+        const LayerId layerId,
+        const CategoryId categoryId,
+        std::string expression)
+    {
+        if (!_impl->_map.SetCategoryExpression(
+                layerId,
+                categoryId,
+                std::move(expression)))
+        {
+            return false;
+        }
+        (void)InvalidateLayerScene(layerId);
+        _impl->NotifyLayerChange({MapLayerChangeType::CategoriesChanged, layerId});
+        return true;
+    }
+
+    bool MapView::SetCategoryDrawingOptions(
+        const LayerId layerId,
+        const CategoryId categoryId,
+        const LayerDrawingOptions& drawingOptions)
+    {
+        if (!_impl->_map.SetCategoryDrawingOptions(
+                layerId,
+                categoryId,
+                drawingOptions))
+        {
+            return false;
+        }
+        (void)InvalidateLayerScene(layerId);
+        _impl->NotifyLayerChange({MapLayerChangeType::CategoriesChanged, layerId});
+        return true;
+    }
+
+    bool MapView::SetCategoryEnabled(
+        const LayerId layerId,
+        const CategoryId categoryId,
+        const bool isEnabled) noexcept
+    {
+        if (!_impl->_map.SetCategoryEnabled(
+                layerId,
+                categoryId,
+                isEnabled))
+        {
+            return false;
+        }
+        (void)InvalidateLayerScene(layerId);
+        _impl->NotifyLayerChange({MapLayerChangeType::CategoriesChanged, layerId});
+        return true;
+    }
+
     MapLayerChangeObserverId MapView::AddLayerChangeObserver(
         MapLayerChangeObserver observer)
     {

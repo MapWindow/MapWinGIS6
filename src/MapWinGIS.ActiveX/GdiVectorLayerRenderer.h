@@ -20,9 +20,10 @@ namespace mwg::activex
     public:
         /// Draws the layers bottom first. Finite vertices outside the GDI
         /// coordinate range are clipped before drawing; polyline parts remain
-        /// independent. Points use a device-sized circular symbol whose style
-        /// is shared by every point in the draw. A layer with a non-finite
-        /// vertex is skipped as a whole and listed by GetFailedLayers.
+        /// independent. Geometry uses the resolved feature style from the
+        /// scene, while points retain a device-sized circular symbol. A layer
+        /// with a non-finite vertex is skipped as a whole and listed by
+        /// GetFailedLayers.
         /// Returns E_INVALIDARG when every layer was skipped, and S_OK when
         /// the scene has no layers.
         [[nodiscard]] HRESULT Draw(

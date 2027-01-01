@@ -2,7 +2,7 @@
 
 /**
  * @file OpenGlVectorLayerRenderer.h
- * @brief Declares the WGL-backed tile, point, polyline, fill, and outline renderer.
+ * @brief Declares the WGL-backed tile and categorized vector renderer.
  *
  * The backend owns a reusable OpenGL context, created on a hidden window that
  * is never presented. Immutable scene geometry is cached in GPU buffers, then
@@ -73,7 +73,8 @@ namespace mwg::activex
          * boundaries from the original rings. Outline mode draws the original
          * rings without requiring fill meshes. Polyline parts are always
          * drawn independently. Points use device-sized circular symbols.
-         * Polygons retain the GDI backend's painter order within a layer.
+         * Geometry uses the scene's resolved per-feature style, and polygons
+         * retain the GDI backend's painter order within a layer.
          * Draws all layers into one frame, bottom first. Returns S_FALSE
          * without drawing when fill-mesh preparation fails or when no OpenGL
          * context with framebuffer-object support is available, so callers
