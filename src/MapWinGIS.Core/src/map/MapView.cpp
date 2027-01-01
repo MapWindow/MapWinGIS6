@@ -76,6 +76,9 @@ namespace mwg
                 std::make_shared<rendering::VectorRenderScene>(*scene);
             updated->styles.clear();
             updated->styles.push_back(drawingOptions);
+            std::vector<std::size_t> categoryStyleRemap(
+                scene->styles.size(),
+                std::numeric_limits<std::size_t>::max());
             for (rendering::FeatureGeometryRanges& feature :
                  updated->features)
             {
@@ -84,21 +87,31 @@ namespace mwg
                     throw InvalidArgument(
                         "Layer scene feature has an invalid style index");
                 }
-                const LayerDrawingOptions& style = feature.usesDefaultStyle
-                    ? drawingOptions
-                    : scene->styles[feature.styleIndex];
-                const auto existing = std::find(
-                    updated->styles.begin(),
-                    updated->styles.end(),
-                    style);
-                feature.styleIndex = existing == updated->styles.end()
-                    ? updated->styles.size()
-                    : static_cast<std::size_t>(
-                        existing - updated->styles.begin());
-                if (existing == updated->styles.end())
+                if (feature.usesDefaultStyle)
                 {
-                    updated->styles.push_back(style);
+                    feature.styleIndex = 0;
+                    continue;
                 }
+                std::size_t& remapped =
+                    categoryStyleRemap[feature.styleIndex];
+                if (remapped == std::numeric_limits<std::size_t>::max())
+                {
+                    const LayerDrawingOptions& style =
+                        scene->styles[feature.styleIndex];
+                    const auto existing = std::find(
+                        updated->styles.begin(),
+                        updated->styles.end(),
+                        style);
+                    remapped = existing == updated->styles.end()
+                        ? updated->styles.size()
+                        : static_cast<std::size_t>(
+                            existing - updated->styles.begin());
+                    if (existing == updated->styles.end())
+                    {
+                        updated->styles.push_back(style);
+                    }
+                }
+                feature.styleIndex = remapped;
             }
             return updated;
         }
@@ -1000,6 +1013,7 @@ namespace mwg
         const LayerId id,
         const LayerDrawingOptions& drawingOptions)
     {
+        const LayerDrawingOptions requestedDrawingOptions = drawingOptions;
         auto cached = _impl->_layerScenes.find(id);
         std::shared_ptr<const rendering::VectorRenderScene> updatedScene;
         if (cached != _impl->_layerScenes.end())
@@ -1009,11 +1023,13 @@ namespace mwg
                         &cached->second.scene))
             {
                 updatedScene =
-                    WithLayerDrawingOptions(drawable->scene, drawingOptions);
+                    WithLayerDrawingOptions(
+                        drawable->scene, requestedDrawingOptions);
             }
         }
 
-        if (!_impl->_map.SetLayerDrawingOptions(id, drawingOptions))
+        if (!_impl->_map.SetLayerDrawingOptions(
+                id, requestedDrawingOptions))
         {
             return false;
         }
@@ -1024,7 +1040,7 @@ namespace mwg
                 std::get_if<rendering::LayerRenderScene>(
                     &cached->second.scene);
             drawable->scene = updatedScene;
-            drawable->drawingOptions = drawingOptions;
+            drawable->drawingOptions = requestedDrawingOptions;
             for (rendering::LayerRenderScene& published :
                  _impl->_scene.layers)
             {
@@ -1033,7 +1049,7 @@ namespace mwg
                     continue;
                 }
                 published.scene = std::move(updatedScene);
-                published.drawingOptions = drawingOptions;
+                published.drawingOptions = requestedDrawingOptions;
                 break;
             }
         }

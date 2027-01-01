@@ -839,12 +839,15 @@ TEST_F(MapViewTest, DrawingOptionsChangePreservesCategoryStyleAfterDeduplication
     scene.features[0].usesDefaultStyle = true;
     scene.features[1].styleIndex = 1;
     scene.features[1].usesDefaultStyle = false;
-    const auto prepared =
+    auto prepared =
         std::make_shared<const rendering::VectorRenderScene>(std::move(scene));
     const LayerId id =
         _view.AddLayer(dataset, prepared, 0, originalDefault);
+    const LayerDrawingOptions& borrowedCategoryStyle =
+        _view.Scene().layers.front().scene->styles[1];
+    prepared.reset();
 
-    ASSERT_TRUE(_view.SetLayerDrawingOptions(id, categoryStyle));
+    ASSERT_TRUE(_view.SetLayerDrawingOptions(id, borrowedCategoryStyle));
     ASSERT_EQ(_view.Scene().layers.size(), 1U);
     const rendering::VectorRenderScene& deduplicated =
         *_view.Scene().layers.front().scene;
