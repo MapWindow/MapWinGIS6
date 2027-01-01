@@ -3,6 +3,9 @@
 /**
  * @file MapRenderScene.cpp
  * @brief Builds owned render data for all visible layers of a map.
+ *
+ * Resolves per-feature category styles while source features are alive and
+ * preserves their indices through optional display-projection transforms.
  */
 #include "mapwingis/rendering/MapRenderScene.h"
 
@@ -634,7 +637,11 @@ namespace mwg::rendering
                 layer.DisplayProjection();
             if (!display.has_value())
             {
-                scene = detail::BuildVectorRenderScene(layer.Source(), options);
+                scene = detail::BuildVectorRenderScene(
+                    layer.Source(),
+                    options,
+                    layer.DrawingOptions(),
+                    &layer.Categories());
             }
             else
             {
@@ -647,7 +654,11 @@ namespace mwg::rendering
 
                 if (source.IsSame(*display))
                 {
-                    scene = detail::BuildVectorRenderScene(layer.Source(), options);
+                    scene = detail::BuildVectorRenderScene(
+                        layer.Source(),
+                        options,
+                        layer.DrawingOptions(),
+                        &layer.Categories());
                 }
                 else
                 {
@@ -694,7 +705,10 @@ namespace mwg::rendering
                     }
 
                     scene = detail::BuildVectorRenderScene(
-                        layer.Source(), sourceOptions);
+                        layer.Source(),
+                        sourceOptions,
+                        layer.DrawingOptions(),
+                        &layer.Categories());
                     TransformScene(
                         scene,
                         forward,

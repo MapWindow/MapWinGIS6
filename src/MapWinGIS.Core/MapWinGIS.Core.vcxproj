@@ -73,6 +73,7 @@
     <ClInclude Include="include\mapwingis\rendering\PolygonTriangulation.h" />
     <ClInclude Include="include\mapwingis\rendering\TileRenderScene.h" />
     <ClInclude Include="include\mapwingis\rendering\VectorRenderScene.h" />
+    <ClInclude Include="include\mapwingis\symbology\Category.h" />
     <ClInclude Include="include\mapwingis\tiles\TileCache.h" />
     <ClInclude Include="include\mapwingis\tiles\TileLayer.h" />
     <ClInclude Include="include\mapwingis\tiles\TileManager.h" />
@@ -81,6 +82,8 @@
     <ClInclude Include="src\internal\GdalDiagnosticDispatch.h" />
     <ClInclude Include="src\internal\GdalExecution.h" />
     <ClInclude Include="src\internal\GdalProgressAdapterAccess.h" />
+    <ClInclude Include="src\internal\CategoryCollectionAccess.h" />
+    <ClInclude Include="src\internal\LayerDrawingOptionsValidation.h" />
     <ClInclude Include="src\internal\Utf8.h" />
     <ClInclude Include="src\internal\VectorLayerAccess.h" />
     <ClInclude Include="src\internal\VectorRenderSceneBuilder.h" />
@@ -98,6 +101,7 @@
     <ClCompile Include="src\map\Map.cpp" />
     <ClCompile Include="src\map\MapView.cpp" />
     <ClCompile Include="src\map\Viewport.cpp" />
+    <ClCompile Include="src\symbology\Category.cpp" />
     <ClCompile Include="src\projection\Projection.cpp" />
     <ClCompile Include="src\vector\VectorDataset.cpp" />
     <ClCompile Include="src\rendering\MapRenderScene.cpp" />

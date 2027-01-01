@@ -141,6 +141,13 @@ namespace mwg::test
         const std::filesystem::path& directory,
         const std::string& fileName);
 
+    /// Writes a projectionless GeoPackage containing one WKT geometry.
+    std::filesystem::path MakeWktGeometryDataset(
+        const std::filesystem::path& directory,
+        const std::string& fileName,
+        int geometryType,
+        const char* geometryWkt);
+
     /// Sets the SRS ID in both metadata tables of a generated GeoPackage.
     void SetGeoPackageSrsId(const std::filesystem::path& path, int srsId);
 

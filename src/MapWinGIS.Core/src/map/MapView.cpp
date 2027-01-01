@@ -57,6 +57,65 @@ namespace mwg
             }
         }
 
+        [[nodiscard]] std::shared_ptr<const rendering::VectorRenderScene>
+            WithLayerDrawingOptions(
+                const std::shared_ptr<const rendering::VectorRenderScene>& scene,
+                const LayerDrawingOptions& drawingOptions)
+        {
+            if (scene->styles.empty())
+            {
+                throw InvalidArgument(
+                    "Layer scene must contain a default drawing style");
+            }
+            if (scene->styles.front() == drawingOptions)
+            {
+                return scene;
+            }
+
+            auto updated =
+                std::make_shared<rendering::VectorRenderScene>(*scene);
+            updated->styles.clear();
+            updated->styles.push_back(drawingOptions);
+            std::vector<std::size_t> categoryStyleRemap(
+                scene->styles.size(),
+                std::numeric_limits<std::size_t>::max());
+            for (rendering::FeatureGeometryRanges& feature :
+                 updated->features)
+            {
+                if (feature.styleIndex >= scene->styles.size())
+                {
+                    throw InvalidArgument(
+                        "Layer scene feature has an invalid style index");
+                }
+                if (feature.usesDefaultStyle)
+                {
+                    feature.styleIndex = 0;
+                    continue;
+                }
+                std::size_t& remapped =
+                    categoryStyleRemap[feature.styleIndex];
+                if (remapped == std::numeric_limits<std::size_t>::max())
+                {
+                    const LayerDrawingOptions& style =
+                        scene->styles[feature.styleIndex];
+                    const auto existing = std::find(
+                        updated->styles.begin(),
+                        updated->styles.end(),
+                        style);
+                    remapped = existing == updated->styles.end()
+                        ? updated->styles.size()
+                        : static_cast<std::size_t>(
+                            existing - updated->styles.begin());
+                    if (existing == updated->styles.end())
+                    {
+                        updated->styles.push_back(style);
+                    }
+                }
+                feature.styleIndex = remapped;
+            }
+            return updated;
+        }
+
         [[nodiscard]] std::pair<std::optional<int>, std::optional<int>>
             ClampTileZoomRange(
                 const TileProvider& provider,
@@ -738,7 +797,11 @@ namespace mwg
         {
             throw InvalidArgument("Layer scene must not be null");
         }
-
+        if (scene->styles.empty())
+        {
+            throw InvalidArgument(
+                "Layer scene must contain a default drawing style");
+        }
         (void)Scene();
         const bool empty = scene->Empty();
         if (empty)
@@ -768,18 +831,47 @@ namespace mwg
         }
         auto cachedScene = staged.extract(staged.begin());
 
-        const LayerId id = AddLayerWithoutNotification(
-            std::move(dataset), layerIndex, drawingOptions);
-        cachedScene.key() = id;
-        const MapLayer* addedLayer = _impl->_map.FindLayer(id);
-        if (addedLayer == nullptr)
+        const std::optional<mwg::Projection> previousProjection =
+            _impl->_map.Projection();
+        std::optional<LayerId> addedId;
+        try
         {
-            throw CoreError("The added map layer is missing");
+            addedId = drawingOptions.has_value()
+                ? _impl->_map.AddLayer(
+                    std::move(dataset), layerIndex, *drawingOptions)
+                : _impl->_map.AddLayer(std::move(dataset), layerIndex);
+            _impl->_sceneStale = true;
+            const MapLayer* addedLayer =
+                _impl->_map.FindLayer(*addedId);
+            if (addedLayer == nullptr)
+            {
+                throw CoreError("The added map layer is missing");
+            }
+            scene = WithLayerDrawingOptions(
+                scene, addedLayer->DrawingOptions());
+            if (!_impl->_viewport.HasView())
+            {
+                (void)FitToMap();
+            }
         }
-        if (auto* drawable =
-                std::get_if<rendering::LayerRenderScene>(&cachedScene.mapped().scene))
+        catch (...)
         {
-            drawable->drawingOptions = addedLayer->DrawingOptions();
+            if (addedId.has_value())
+            {
+                (void)RollbackLayerAdd(*addedId, previousProjection);
+            }
+            throw;
+        }
+        const LayerId id = *addedId;
+        const MapLayer& addedLayer = _impl->_map.Layer(
+            static_cast<int>(_impl->_map.LayerCount()) - 1);
+        cachedScene.key() = id;
+        if (auto* drawable =
+                std::get_if<rendering::LayerRenderScene>(
+                    &cachedScene.mapped().scene))
+        {
+            drawable->scene = scene;
+            drawable->drawingOptions = addedLayer.DrawingOptions();
         }
         if (empty)
         {
@@ -798,7 +890,7 @@ namespace mwg
         else
         {
             _impl->_scene.layers.push_back(
-                {id, std::move(scene), addedLayer->DrawingOptions()});
+                {id, std::move(scene), addedLayer.DrawingOptions()});
         }
         _impl->_sceneStale = false;
         _impl->NotifyLayerChange({
@@ -921,25 +1013,43 @@ namespace mwg
         const LayerId id,
         const LayerDrawingOptions& drawingOptions)
     {
-        if (!_impl->_map.SetLayerDrawingOptions(id, drawingOptions))
+        const LayerDrawingOptions requestedDrawingOptions = drawingOptions;
+        auto cached = _impl->_layerScenes.find(id);
+        std::shared_ptr<const rendering::VectorRenderScene> updatedScene;
+        if (cached != _impl->_layerScenes.end())
+        {
+            if (const auto* drawable =
+                    std::get_if<rendering::LayerRenderScene>(
+                        &cached->second.scene))
+            {
+                updatedScene =
+                    WithLayerDrawingOptions(
+                        drawable->scene, requestedDrawingOptions);
+            }
+        }
+
+        if (!_impl->_map.SetLayerDrawingOptions(
+                id, requestedDrawingOptions))
         {
             return false;
         }
 
-        const auto cached = _impl->_layerScenes.find(id);
-        if (cached != _impl->_layerScenes.end())
+        if (updatedScene != nullptr)
         {
-            if (auto* drawable = std::get_if<rendering::LayerRenderScene>(
-                    &cached->second.scene))
+            auto* drawable =
+                std::get_if<rendering::LayerRenderScene>(
+                    &cached->second.scene);
+            drawable->scene = updatedScene;
+            drawable->drawingOptions = requestedDrawingOptions;
+            for (rendering::LayerRenderScene& published :
+                 _impl->_scene.layers)
             {
-                drawable->drawingOptions = drawingOptions;
-            }
-        }
-        for (rendering::LayerRenderScene& drawable : _impl->_scene.layers)
-        {
-            if (drawable.layerId == id)
-            {
-                drawable.drawingOptions = drawingOptions;
+                if (published.layerId != id)
+                {
+                    continue;
+                }
+                published.scene = std::move(updatedScene);
+                published.drawingOptions = requestedDrawingOptions;
                 break;
             }
         }

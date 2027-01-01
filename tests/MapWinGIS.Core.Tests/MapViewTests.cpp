@@ -628,8 +628,10 @@ TEST_F(MapViewTest, PreparedLayersRetainTheirGeometryUntilInvalidated)
     MapView view;
     auto first = rendering::CreateVectorRenderScene(*dataset);
     auto second = rendering::CreateVectorRenderScene(*dataset);
-    const auto* firstPolygons = first.polygons.Coordinates().data();
-    const auto* secondPolygons = second.polygons.Coordinates().data();
+    const std::size_t firstPolygonCoordinates =
+        first.polygons.Coordinates().size();
+    const std::size_t secondPolygonCoordinates =
+        second.polygons.Coordinates().size();
     ASSERT_EQ(driver.readCalls, 8);
 
     const LayerId firstId = view.AddLayer(dataset, std::move(first));
@@ -639,8 +641,12 @@ TEST_F(MapViewTest, PreparedLayersRetainTheirGeometryUntilInvalidated)
     ASSERT_EQ(view.Scene().layers.size(), 2U);
     EXPECT_EQ(view.Scene().layers[0].layerId, firstId);
     EXPECT_EQ(view.Scene().layers[1].layerId, secondId);
-    EXPECT_EQ(view.Scene().layers[0].scene->polygons.Coordinates().data(), firstPolygons);
-    EXPECT_EQ(view.Scene().layers[1].scene->polygons.Coordinates().data(), secondPolygons);
+    EXPECT_EQ(
+        view.Scene().layers[0].scene->polygons.Coordinates().size(),
+        firstPolygonCoordinates);
+    EXPECT_EQ(
+        view.Scene().layers[1].scene->polygons.Coordinates().size(),
+        secondPolygonCoordinates);
     EXPECT_EQ(driver.readCalls, 8);
 
     EXPECT_TRUE(view.InvalidateScene());
@@ -654,7 +660,8 @@ TEST_F(MapViewTest, SharedPreparedSceneIsStoredWithoutCopyAndOutlivesInvalidatio
     const auto prepared = std::make_shared<const rendering::VectorRenderScene>(
         rendering::CreateVectorRenderScene(*dataset));
 
-    const LayerId id = _view.AddLayer(dataset, prepared);
+    const LayerId id = _view.AddLayer(
+        dataset, prepared, 0, prepared->styles.front());
     ASSERT_EQ(_view.Scene().layers.size(), 1U);
     EXPECT_EQ(_view.Scene().layers.front().layerId, id);
     EXPECT_EQ(_view.Scene().layers.front().scene, prepared);
@@ -669,6 +676,31 @@ TEST_F(MapViewTest, SharedPreparedSceneIsStoredWithoutCopyAndOutlivesInvalidatio
     EXPECT_TRUE(_view.RemoveLayer(id));
     ASSERT_EQ(held->polygons.size(), 1U);
     EXPECT_EQ(held->polygons.front().front().size(), 5U);
+}
+
+TEST_F(MapViewTest, PreparedLayersUseDestinationGeneratedDrawingOptions)
+{
+    const auto dataset = OpenRectangles({{0.0, 0.0, 1.0, 1.0}});
+    const auto prepared = std::make_shared<const rendering::VectorRenderScene>(
+        rendering::CreateVectorRenderScene(*dataset));
+
+    const LayerId first = _view.AddLayer(dataset, prepared);
+    const LayerId second = _view.AddLayer(dataset, prepared);
+
+    const LayerDrawingOptions firstOptions =
+        _view.GetMap().FindLayer(first)->DrawingOptions();
+    const LayerDrawingOptions secondOptions =
+        _view.GetMap().FindLayer(second)->DrawingOptions();
+    EXPECT_NE(firstOptions.fillColor, prepared->styles.front().fillColor);
+    EXPECT_NE(firstOptions.fillColor, secondOptions.fillColor);
+
+    const auto& scene = _view.Scene();
+    ASSERT_EQ(scene.layers.size(), 2U);
+    EXPECT_EQ(scene.layers[0].drawingOptions, firstOptions);
+    EXPECT_EQ(scene.layers[0].scene->styles.front(), firstOptions);
+    EXPECT_EQ(scene.layers[1].drawingOptions, secondOptions);
+    EXPECT_EQ(scene.layers[1].scene->styles.front(), secondOptions);
+    EXPECT_EQ(prepared->styles.front(), LayerDrawingOptions{});
 }
 
 TEST_F(MapViewTest, PreparedLayersKeepExplicitDrawingOptionsInMapCacheAndScene)
@@ -697,24 +729,42 @@ TEST_F(MapViewTest, PreparedLayersKeepExplicitDrawingOptionsInMapCacheAndScene)
 
     const auto& firstScene = _view.Scene();
     ASSERT_EQ(firstScene.layers.size(), 1U);
-    EXPECT_EQ(firstScene.layers.front().scene, prepared);
+    EXPECT_NE(firstScene.layers.front().scene, prepared);
     EXPECT_EQ(firstScene.layers.front().drawingOptions, options);
+    ASSERT_FALSE(firstScene.layers.front().scene->styles.empty());
+    EXPECT_EQ(firstScene.layers.front().scene->styles.front(), options);
+    EXPECT_EQ(
+        prepared->styles.front(),
+        LayerDrawingOptions{});
 
     const auto& cachedScene = _view.Scene();
     ASSERT_EQ(cachedScene.layers.size(), 1U);
-    EXPECT_EQ(cachedScene.layers.front().scene, prepared);
+    EXPECT_EQ(
+        cachedScene.layers.front().scene,
+        firstScene.layers.front().scene);
     EXPECT_EQ(cachedScene.layers.front().drawingOptions, options);
 }
 
 TEST_F(MapViewTest, DrawingOptionsChangeKeepsGeometryAndSceneSnapshotsCoherent)
 {
-    const auto dataset = OpenRectangles({{0.0, 0.0, 1.0, 1.0}});
+    VectorReadTestDriver driver;
+    const std::shared_ptr<VectorDataset> dataset =
+        VectorDataset::Open(VectorReadTestDriver::kPath);
+    rendering::VectorRenderSceneOptions sceneOptions;
+    sceneOptions.prepareFillMeshes = true;
     const auto prepared = std::make_shared<const rendering::VectorRenderScene>(
-        rendering::CreateVectorRenderScene(*dataset));
+        rendering::CreateVectorRenderScene(*dataset, sceneOptions));
     const LayerId id = _view.AddLayer(dataset, prepared);
     ASSERT_EQ(_view.Scene().layers.size(), 1U);
     const std::shared_ptr<const rendering::VectorRenderScene> geometry =
         _view.Scene().layers.front().scene;
+    const LayerDrawingOptions originalStyle =
+        geometry->styles.front();
+    ASSERT_FALSE(geometry->fillMeshes.empty());
+    const std::size_t meshCount = geometry->fillMeshes.size();
+    const std::int64_t sourceFeatureCount = geometry->sourceFeatureCount;
+    const Extent extent = geometry->extent;
+    const int readsAfterBuild = driver.readCalls;
 
     LayerDrawingOptions updated =
         _view.GetMap().FindLayer(id)->DrawingOptions();
@@ -737,18 +787,117 @@ TEST_F(MapViewTest, DrawingOptionsChangeKeepsGeometryAndSceneSnapshotsCoherent)
             ASSERT_NE(_view.GetMap().FindLayer(id), nullptr);
             EXPECT_EQ(_view.GetMap().FindLayer(id)->DrawingOptions(), updated);
             ASSERT_EQ(_view.Scene().layers.size(), 1U);
-            EXPECT_EQ(_view.Scene().layers.front().scene, geometry);
+            EXPECT_NE(_view.Scene().layers.front().scene, geometry);
+            EXPECT_EQ(
+                _view.Scene().layers.front().scene->styles.front(),
+                updated);
             EXPECT_EQ(
                 _view.Scene().layers.front().drawingOptions,
                 updated);
+            EXPECT_EQ(driver.readCalls, readsAfterBuild);
         });
 
     ASSERT_TRUE(_view.SetLayerDrawingOptions(id, updated));
     EXPECT_TRUE(observed);
     EXPECT_EQ(_view.GetMap().FindLayer(id)->DrawingOptions(), updated);
     ASSERT_EQ(_view.Scene().layers.size(), 1U);
-    EXPECT_EQ(_view.Scene().layers.front().scene, geometry);
+    EXPECT_NE(_view.Scene().layers.front().scene, geometry);
     EXPECT_EQ(_view.Scene().layers.front().drawingOptions, updated);
+    EXPECT_EQ(_view.Scene().layers.front().scene->fillMeshes.size(), meshCount);
+    EXPECT_EQ(
+        _view.Scene().layers.front().scene->sourceFeatureCount,
+        sourceFeatureCount);
+    EXPECT_DOUBLE_EQ(
+        _view.Scene().layers.front().scene->extent.xMin, extent.xMin);
+    EXPECT_DOUBLE_EQ(
+        _view.Scene().layers.front().scene->extent.yMin, extent.yMin);
+    EXPECT_DOUBLE_EQ(
+        _view.Scene().layers.front().scene->extent.xMax, extent.xMax);
+    EXPECT_DOUBLE_EQ(
+        _view.Scene().layers.front().scene->extent.yMax, extent.yMax);
+    EXPECT_EQ(driver.readCalls, readsAfterBuild);
+    EXPECT_EQ(geometry->styles.front(), originalStyle);
+}
+
+TEST_F(MapViewTest, DrawingOptionsChangePreservesCategoryStyleAfterDeduplication)
+{
+    const auto dataset = OpenRectangles({
+        {0.0, 0.0, 1.0, 1.0},
+        {2.0, 2.0, 3.0, 3.0}});
+    LayerDrawingOptions originalDefault;
+    originalDefault.fillColor = {10, 20, 30};
+    LayerDrawingOptions categoryStyle;
+    categoryStyle.fillColor = {40, 50, 60};
+    LayerDrawingOptions replacementDefault;
+    replacementDefault.fillColor = {70, 80, 90};
+
+    rendering::VectorRenderScene scene =
+        rendering::CreateVectorRenderScene(*dataset);
+    ASSERT_EQ(scene.features.size(), 2U);
+    scene.styles = {originalDefault, categoryStyle};
+    scene.features[0].styleIndex = 0;
+    scene.features[0].usesDefaultStyle = true;
+    scene.features[1].styleIndex = 1;
+    scene.features[1].usesDefaultStyle = false;
+    auto prepared =
+        std::make_shared<const rendering::VectorRenderScene>(std::move(scene));
+    const LayerId id =
+        _view.AddLayer(dataset, prepared, 0, originalDefault);
+    const LayerDrawingOptions& borrowedCategoryStyle =
+        _view.Scene().layers.front().scene->styles[1];
+    prepared.reset();
+
+    ASSERT_TRUE(_view.SetLayerDrawingOptions(id, borrowedCategoryStyle));
+    ASSERT_EQ(_view.Scene().layers.size(), 1U);
+    const rendering::VectorRenderScene& deduplicated =
+        *_view.Scene().layers.front().scene;
+    ASSERT_EQ(deduplicated.styles.size(), 1U);
+    EXPECT_TRUE(deduplicated.features[0].usesDefaultStyle);
+    EXPECT_FALSE(deduplicated.features[1].usesDefaultStyle);
+
+    ASSERT_TRUE(_view.SetLayerDrawingOptions(id, replacementDefault));
+    const rendering::VectorRenderScene& updated =
+        *_view.Scene().layers.front().scene;
+    ASSERT_EQ(updated.features.size(), 2U);
+    EXPECT_EQ(
+        updated.styles[updated.features[0].styleIndex],
+        replacementDefault);
+    EXPECT_EQ(
+        updated.styles[updated.features[1].styleIndex],
+        categoryStyle);
+}
+
+TEST_F(MapViewTest, DrawingOptionsChangePreservesInitiallyEqualCategoryStyle)
+{
+    const auto dataset = OpenRectangles({
+        {0.0, 0.0, 1.0, 1.0},
+        {2.0, 2.0, 3.0, 3.0}});
+    LayerDrawingOptions originalStyle;
+    originalStyle.fillColor = {10, 20, 30};
+    LayerDrawingOptions replacementDefault;
+    replacementDefault.fillColor = {40, 50, 60};
+
+    rendering::VectorRenderScene scene =
+        rendering::CreateVectorRenderScene(*dataset);
+    ASSERT_EQ(scene.features.size(), 2U);
+    scene.styles = {originalStyle};
+    scene.features[0].usesDefaultStyle = true;
+    scene.features[1].usesDefaultStyle = false;
+    const auto prepared =
+        std::make_shared<const rendering::VectorRenderScene>(std::move(scene));
+    const LayerId id =
+        _view.AddLayer(dataset, prepared, 0, originalStyle);
+
+    ASSERT_TRUE(_view.SetLayerDrawingOptions(id, replacementDefault));
+    const rendering::VectorRenderScene& updated =
+        *_view.Scene().layers.front().scene;
+    ASSERT_EQ(updated.features.size(), 2U);
+    EXPECT_EQ(
+        updated.styles[updated.features[0].styleIndex],
+        replacementDefault);
+    EXPECT_EQ(
+        updated.styles[updated.features[1].styleIndex],
+        originalStyle);
 }
 
 TEST_F(MapViewTest, NullPreparedSceneIsRejectedBeforeTheMapChanges)

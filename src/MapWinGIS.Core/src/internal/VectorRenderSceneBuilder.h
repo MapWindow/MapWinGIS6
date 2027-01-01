@@ -4,14 +4,20 @@
  * @file VectorRenderSceneBuilder.h
  * @brief Declares private scene building shared by layer and map scenes.
  *
- * Shares vector geometry preparation and per-layer failure classification between
- * standalone map snapshots and the map view's scene cache.
+ * Shares vector geometry preparation, feature style resolution, and
+ * per-layer failure classification between standalone map snapshots and
+ * the map view's scene cache.
  */
 #pragma once
 
 #include <variant>
 
 #include "mapwingis/rendering/MapRenderScene.h"
+
+namespace mwg
+{
+    class CategoryCollection;
+}
 
 namespace mwg::rendering::detail
 {
@@ -32,6 +38,15 @@ namespace mwg::rendering::detail
     [[nodiscard]] VectorRenderScene BuildVectorRenderScene(
         const VectorLayer& layer,
         const VectorRenderSceneOptions& options = {});
+
+    /// Builds a scene with the layer default style and category priority
+    /// table. The category collection and feature expressions remain private
+    /// to the builder and are evaluated before each OGR feature is released.
+    [[nodiscard]] VectorRenderScene BuildVectorRenderScene(
+        const VectorLayer& layer,
+        const VectorRenderSceneOptions& options,
+        const LayerDrawingOptions& defaultDrawingOptions,
+        const CategoryCollection* categories);
 
     /// Rejects programmer errors in scene options before per-layer failures
     /// can convert them into skipped-layer diagnostics.

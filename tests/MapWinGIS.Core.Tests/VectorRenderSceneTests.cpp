@@ -4,8 +4,8 @@
  * @file VectorRenderSceneTests.cpp
  * @brief Tests backend-neutral scene creation from vector layers.
  *
- * Verifies that generated geometry becomes owned scene data with feature
- * boundaries, source extents, and coordinates preserved.
+ * Verifies that generated geometry and default style metadata become owned
+ * scene data with feature boundaries, source extents, and coordinates preserved.
  */
 #include <gtest/gtest.h>
 
@@ -695,6 +695,9 @@ TEST(VectorRenderScene, ConvertsPointAndMultiPointCoordinates)
         EXPECT_EQ(scene.features.front().points.count, expectedCount);
         EXPECT_EQ(scene.features.front().polylines.count, 0u);
         EXPECT_EQ(scene.features.front().polygons.count, 0u);
+        EXPECT_EQ(scene.features.front().styleIndex, 0u);
+        ASSERT_EQ(scene.styles.size(), 1u);
+        EXPECT_EQ(scene.styles[0], LayerDrawingOptions{});
     }
 }
 
@@ -755,6 +758,9 @@ TEST(VectorRenderScene, ConvertsLineStringAndMultiLineStringParts)
         ASSERT_EQ(scene.features.size(), 1u);
         EXPECT_EQ(scene.features.front().polylines.offset, 0u);
         EXPECT_EQ(scene.features.front().polylines.count, expectedParts);
+        EXPECT_EQ(scene.features.front().styleIndex, 0u);
+        ASSERT_EQ(scene.styles.size(), 1u);
+        EXPECT_EQ(scene.styles[0], LayerDrawingOptions{});
         EXPECT_EQ(scene.polylines.front().front().x, 0.0);
     }
 }
@@ -771,8 +777,12 @@ TEST(VectorRenderScene, PreservesSourceFeatureBoundaries)
     ASSERT_EQ(scene.features.size(), 2u);
     EXPECT_EQ(scene.features[0].polylines.offset, 0u);
     EXPECT_EQ(scene.features[0].polylines.count, 1u);
+    EXPECT_EQ(scene.features[0].styleIndex, 0u);
     EXPECT_EQ(scene.features[1].polylines.offset, 1u);
     EXPECT_EQ(scene.features[1].polylines.count, 1u);
+    EXPECT_EQ(scene.features[1].styleIndex, 0u);
+    ASSERT_EQ(scene.styles.size(), 1u);
+    EXPECT_EQ(scene.styles[0], LayerDrawingOptions{});
     ASSERT_EQ(scene.polylines.size(), 2u);
     EXPECT_EQ(scene.polylines[0].front().x, 0.0);
     EXPECT_EQ(scene.polylines[1].front().x, 10.0);
@@ -1094,6 +1104,12 @@ TEST(VectorRenderScene, ConvertsAllSupportedGeometryCollectionMembers)
     EXPECT_EQ(scene.features.front().points.count, 1u);
     EXPECT_EQ(scene.features.front().polylines.count, 1u);
     EXPECT_EQ(scene.features.front().polygons.count, 1u);
+    EXPECT_EQ(scene.features.front().styleIndex, 0u);
+    ASSERT_EQ(scene.styles.size(), 1u);
+    EXPECT_EQ(scene.styles[0], LayerDrawingOptions{});
+    EXPECT_EQ(scene.features.front().points.offset, 0u);
+    EXPECT_EQ(scene.features.front().polylines.offset, 0u);
+    EXPECT_EQ(scene.features.front().polygons.offset, 0u);
     EXPECT_EQ(scene.skippedGeometryCount, 0);
 }
 

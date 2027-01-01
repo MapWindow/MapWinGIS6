@@ -92,7 +92,12 @@ to source coordinates, then transforms point, polyline, and polygon
 coordinates, prepared polygon meshes, and extents into display coordinates.
 `VectorRenderScene::features` retains the source-feature ranges into all
 three geometry stores, including multipart geometry and geometry-collection
-members. `MapLayer::GetExtent` uses a densified bounds transform, and `MapView`
+members, plus an index into a deduplicated table of complete drawing options.
+Layer-owned categories compile OGR WHERE expressions once; Core resolves the
+first enabled match while each source feature is alive, leaving renderers
+backend-neutral and expression-free. The default layer style occupies scene
+style index 0. `MapLayer::GetExtent` uses a densified bounds transform, and
+`MapView`
 invalidates only the changed layer's scene. Native layers retain the original
 no-transform path. See `Map.cpp`, `MapRenderScene.cpp`, and
 `ProjectionTransform::TransformBounds`.
