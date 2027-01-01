@@ -1130,7 +1130,6 @@ namespace mwg
         {
             return false;
         }
-        (void)InvalidateLayerScene(layerId);
         _impl->NotifyLayerChange({MapLayerChangeType::CategoriesChanged, layerId});
         return true;
     }

@@ -1730,36 +1730,33 @@ namespace mwg::activex
                     continue;
                 }
 
-                if (!layer.scene->features.empty() &&
-                    layer.scene->styles.empty())
+                const std::optional<detail::VectorSceneStyleMap> styleMap =
+                    detail::BuildVectorSceneStyleMap(
+                        *layer.scene);
+                if (!styleMap.has_value())
                 {
                     _failedLayers.push_back(layer.layerId);
                     continue;
                 }
+                const auto styleAt =
+                    [&](const std::size_t index)
+                        -> const LayerDrawingOptions&
+                    {
+                        return layer.scene->features.empty()
+                            ? layer.drawingOptions
+                            : layer.scene->styles[index];
+                    };
 
                 const std::size_t styleCount =
                     !layer.scene->features.empty()
                         ? layer.scene->styles.size()
                         : 1U;
-                std::vector<std::unique_ptr<LayerStyleObjects>> styleObjects;
-                styleObjects.reserve(styleCount);
                 int layerStrokeWidth = 0;
                 bool needsMask = false;
                 bool invalidPointStyle = false;
                 for (std::size_t index = 0; index < styleCount; ++index)
                 {
-                    const LayerDrawingOptions& options =
-                        layer.scene->features.empty()
-                            ? layer.drawingOptions
-                            : layer.scene->styles[index];
-                    styleObjects.push_back(
-                        std::make_unique<LayerStyleObjects>(
-                            options,
-                            pointStyle));
-                    if (!styleObjects.back()->IsValid())
-                    {
-                        return E_OUTOFMEMORY;
-                    }
+                    const LayerDrawingOptions& options = styleAt(index);
                     if (options.outlineVisible &&
                         options.outlineWidth > layerStrokeWidth)
                     {
@@ -1788,8 +1785,8 @@ namespace mwg::activex
                          options.outlineTransparency < 255 &&
                          !layer.scene->polylines.empty());
 
-                    const PointSymbolStyle& resolvedPointStyle =
-                        styleObjects.back()->PointStyle();
+                    const PointSymbolStyle resolvedPointStyle =
+                        ResolvePointStyle(options, pointStyle);
                     if (resolvedPointStyle.visible &&
                         !layer.scene->points.empty() &&
                         (resolvedPointStyle.diameter < 1 ||
@@ -1826,6 +1823,28 @@ namespace mwg::activex
                     _failedLayers.push_back(layer.layerId);
                     continue;
                 }
+
+                std::size_t activeStyleIndex =
+                    std::numeric_limits<std::size_t>::max();
+                std::unique_ptr<LayerStyleObjects> activeStyleObjects;
+                const auto ensureStyleObjects =
+                    [&](const std::size_t styleIndex) -> HRESULT
+                {
+                    if (styleIndex == activeStyleIndex)
+                    {
+                        return S_OK;
+                    }
+                    auto objects = std::make_unique<LayerStyleObjects>(
+                        styleAt(styleIndex),
+                        pointStyle);
+                    if (!objects->IsValid())
+                    {
+                        return E_OUTOFMEMORY;
+                    }
+                    activeStyleObjects = std::move(objects);
+                    activeStyleIndex = styleIndex;
+                    return S_OK;
+                };
 
                 const bool needsExpandedClip =
                     static_cast<double>(layerStrokeWidth) / 2.0 + 1.0 >
@@ -1877,26 +1896,21 @@ namespace mwg::activex
                 }
 
                 bool failedLayer = false;
-                detail::VectorSceneStyleCursor polygonStyles(
-                    *layer.scene,
-                    layer.drawingOptions,
-                    detail::VectorSceneStyleCursor::GeometryKind::Polygon);
                 for (std::size_t polygonIndex = 0;
                      polygonIndex < layer.scene->polygons.size();
                      ++polygonIndex)
                 {
-                    const std::optional<std::size_t> styleIndex =
-                        polygonStyles.Next();
-                    if (!styleIndex.has_value())
+                    const std::size_t styleIndex =
+                        styleMap->polygonStyles[polygonIndex];
+                    const LayerDrawingOptions& options = styleAt(styleIndex);
+                    const HRESULT styleResult =
+                        ensureStyleObjects(styleIndex);
+                    if (FAILED(styleResult))
                     {
-                        _failedLayers.push_back(layer.layerId);
-                        failedLayer = true;
-                        break;
+                        return styleResult;
                     }
-                    const LayerDrawingOptions& options =
-                        polygonStyles.Style(*styleIndex);
                     const LayerStyleObjects& style =
-                        *styleObjects[*styleIndex];
+                        *activeStyleObjects;
                     RECT polygonBounds{};
                     const int outlinePadding =
                         options.outlineVisible && options.outlineWidth > 0
@@ -2038,33 +2052,26 @@ namespace mwg::activex
                         }
                     }
                 }
-                if (failedLayer || !polygonStyles.Complete())
+                if (failedLayer)
                 {
-                    if (!failedLayer)
-                    {
-                        _failedLayers.push_back(layer.layerId);
-                    }
                     continue;
                 }
 
-                detail::VectorSceneStyleCursor polylineStyles(
-                    *layer.scene,
-                    layer.drawingOptions,
-                    detail::VectorSceneStyleCursor::GeometryKind::Polyline);
                 for (std::size_t partIndex = 0;
                      partIndex < layer.scene->polylines.size();
                      ++partIndex)
                 {
-                    const std::optional<std::size_t> styleIndex =
-                        polylineStyles.Next();
-                    if (!styleIndex.has_value())
+                    const std::size_t styleIndex =
+                        styleMap->polylineStyles[partIndex];
+                    const LayerDrawingOptions& options = styleAt(styleIndex);
+                    const HRESULT styleResult =
+                        ensureStyleObjects(styleIndex);
+                    if (FAILED(styleResult))
                     {
-                        return E_INVALIDARG;
+                        return styleResult;
                     }
-                    const LayerDrawingOptions& options =
-                        polylineStyles.Style(*styleIndex);
                     const LayerStyleObjects& style =
-                        *styleObjects[*styleIndex];
+                        *activeStyleObjects;
                     if (!options.lineVisible ||
                         options.lineWidth <= 0 ||
                         options.outlineTransparency == 255)
@@ -2145,28 +2152,21 @@ namespace mwg::activex
                         return E_FAIL;
                     }
                 }
-                if (!polylineStyles.Complete())
-                {
-                    _failedLayers.push_back(layer.layerId);
-                    continue;
-                }
 
-                detail::VectorSceneStyleCursor pointStyles(
-                    *layer.scene,
-                    layer.drawingOptions,
-                    detail::VectorSceneStyleCursor::GeometryKind::Point);
                 for (std::size_t pointIndex = 0;
                      pointIndex < layer.scene->points.size();
                      ++pointIndex)
                 {
-                    const std::optional<std::size_t> styleIndex =
-                        pointStyles.Next();
-                    if (!styleIndex.has_value())
+                    const std::size_t styleIndex =
+                        styleMap->pointStyles[pointIndex];
+                    const HRESULT styleResult =
+                        ensureStyleObjects(styleIndex);
+                    if (FAILED(styleResult))
                     {
-                        return E_INVALIDARG;
+                        return styleResult;
                     }
                     const LayerStyleObjects& style =
-                        *styleObjects[*styleIndex];
+                        *activeStyleObjects;
                     const PointSymbolStyle& resolvedPointStyle =
                         style.PointStyle();
                     if (!resolvedPointStyle.visible)
@@ -2291,11 +2291,6 @@ namespace mwg::activex
                             return E_FAIL;
                         }
                     }
-                }
-                if (!pointStyles.Complete())
-                {
-                    _failedLayers.push_back(layer.layerId);
-                    continue;
                 }
                 ++drawnLayers;
             }

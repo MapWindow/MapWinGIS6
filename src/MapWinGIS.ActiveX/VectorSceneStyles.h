@@ -21,17 +21,9 @@ namespace mwg::activex::detail
 {
     struct VectorSceneStyleMap final
     {
-        const std::vector<LayerDrawingOptions>* styles = nullptr;
-        LayerDrawingOptions fallbackStyle;
         std::vector<std::size_t> polygonStyles;
         std::vector<std::size_t> polylineStyles;
         std::vector<std::size_t> pointStyles;
-
-        [[nodiscard]] const LayerDrawingOptions& Style(
-            const std::size_t index) const noexcept
-        {
-            return styles != nullptr ? (*styles)[index] : fallbackStyle;
-        }
     };
 
     class VectorSceneStyleCursor final
@@ -137,13 +129,11 @@ namespace mwg::activex::detail
 
     [[nodiscard]] inline std::optional<VectorSceneStyleMap>
     BuildVectorSceneStyleMap(
-        const rendering::VectorRenderScene& scene,
-        const LayerDrawingOptions& fallbackStyle)
+        const rendering::VectorRenderScene& scene)
     {
         constexpr std::size_t noStyle =
             std::numeric_limits<std::size_t>::max();
         VectorSceneStyleMap result;
-        result.fallbackStyle = fallbackStyle;
         result.polygonStyles.assign(scene.polygons.size(), noStyle);
         result.polylineStyles.assign(scene.polylines.size(), noStyle);
         result.pointStyles.assign(scene.points.size(), noStyle);
@@ -166,14 +156,15 @@ namespace mwg::activex::detail
             return std::nullopt;
         }
 
-        result.styles = &scene.styles;
         const auto assignRange =
             [noStyle](
                 const rendering::GeometryRange& range,
                 const std::size_t style,
-                std::vector<std::size_t>& assignments)
+                std::vector<std::size_t>& assignments,
+                std::size_t& nextOffset)
             {
-                if (range.offset > assignments.size() ||
+                if (range.offset != nextOffset ||
+                    range.offset > assignments.size() ||
                     range.count > assignments.size() - range.offset)
                 {
                     return false;
@@ -188,24 +179,31 @@ namespace mwg::activex::detail
                     }
                     assignments[index] = style;
                 }
+                nextOffset += range.count;
                 return true;
             };
 
+        std::size_t nextPolygonOffset = 0;
+        std::size_t nextPolylineOffset = 0;
+        std::size_t nextPointOffset = 0;
         for (const rendering::FeatureGeometryRanges& feature : scene.features)
         {
             if (feature.styleIndex >= scene.styles.size() ||
                 !assignRange(
                     feature.polygons,
                     feature.styleIndex,
-                    result.polygonStyles) ||
+                    result.polygonStyles,
+                    nextPolygonOffset) ||
                 !assignRange(
                     feature.polylines,
                     feature.styleIndex,
-                    result.polylineStyles) ||
+                    result.polylineStyles,
+                    nextPolylineOffset) ||
                 !assignRange(
                     feature.points,
                     feature.styleIndex,
-                    result.pointStyles))
+                    result.pointStyles,
+                    nextPointOffset))
             {
                 return std::nullopt;
             }

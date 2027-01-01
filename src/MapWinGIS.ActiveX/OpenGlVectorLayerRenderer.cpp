@@ -2067,8 +2067,7 @@ namespace mwg::activex
             if (cached == _gpuBufferCache->layers.end())
             {
                 const std::optional<detail::VectorSceneStyleMap> styleMap =
-                    detail::BuildVectorSceneStyleMap(
-                        *scene, drawingOptions);
+                    detail::BuildVectorSceneStyleMap(*scene);
                 if (!styleMap.has_value())
                 {
                     return E_INVALIDARG;
@@ -2600,8 +2599,6 @@ namespace mwg::activex
                 glDrawArrays(GL_LINE_STRIP, polyline.first, polyline.count);
             }
 
-            GLfloat supportedPointSizes[2]{};
-            glGetFloatv(GL_POINT_SIZE_RANGE, supportedPointSizes);
             bool pointStateEnabled = false;
             for (const GpuBufferCache::PointRun& pointRun :
                  layer.pointRuns)
@@ -2629,19 +2626,6 @@ namespace mwg::activex
                     fillDiameter > 0 &&
                     resolvedPointStyle.fillTransparency > 0 &&
                     resolvedPointStyle.outlineTransparency < 255;
-                if (resolvedPointStyle.diameter < 1 ||
-                    (!needsAnnularFallback &&
-                     (diameter < supportedPointSizes[0] ||
-                      diameter > supportedPointSizes[1] ||
-                      (fillDiameter > 0 &&
-                       (fillSize < supportedPointSizes[0] ||
-                        fillSize > supportedPointSizes[1])))))
-                {
-                    glDisableClientState(GL_VERTEX_ARRAY);
-                    _bufferFunctions->bindBuffer(kArrayBuffer, 0);
-                    _bufferFunctions->bindBuffer(kElementArrayBuffer, 0);
-                    return E_ABORT;
-                }
 
                 if (!pointStateEnabled)
                 {
@@ -2701,6 +2685,9 @@ namespace mwg::activex
                     const double y = transform.ToDeviceY(point);
                     if (std::isnan(x) || std::isnan(y))
                     {
+                        _lastFailureReason =
+                            L"OpenGL could not transform a point; this frame "
+                            L"was rendered with GDI.";
                         glDisable(GL_BLEND);
                         glDisable(GL_POINT_SMOOTH);
                         glDisableClientState(GL_VERTEX_ARRAY);
@@ -3660,6 +3647,78 @@ namespace mwg::activex
 
         while (glGetError() != GL_NO_ERROR)
         {
+        }
+
+        glMatrixMode(GL_MODELVIEW);
+        glLoadIdentity();
+        GLfloat supportedPointSizes[2]{};
+        glGetFloatv(GL_POINT_SIZE_RANGE, supportedPointSizes);
+        for (const rendering::LayerRenderScene& layer : scene.layers)
+        {
+            detail::VectorSceneStyleCursor pointStyles(
+                *layer.scene,
+                layer.drawingOptions,
+                detail::VectorSceneStyleCursor::GeometryKind::Point);
+            for (std::size_t pointIndex = 0;
+                 pointIndex < layer.scene->points.size();
+                 ++pointIndex)
+            {
+                const std::optional<std::size_t> styleIndex =
+                    pointStyles.Next();
+                if (!styleIndex.has_value())
+                {
+                    _lastFailureReason =
+                        L"The OpenGL scene has an invalid "
+                        L"geometry-to-style mapping; this frame was "
+                        L"rendered with GDI.";
+                    return E_ABORT;
+                }
+                const PointSymbolStyle resolvedPointStyle =
+                    ResolvePointStyle(
+                        pointStyles.Style(*styleIndex),
+                        pointStyle);
+                if (!resolvedPointStyle.visible)
+                {
+                    continue;
+                }
+                const int outlineWidth =
+                    std::max(0, resolvedPointStyle.outlineWidth);
+                const int fillDiameter =
+                    outlineWidth <= resolvedPointStyle.diameter / 2
+                        ? resolvedPointStyle.diameter -
+                            2 * outlineWidth
+                        : 0;
+                const bool needsAnnularFallback =
+                    outlineWidth > 0 &&
+                    fillDiameter > 0 &&
+                    resolvedPointStyle.fillTransparency > 0 &&
+                    resolvedPointStyle.outlineTransparency < 255;
+                const GLfloat diameter =
+                    static_cast<GLfloat>(resolvedPointStyle.diameter);
+                const GLfloat fillSize =
+                    static_cast<GLfloat>(fillDiameter);
+                if (resolvedPointStyle.diameter < 1 ||
+                    (!needsAnnularFallback &&
+                     (diameter < supportedPointSizes[0] ||
+                      diameter > supportedPointSizes[1] ||
+                      (fillDiameter > 0 &&
+                       (fillSize < supportedPointSizes[0] ||
+                        fillSize > supportedPointSizes[1])))))
+                {
+                    _lastFailureReason =
+                        L"An OpenGL point size is outside the supported "
+                        L"range; this frame was rendered with GDI.";
+                    return E_ABORT;
+                }
+            }
+            if (!pointStyles.Complete())
+            {
+                _lastFailureReason =
+                    L"The OpenGL scene has an incomplete "
+                    L"geometry-to-style mapping; this frame was "
+                    L"rendered with GDI.";
+                return E_ABORT;
+            }
         }
 
         glViewport(0, 0, target.width, target.height);

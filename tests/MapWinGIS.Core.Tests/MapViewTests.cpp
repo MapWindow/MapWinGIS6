@@ -1067,6 +1067,16 @@ TEST_F(MapViewTest, CategoryMutationsInvalidateOnlyTheAffectedLayer)
         EXPECT_NE(updated.layers[0].scene, previous);
         EXPECT_EQ(updated.layers[1].scene, unaffected);
     };
+    const auto mutateAndExpectRetention = [&](const auto& mutation)
+    {
+        const std::shared_ptr<const rendering::VectorRenderScene> previous =
+            _view.Scene().layers[0].scene;
+        ASSERT_TRUE(mutation());
+        const auto& updated = _view.Scene();
+        ASSERT_EQ(updated.layers.size(), 2U);
+        EXPECT_EQ(updated.layers[0].scene, previous);
+        EXPECT_EQ(updated.layers[1].scene, unaffected);
+    };
 
     LayerDrawingOptions style;
     style.fillColor = {190, 30, 70};
@@ -1092,7 +1102,7 @@ TEST_F(MapViewTest, CategoryMutationsInvalidateOnlyTheAffectedLayer)
             return _view.MoveCategory(
                 first, *secondCategory, 0);
         });
-    mutateAndExpectRebuild(
+    mutateAndExpectRetention(
         [&]
         {
             return _view.SetCategoryName(
