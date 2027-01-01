@@ -204,6 +204,10 @@ namespace mwg
             /// Index into VectorRenderScene::styles. Every feature entry has
             /// a valid index.
             std::size_t styleIndex = 0;
+            /// True when this feature follows the layer's default style rather
+            /// than a resolved category style, including when both styles are
+            /// equal and share one style-table entry.
+            bool usesDefaultStyle = true;
         };
 
         /// Owned point, polyline, and polygon geometry with source feature ranges.

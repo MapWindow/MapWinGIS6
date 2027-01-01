@@ -482,6 +482,7 @@ namespace mwg::rendering
                 const std::size_t polylineOffset = scene.polylines.size();
                 const std::size_t polygonOffset = scene.polygons.size();
                 std::size_t styleIndex = 0;
+                bool usesDefaultStyle = true;
                 if (categories != nullptr)
                 {
                     if (const Category* category =
@@ -513,6 +514,7 @@ namespace mwg::rendering
                             categoryStyleIndexes.emplace(
                                 category, styleIndex);
                         }
+                        usesDefaultStyle = false;
                     }
                 }
                 builder.AppendGeometry(geometry);
@@ -520,7 +522,8 @@ namespace mwg::rendering
                     {pointOffset, scene.points.size() - pointOffset},
                     {polylineOffset, scene.polylines.size() - polylineOffset},
                     {polygonOffset, scene.polygons.size() - polygonOffset},
-                    styleIndex});
+                    styleIndex,
+                    usesDefaultStyle});
             },
             hasFastExtent ? nullptr : &scene.extent,
             options.spatialFilter ? &*options.spatialFilter : nullptr,

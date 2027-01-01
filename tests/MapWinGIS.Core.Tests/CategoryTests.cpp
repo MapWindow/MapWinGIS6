@@ -452,6 +452,26 @@ TEST_F(CategoryTest, SceneUsesLayerDefaultWhenNoCategoryMatches)
     }
 }
 
+TEST_F(CategoryTest, ScenePreservesProvenanceWhenCategoryMatchesDefaultStyle)
+{
+    const LayerId layerId = AddSampleLayer();
+    LayerDrawingOptions style;
+    style.fillColor = {12, 34, 56};
+    ASSERT_TRUE(_map.SetLayerDrawingOptions(layerId, style));
+    (void)_map.AddCategory(layerId, "Equal", "ID = 1", style);
+
+    const rendering::MapRenderScene mapScene =
+        rendering::CreateMapRenderScene(_map);
+
+    ASSERT_EQ(mapScene.layers.size(), 1U);
+    const rendering::VectorRenderScene& scene = *mapScene.layers[0].scene;
+    ASSERT_EQ(scene.styles.size(), 1U);
+    ASSERT_EQ(scene.features.size(), 3U);
+    EXPECT_FALSE(scene.features[0].usesDefaultStyle);
+    EXPECT_TRUE(scene.features[1].usesDefaultStyle);
+    EXPECT_TRUE(scene.features[2].usesDefaultStyle);
+}
+
 TEST_F(CategoryTest, SceneResolvesPriorityAndDeduplicatesCompleteStyles)
 {
     const LayerId layerId = AddSampleLayer();

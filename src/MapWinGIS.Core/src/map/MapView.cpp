@@ -74,36 +74,31 @@ namespace mwg
 
             auto updated =
                 std::make_shared<rendering::VectorRenderScene>(*scene);
-            std::vector<std::size_t> styleRemap(scene->styles.size());
             updated->styles.clear();
             updated->styles.push_back(drawingOptions);
-            for (std::size_t oldIndex = 1;
-                 oldIndex < scene->styles.size();
-                 ++oldIndex)
+            for (rendering::FeatureGeometryRanges& feature :
+                 updated->features)
             {
+                if (feature.styleIndex >= scene->styles.size())
+                {
+                    throw InvalidArgument(
+                        "Layer scene feature has an invalid style index");
+                }
+                const LayerDrawingOptions& style = feature.usesDefaultStyle
+                    ? drawingOptions
+                    : scene->styles[feature.styleIndex];
                 const auto existing = std::find(
                     updated->styles.begin(),
                     updated->styles.end(),
-                    scene->styles[oldIndex]);
-                styleRemap[oldIndex] = existing == updated->styles.end()
+                    style);
+                feature.styleIndex = existing == updated->styles.end()
                     ? updated->styles.size()
                     : static_cast<std::size_t>(
                         existing - updated->styles.begin());
                 if (existing == updated->styles.end())
                 {
-                    updated->styles.push_back(scene->styles[oldIndex]);
+                    updated->styles.push_back(style);
                 }
-            }
-            styleRemap[0] = 0;
-            for (rendering::FeatureGeometryRanges& feature :
-                 updated->features)
-            {
-                if (feature.styleIndex >= styleRemap.size())
-                {
-                    throw InvalidArgument(
-                        "Layer scene feature has an invalid style index");
-                }
-                feature.styleIndex = styleRemap[feature.styleIndex];
             }
             return updated;
         }

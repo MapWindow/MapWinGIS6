@@ -819,6 +819,84 @@ TEST_F(MapViewTest, DrawingOptionsChangeKeepsGeometryAndSceneSnapshotsCoherent)
     EXPECT_EQ(geometry->styles.front(), originalStyle);
 }
 
+TEST_F(MapViewTest, DrawingOptionsChangePreservesCategoryStyleAfterDeduplication)
+{
+    const auto dataset = OpenRectangles({
+        {0.0, 0.0, 1.0, 1.0},
+        {2.0, 2.0, 3.0, 3.0}});
+    LayerDrawingOptions originalDefault;
+    originalDefault.fillColor = {10, 20, 30};
+    LayerDrawingOptions categoryStyle;
+    categoryStyle.fillColor = {40, 50, 60};
+    LayerDrawingOptions replacementDefault;
+    replacementDefault.fillColor = {70, 80, 90};
+
+    rendering::VectorRenderScene scene =
+        rendering::CreateVectorRenderScene(*dataset);
+    ASSERT_EQ(scene.features.size(), 2U);
+    scene.styles = {originalDefault, categoryStyle};
+    scene.features[0].styleIndex = 0;
+    scene.features[0].usesDefaultStyle = true;
+    scene.features[1].styleIndex = 1;
+    scene.features[1].usesDefaultStyle = false;
+    const auto prepared =
+        std::make_shared<const rendering::VectorRenderScene>(std::move(scene));
+    const LayerId id =
+        _view.AddLayer(dataset, prepared, 0, originalDefault);
+
+    ASSERT_TRUE(_view.SetLayerDrawingOptions(id, categoryStyle));
+    ASSERT_EQ(_view.Scene().layers.size(), 1U);
+    const rendering::VectorRenderScene& deduplicated =
+        *_view.Scene().layers.front().scene;
+    ASSERT_EQ(deduplicated.styles.size(), 1U);
+    EXPECT_TRUE(deduplicated.features[0].usesDefaultStyle);
+    EXPECT_FALSE(deduplicated.features[1].usesDefaultStyle);
+
+    ASSERT_TRUE(_view.SetLayerDrawingOptions(id, replacementDefault));
+    const rendering::VectorRenderScene& updated =
+        *_view.Scene().layers.front().scene;
+    ASSERT_EQ(updated.features.size(), 2U);
+    EXPECT_EQ(
+        updated.styles[updated.features[0].styleIndex],
+        replacementDefault);
+    EXPECT_EQ(
+        updated.styles[updated.features[1].styleIndex],
+        categoryStyle);
+}
+
+TEST_F(MapViewTest, DrawingOptionsChangePreservesInitiallyEqualCategoryStyle)
+{
+    const auto dataset = OpenRectangles({
+        {0.0, 0.0, 1.0, 1.0},
+        {2.0, 2.0, 3.0, 3.0}});
+    LayerDrawingOptions originalStyle;
+    originalStyle.fillColor = {10, 20, 30};
+    LayerDrawingOptions replacementDefault;
+    replacementDefault.fillColor = {40, 50, 60};
+
+    rendering::VectorRenderScene scene =
+        rendering::CreateVectorRenderScene(*dataset);
+    ASSERT_EQ(scene.features.size(), 2U);
+    scene.styles = {originalStyle};
+    scene.features[0].usesDefaultStyle = true;
+    scene.features[1].usesDefaultStyle = false;
+    const auto prepared =
+        std::make_shared<const rendering::VectorRenderScene>(std::move(scene));
+    const LayerId id =
+        _view.AddLayer(dataset, prepared, 0, originalStyle);
+
+    ASSERT_TRUE(_view.SetLayerDrawingOptions(id, replacementDefault));
+    const rendering::VectorRenderScene& updated =
+        *_view.Scene().layers.front().scene;
+    ASSERT_EQ(updated.features.size(), 2U);
+    EXPECT_EQ(
+        updated.styles[updated.features[0].styleIndex],
+        replacementDefault);
+    EXPECT_EQ(
+        updated.styles[updated.features[1].styleIndex],
+        originalStyle);
+}
+
 TEST_F(MapViewTest, NullPreparedSceneIsRejectedBeforeTheMapChanges)
 {
     const auto dataset = OpenRectangles({{0.0, 0.0, 1.0, 1.0}});
