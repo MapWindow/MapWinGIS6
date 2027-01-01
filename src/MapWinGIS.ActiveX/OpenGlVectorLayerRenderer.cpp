@@ -3275,43 +3275,58 @@ namespace mwg::activex
             return S_FALSE;
         }
 
-        for (const rendering::LayerRenderScene& layer : scene.layers)
+        try
         {
-            if (layer.scene == nullptr || !layer.scene->fillMeshes.empty())
+            for (const rendering::LayerRenderScene& layer : scene.layers)
             {
-                continue;
+                if (layer.scene == nullptr || !layer.scene->fillMeshes.empty())
+                {
+                    continue;
+                }
+                const std::optional<std::vector<std::uint8_t>>
+                    polygonFillRequirements =
+                        detail::BuildPolygonFillRequirements(
+                            *layer.scene,
+                            layer.drawingOptions);
+                if (!polygonFillRequirements.has_value() ||
+                    std::none_of(
+                        polygonFillRequirements->begin(),
+                        polygonFillRequirements->end(),
+                        [](const std::uint8_t required)
+                        {
+                            return required != 0;
+                        }))
+                {
+                    continue;
+                }
+                const auto cached = cache->layers.find(layer.layerId);
+                if (cached == cache->layers.end() ||
+                    cached->second.state != FillMeshPreparationState::Ready ||
+                    cached->second.scene.lock() != layer.scene ||
+                    cached->second.polygonFillRequirements !=
+                        *polygonFillRequirements ||
+                    !AreFillMeshesUsable(
+                        cached->second.generatedMeshes,
+                        *polygonFillRequirements))
+                {
+                    _lastFailureReason =
+                        L"The OpenGL backend could not triangulate a polygon for fill "
+                        L"rendering; this frame was rendered with GDI.";
+                    return S_FALSE;
+                }
             }
-            const std::optional<std::vector<std::uint8_t>>
-                polygonFillRequirements =
-                    detail::BuildPolygonFillRequirements(
-                        *layer.scene,
-                        layer.drawingOptions);
-            if (!polygonFillRequirements.has_value() ||
-                std::none_of(
-                    polygonFillRequirements->begin(),
-                    polygonFillRequirements->end(),
-                    [](const std::uint8_t required)
-                    {
-                        return required != 0;
-                    }))
-            {
-                continue;
-            }
-            const auto cached = cache->layers.find(layer.layerId);
-            if (cached == cache->layers.end() ||
-                cached->second.state != FillMeshPreparationState::Ready ||
-                cached->second.scene.lock() != layer.scene ||
-                cached->second.polygonFillRequirements !=
-                    *polygonFillRequirements ||
-                !AreFillMeshesUsable(
-                    cached->second.generatedMeshes,
-                    *polygonFillRequirements))
-            {
-                _lastFailureReason =
-                    L"The OpenGL backend could not triangulate a polygon for fill "
-                    L"rendering; this frame was rendered with GDI.";
-                return S_FALSE;
-            }
+        }
+        catch (const std::bad_alloc&)
+        {
+            _lastFailureReason =
+                L"The OpenGL backend could not allocate lazily generated fill meshes.";
+            return S_FALSE;
+        }
+        catch (const std::length_error&)
+        {
+            _lastFailureReason =
+                L"The OpenGL backend could not represent its lazily generated fill meshes.";
+            return S_FALSE;
         }
         return S_OK;
     }
