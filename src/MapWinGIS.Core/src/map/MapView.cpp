@@ -794,10 +794,6 @@ namespace mwg
             throw InvalidArgument(
                 "Layer scene must contain a default drawing style");
         }
-        const LayerDrawingOptions selectedDrawingOptions =
-            drawingOptions.value_or(scene->styles.front());
-        scene = WithLayerDrawingOptions(scene, selectedDrawingOptions);
-
         (void)Scene();
         const bool empty = scene->Empty();
         if (empty)
@@ -827,18 +823,47 @@ namespace mwg
         }
         auto cachedScene = staged.extract(staged.begin());
 
-        const LayerId id = AddLayerWithoutNotification(
-            std::move(dataset), layerIndex, selectedDrawingOptions);
-        cachedScene.key() = id;
-        const MapLayer* addedLayer = _impl->_map.FindLayer(id);
-        if (addedLayer == nullptr)
+        const std::optional<mwg::Projection> previousProjection =
+            _impl->_map.Projection();
+        std::optional<LayerId> addedId;
+        try
         {
-            throw CoreError("The added map layer is missing");
+            addedId = drawingOptions.has_value()
+                ? _impl->_map.AddLayer(
+                    std::move(dataset), layerIndex, *drawingOptions)
+                : _impl->_map.AddLayer(std::move(dataset), layerIndex);
+            _impl->_sceneStale = true;
+            const MapLayer* addedLayer =
+                _impl->_map.FindLayer(*addedId);
+            if (addedLayer == nullptr)
+            {
+                throw CoreError("The added map layer is missing");
+            }
+            scene = WithLayerDrawingOptions(
+                scene, addedLayer->DrawingOptions());
+            if (!_impl->_viewport.HasView())
+            {
+                (void)FitToMap();
+            }
         }
-        if (auto* drawable =
-                std::get_if<rendering::LayerRenderScene>(&cachedScene.mapped().scene))
+        catch (...)
         {
-            drawable->drawingOptions = addedLayer->DrawingOptions();
+            if (addedId.has_value())
+            {
+                (void)RollbackLayerAdd(*addedId, previousProjection);
+            }
+            throw;
+        }
+        const LayerId id = *addedId;
+        const MapLayer& addedLayer = _impl->_map.Layer(
+            static_cast<int>(_impl->_map.LayerCount()) - 1);
+        cachedScene.key() = id;
+        if (auto* drawable =
+                std::get_if<rendering::LayerRenderScene>(
+                    &cachedScene.mapped().scene))
+        {
+            drawable->scene = scene;
+            drawable->drawingOptions = addedLayer.DrawingOptions();
         }
         if (empty)
         {
@@ -857,7 +882,7 @@ namespace mwg
         else
         {
             _impl->_scene.layers.push_back(
-                {id, std::move(scene), addedLayer->DrawingOptions()});
+                {id, std::move(scene), addedLayer.DrawingOptions()});
         }
         _impl->_sceneStale = false;
         _impl->NotifyLayerChange({
@@ -980,13 +1005,43 @@ namespace mwg
         const LayerId id,
         const LayerDrawingOptions& drawingOptions)
     {
+        auto cached = _impl->_layerScenes.find(id);
+        std::shared_ptr<const rendering::VectorRenderScene> updatedScene;
+        if (cached != _impl->_layerScenes.end())
+        {
+            if (const auto* drawable =
+                    std::get_if<rendering::LayerRenderScene>(
+                        &cached->second.scene))
+            {
+                updatedScene =
+                    WithLayerDrawingOptions(drawable->scene, drawingOptions);
+            }
+        }
+
         if (!_impl->_map.SetLayerDrawingOptions(id, drawingOptions))
         {
             return false;
         }
 
-        _impl->_layerScenes.erase(id);
-        _impl->_sceneStale = true;
+        if (updatedScene != nullptr)
+        {
+            auto* drawable =
+                std::get_if<rendering::LayerRenderScene>(
+                    &cached->second.scene);
+            drawable->scene = updatedScene;
+            drawable->drawingOptions = drawingOptions;
+            for (rendering::LayerRenderScene& published :
+                 _impl->_scene.layers)
+            {
+                if (published.layerId != id)
+                {
+                    continue;
+                }
+                published.scene = std::move(updatedScene);
+                published.drawingOptions = drawingOptions;
+                break;
+            }
+        }
 
         _impl->NotifyLayerChange({MapLayerChangeType::DrawingOptionsChanged, id});
         return true;
