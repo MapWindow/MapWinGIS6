@@ -1747,21 +1747,33 @@ namespace mwg::activex
                             : layer.scene->styles[index];
                     };
 
-                const std::size_t styleCount =
-                    !layer.scene->features.empty()
-                        ? layer.scene->styles.size()
-                        : 1U;
                 int layerStrokeWidth = 0;
                 bool needsMask = false;
                 bool invalidPointStyle = false;
-                for (std::size_t index = 0; index < styleCount; ++index)
+                for (const std::size_t styleIndex :
+                     styleMap->polygonStyles)
                 {
-                    const LayerDrawingOptions& options = styleAt(index);
+                    const LayerDrawingOptions& options = styleAt(styleIndex);
                     if (options.outlineVisible &&
                         options.outlineWidth > layerStrokeWidth)
                     {
                         layerStrokeWidth = options.outlineWidth;
                     }
+                    needsMask =
+                        needsMask ||
+                        (renderMode == VectorRenderMode::Fill &&
+                         options.fillVisible &&
+                         options.fillTransparency > 0 &&
+                         options.fillTransparency < 255) ||
+                        (options.outlineVisible &&
+                         options.outlineWidth > 0 &&
+                         options.outlineTransparency > 0 &&
+                         options.outlineTransparency < 255);
+                }
+                for (const std::size_t styleIndex :
+                     styleMap->polylineStyles)
+                {
+                    const LayerDrawingOptions& options = styleAt(styleIndex);
                     if (options.lineVisible &&
                         options.lineWidth > layerStrokeWidth)
                     {
@@ -1769,26 +1781,18 @@ namespace mwg::activex
                     }
                     needsMask =
                         needsMask ||
-                        (renderMode == VectorRenderMode::Fill &&
-                         options.fillVisible &&
-                         options.fillTransparency > 0 &&
-                         options.fillTransparency < 255 &&
-                         !layer.scene->polygons.empty()) ||
-                        (options.outlineVisible &&
-                         options.outlineWidth > 0 &&
-                         options.outlineTransparency > 0 &&
-                         options.outlineTransparency < 255 &&
-                         !layer.scene->polygons.empty()) ||
                         (options.lineVisible &&
                          options.lineWidth > 0 &&
                          options.outlineTransparency > 0 &&
-                         options.outlineTransparency < 255 &&
-                         !layer.scene->polylines.empty());
+                         options.outlineTransparency < 255);
+                }
+                for (const std::size_t styleIndex : styleMap->pointStyles)
+                {
+                    const LayerDrawingOptions& options = styleAt(styleIndex);
 
                     const PointSymbolStyle resolvedPointStyle =
                         ResolvePointStyle(options, pointStyle);
                     if (resolvedPointStyle.visible &&
-                        !layer.scene->points.empty() &&
                         (resolvedPointStyle.diameter < 1 ||
                          resolvedPointStyle.diameter >=
                              std::numeric_limits<int>::max()))
@@ -1808,14 +1812,12 @@ namespace mwg::activex
                          resolvedPointStyle.fillTransparency < 255 &&
                          (resolvedPointStyle.fillTransparency != 0 ||
                           resolvedPointStyle.outlineTransparency != 0) &&
-                         resolvedPointStyle.visible &&
-                         !layer.scene->points.empty()) ||
+                         resolvedPointStyle.visible) ||
                         (pointOutlineWidth > 0 &&
                          resolvedPointStyle.outlineTransparency < 255 &&
                          (resolvedPointStyle.fillTransparency != 0 ||
                           resolvedPointStyle.outlineTransparency != 0) &&
-                         resolvedPointStyle.visible &&
-                         !layer.scene->points.empty());
+                         resolvedPointStyle.visible);
                 }
 
                 if (invalidPointStyle)

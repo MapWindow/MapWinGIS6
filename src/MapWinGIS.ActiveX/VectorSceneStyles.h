@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -105,7 +106,25 @@ namespace mwg::activex::detail
 
         [[nodiscard]] bool Complete() const noexcept
         {
-            return _nextGeometry == _geometryCount;
+            if (_nextGeometry != _geometryCount)
+            {
+                return false;
+            }
+            for (std::size_t index = _featureIndex;
+                 index < _scene.features.size();
+                 ++index)
+            {
+                const rendering::FeatureGeometryRanges& feature =
+                    _scene.features[index];
+                const rendering::GeometryRange range = Range(feature);
+                if (feature.styleIndex >= _scene.styles.size() ||
+                    range.offset != _geometryCount ||
+                    range.count != 0)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
     private:
@@ -222,6 +241,31 @@ namespace mwg::activex::detail
                 noStyle) != result.pointStyles.end())
         {
             return std::nullopt;
+        }
+        return result;
+    }
+
+    [[nodiscard]] inline std::optional<std::vector<std::uint8_t>>
+    BuildPolygonFillRequirements(
+        const rendering::VectorRenderScene& scene,
+        const LayerDrawingOptions& fallbackStyle)
+    {
+        const std::optional<VectorSceneStyleMap> styleMap =
+            BuildVectorSceneStyleMap(scene);
+        if (!styleMap.has_value())
+        {
+            return std::nullopt;
+        }
+
+        std::vector<std::uint8_t> result;
+        result.reserve(scene.polygons.size());
+        for (const std::size_t styleIndex : styleMap->polygonStyles)
+        {
+            const LayerDrawingOptions& style = scene.features.empty()
+                ? fallbackStyle
+                : scene.styles[styleIndex];
+            result.push_back(
+                style.fillVisible && style.fillTransparency < 255 ? 1U : 0U);
         }
         return result;
     }

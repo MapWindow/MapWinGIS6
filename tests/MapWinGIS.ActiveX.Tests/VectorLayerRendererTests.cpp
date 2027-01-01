@@ -928,6 +928,18 @@ TEST(VectorLayerRenderer, StyleMapRejectsIncompleteOrConflictingRanges)
         mwg::activex::detail::BuildVectorSceneStyleMap(
             withOutOfOrderRanges)
             .has_value());
+
+    auto withTrailingOverlap = MakeRectangleLayer({1.0, 1.0, 3.0, 3.0});
+    withTrailingOverlap.styles = {mwg::LayerDrawingOptions{}};
+    withTrailingOverlap.features = {
+        {{0, 0}, {0, 0}, {0, 1}, 0, true},
+        {{0, 0}, {0, 0}, {0, 1}, 0, true}};
+    mwg::activex::detail::VectorSceneStyleCursor cursor(
+        withTrailingOverlap,
+        mwg::LayerDrawingOptions{},
+        mwg::activex::detail::VectorSceneStyleCursor::GeometryKind::Polygon);
+    ASSERT_TRUE(cursor.Next().has_value());
+    EXPECT_FALSE(cursor.Complete());
 }
 
 TEST(VectorLayerRenderer, StyleMapUsesResolvedCategoryFillState)
@@ -1023,6 +1035,31 @@ TEST(VectorLayerRenderer, OpenGlRejectsUnsupportedCategoryPointSizeBeforeDrawing
             L"An OpenGL point size is outside the supported range; "
             L"this frame was rendered with GDI."});
     EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 5.0), background);
+}
+
+TEST(VectorLayerRenderer, OpenGlNonBufferedPointsIgnoreHardwarePointSizeRange)
+{
+    using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    const RECT bounds{0, 0, 120, 100};
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+
+    auto scene = MakeMapScene({MakePointLayer({{5.0, 5.0}})});
+    scene.layers.front().drawingOptions.pointDiameter = 100000;
+    scene.layers.front().drawingOptions.pointOutlineWidth = 0;
+    const mwg::Viewport viewport = FitViewport(bounds);
+
+    mwg::activex::OpenGlVectorLayerRenderer renderer;
+    const HRESULT warmUp = renderer.WarmUp(120, 100);
+    if (warmUp == S_FALSE)
+    {
+        GTEST_SKIP() << "OpenGL vector rendering is unavailable on this host.";
+    }
+    ASSERT_EQ(warmUp, S_OK);
+    Access::DisableGpuBuffers(renderer);
+    EXPECT_EQ(
+        renderer.Draw(surface.Get(), bounds, scene, viewport),
+        S_OK);
 }
 
 TEST(VectorLayerRenderer, GdiCompositesOverlappingTranslucentLinesInSceneOrder)
@@ -3852,6 +3889,53 @@ TEST(VectorLayerRenderer, OpenGlFillSupportRequiresAMeshForEveryPolygon)
         mwg::activex::testing::OpenGlVectorLayerRendererTestAccess::IsSceneSupported(
             nonFinite,
             mwg::activex::VectorRenderMode::Outline));
+}
+
+TEST(VectorLayerRenderer, OpenGlOnlyTriangulatesPolygonsWithVisibleFills)
+{
+    using Access = mwg::activex::testing::OpenGlVectorLayerRendererTestAccess;
+    const RECT bounds{0, 0, 120, 100};
+    const mwg::Viewport viewport = FitViewport(bounds);
+    auto scene = MakeCategorizedScene();
+    mwg::rendering::VectorRenderScene& layer =
+        Edit(scene.layers.front());
+    layer.polygons = {
+        {{{1.0, 1.0}, {3.0, 1.0}, {3.0, 3.0},
+          {1.0, 3.0}, {1.0, 1.0}}},
+        {{{7.0, 1.0}, {9.0, 3.0}, {7.0, 3.0},
+          {9.0, 1.0}, {7.0, 1.0}}}};
+    layer.styles[1].fillVisible = false;
+    layer.styles[1].outlineVisible = true;
+    layer.styles[1].outlineWidth = 2;
+    layer.fillMeshes.clear();
+
+    EXPECT_TRUE(Access::IsSceneSupported(scene));
+    for (const bool disableGpuBuffers : {false, true})
+    {
+        BitmapSurface surface(120, 100);
+        ASSERT_TRUE(surface.IsValid());
+        ASSERT_NE(
+            FillRect(
+                surface.Get(),
+                &bounds,
+                GetSysColorBrush(COLOR_WINDOW)),
+            0);
+        mwg::activex::OpenGlVectorLayerRenderer renderer;
+        const HRESULT warmUp = renderer.WarmUp(120, 100);
+        if (warmUp == S_FALSE)
+        {
+            GTEST_SKIP()
+                << "OpenGL vector rendering is unavailable on this host.";
+        }
+        ASSERT_EQ(warmUp, S_OK);
+        if (disableGpuBuffers)
+        {
+            Access::DisableGpuBuffers(renderer);
+        }
+        EXPECT_EQ(
+            renderer.Draw(surface.Get(), bounds, scene, viewport),
+            S_OK);
+    }
 }
 
 TEST(VectorLayerRenderer, OpenGlSupportsConcaveMultipartAndHoledScenes)

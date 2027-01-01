@@ -291,15 +291,17 @@ namespace mwg::activex
 
         [[nodiscard]] bool AreFillMeshesUsable(
             const std::span<const std::optional<rendering::TriangleMesh>> fillMeshes,
-            const std::size_t polygonCount) noexcept
+            const std::span<const std::uint8_t> fillRequired) noexcept
         {
-            if (fillMeshes.size() != polygonCount)
+            if (fillMeshes.size() != fillRequired.size())
             {
                 return false;
             }
-            for (const std::optional<rendering::TriangleMesh>& mesh : fillMeshes)
+            for (std::size_t index = 0; index < fillRequired.size(); ++index)
             {
-                if (!mesh.has_value() || !IsMeshUsable(*mesh))
+                if (fillRequired[index] != 0 &&
+                    (!fillMeshes[index].has_value() ||
+                     !IsMeshUsable(*fillMeshes[index])))
                 {
                     return false;
                 }
@@ -317,13 +319,24 @@ namespace mwg::activex
         template <typename IsCancelled>
         [[nodiscard]] FillMeshPreparationResult TriangulateFillMeshes(
             const rendering::VectorRenderScene& scene,
+            const std::span<const std::uint8_t> fillRequired,
             IsCancelled&& isCancelled,
             std::vector<std::optional<rendering::TriangleMesh>>& meshes)
         {
             meshes.clear();
             meshes.resize(scene.polygons.size());
             const std::size_t polygonCount = scene.polygons.size();
-            if (polygonCount == 0)
+            if (fillRequired.size() != polygonCount)
+            {
+                return FillMeshPreparationResult::Failed;
+            }
+            const std::size_t requiredPolygonCount =
+                static_cast<std::size_t>(
+                    std::count_if(
+                        fillRequired.begin(),
+                        fillRequired.end(),
+                        [](const std::uint8_t required) { return required != 0; }));
+            if (requiredPolygonCount == 0)
             {
                 return FillMeshPreparationResult::Succeeded;
             }
@@ -340,6 +353,10 @@ namespace mwg::activex
                     if (index >= polygonCount)
                     {
                         return;
+                    }
+                    if (fillRequired[index] == 0)
+                    {
+                        continue;
                     }
                     try
                     {
@@ -362,12 +379,12 @@ namespace mwg::activex
             };
 
             std::size_t workerCount = 1;
-            if (polygonCount >= 64U)
+            if (requiredPolygonCount >= 64U)
             {
                 const unsigned int hardwareThreads =
                     std::thread::hardware_concurrency();
                 workerCount = std::min<std::size_t>(
-                    {4U, polygonCount, std::max(1U, hardwareThreads)});
+                    {4U, requiredPolygonCount, std::max(1U, hardwareThreads)});
             }
 
             std::vector<std::jthread> workers;
@@ -394,7 +411,7 @@ namespace mwg::activex
                 return FillMeshPreparationResult::Cancelled;
             }
             if (failed.load(std::memory_order_relaxed) ||
-                !AreFillMeshesUsable(meshes, polygonCount))
+                !AreFillMeshesUsable(meshes, fillRequired))
             {
                 return FillMeshPreparationResult::Failed;
             }
@@ -466,24 +483,42 @@ namespace mwg::activex
                         : kOutlineRejection;
                 }
                 const rendering::VectorRenderScene& vectorScene = *layer.scene;
+                std::optional<std::vector<std::uint8_t>>
+                    polygonFillRequirements;
+                try
+                {
+                    polygonFillRequirements =
+                        detail::BuildPolygonFillRequirements(
+                            vectorScene,
+                            layer.drawingOptions);
+                }
+                catch (const std::bad_alloc&)
+                {
+                    return kFillMeshRejection;
+                }
+                catch (const std::length_error&)
+                {
+                    return kFillMeshRejection;
+                }
+                if (!polygonFillRequirements.has_value())
+                {
+                    return kFillMeshRejection;
+                }
                 if (renderMode == VectorRenderMode::Fill &&
-                    NeedsFillMesh(layer) &&
+                    std::any_of(
+                        polygonFillRequirements->begin(),
+                        polygonFillRequirements->end(),
+                        [](const std::uint8_t required)
+                        {
+                            return required != 0;
+                        }) &&
                     !vectorScene.fillMeshes.empty())
                 {
-                    if (vectorScene.fillMeshes.size() != vectorScene.polygons.size())
+                    if (!AreFillMeshesUsable(
+                            vectorScene.fillMeshes,
+                            *polygonFillRequirements))
                     {
                         return kFillMeshRejection;
-                    }
-                    for (std::size_t index = 0;
-                         index < vectorScene.polygons.size();
-                         ++index)
-                    {
-                        const std::optional<rendering::TriangleMesh>& mesh =
-                            vectorScene.fillMeshes[index];
-                        if (!mesh.has_value() || !IsMeshUsable(*mesh))
-                        {
-                            return kFillMeshRejection;
-                        }
                     }
                 }
                 for (const rendering::Point& point : vectorScene.points)
@@ -1018,6 +1053,7 @@ namespace mwg::activex
         {
             std::weak_ptr<const rendering::VectorRenderScene> scene;
             std::vector<std::optional<rendering::TriangleMesh>> generatedMeshes;
+            std::vector<std::uint8_t> polygonFillRequirements;
             FillMeshPreparationState state = FillMeshPreparationState::NotStarted;
             std::uint64_t preparationToken = 0;
         };
@@ -1033,6 +1069,7 @@ namespace mwg::activex
         {
             LayerId layerId;
             std::shared_ptr<const rendering::VectorRenderScene> scene;
+            std::vector<std::uint8_t> polygonFillRequirements;
             std::shared_ptr<std::atomic_bool> cancelled;
             std::uint64_t token = 0;
             FillMeshPreparationWakeCallback wakeCallback = nullptr;
@@ -1111,6 +1148,7 @@ namespace mwg::activex
             GLuint vertexBuffer = 0;
             GLuint indexBuffer = 0;
             bool hasFill = false;
+            std::vector<std::uint8_t> polygonFillRequirements;
             std::vector<Polygon> polygons;
             std::vector<Polyline> polylines;
             std::vector<PointRun> pointRuns;
@@ -1140,7 +1178,33 @@ namespace mwg::activex
                 return FillMeshReadiness::Failed;
             }
             const rendering::VectorRenderScene& vectorScene = *layer.scene;
-            if (!NeedsFillMesh(layer))
+            std::optional<std::vector<std::uint8_t>> polygonFillRequirements;
+            try
+            {
+                polygonFillRequirements =
+                    detail::BuildPolygonFillRequirements(
+                        vectorScene,
+                        layer.drawingOptions);
+            }
+            catch (const std::bad_alloc&)
+            {
+                return FillMeshReadiness::Failed;
+            }
+            catch (const std::length_error&)
+            {
+                return FillMeshReadiness::Failed;
+            }
+            if (!polygonFillRequirements.has_value())
+            {
+                return FillMeshReadiness::Failed;
+            }
+            if (std::none_of(
+                    polygonFillRequirements->begin(),
+                    polygonFillRequirements->end(),
+                    [](const std::uint8_t required)
+                    {
+                        return required != 0;
+                    }))
             {
                 continue;
             }
@@ -1165,6 +1229,11 @@ namespace mwg::activex
                 return FillMeshReadiness::Pending;
             }
             if (cached->second.scene.lock() != layer.scene)
+            {
+                return FillMeshReadiness::Pending;
+            }
+            if (cached->second.polygonFillRequirements !=
+                *polygonFillRequirements)
             {
                 return FillMeshReadiness::Pending;
             }
@@ -1198,13 +1267,13 @@ namespace mwg::activex
                 ? FillMeshPreparationState::Ready
                 : FillMeshPreparationState::Failed;
         }
-        if (AreFillMeshesUsable(
-                scene->fillMeshes,
-                scene->polygons.size()))
+        if (!scene->fillMeshes.empty())
         {
-            return FillMeshPreparationState::Ready;
+            return scene->fillMeshes.size() == scene->polygons.size()
+                ? FillMeshPreparationState::Ready
+                : FillMeshPreparationState::Failed;
         }
-        if (!scene->fillMeshes.empty() || _fillMeshCache == nullptr)
+        if (_fillMeshCache == nullptr)
         {
             return FillMeshPreparationState::NotStarted;
         }
@@ -1269,9 +1338,24 @@ namespace mwg::activex
             for (const rendering::LayerRenderScene& layer : scene.layers)
             {
                 if (layer.scene == nullptr ||
-                    !NeedsFillMesh(layer) ||
                     !layer.scene->fillMeshes.empty() ||
                     layer.scene->polygons.empty())
+                {
+                    continue;
+                }
+                const std::optional<std::vector<std::uint8_t>>
+                    polygonFillRequirements =
+                        detail::BuildPolygonFillRequirements(
+                            *layer.scene,
+                            layer.drawingOptions);
+                if (!polygonFillRequirements.has_value() ||
+                    std::none_of(
+                        polygonFillRequirements->begin(),
+                        polygonFillRequirements->end(),
+                        [](const std::uint8_t required)
+                        {
+                            return required != 0;
+                        }))
                 {
                     continue;
                 }
@@ -1288,11 +1372,22 @@ namespace mwg::activex
                         cached = _fillMeshCache->layers.end();
                     }
                     else if (
-                        cached->second.state == FillMeshPreparationState::Pending ||
-                        cached->second.state == FillMeshPreparationState::Ready ||
-                        cached->second.state == FillMeshPreparationState::Failed)
+                        cached->second.polygonFillRequirements ==
+                            *polygonFillRequirements &&
+                        (cached->second.state ==
+                             FillMeshPreparationState::Pending ||
+                         cached->second.state ==
+                             FillMeshPreparationState::Ready ||
+                         cached->second.state ==
+                             FillMeshPreparationState::Failed))
                     {
                         continue;
+                    }
+                    else
+                    {
+                        CancelLayerFillMeshPreparation(layer.layerId);
+                        cached = _fillMeshCache->layers.erase(cached);
+                        cached = _fillMeshCache->layers.end();
                     }
                 }
 
@@ -1306,6 +1401,8 @@ namespace mwg::activex
                 FillMeshPreparation::Job job;
                 job.layerId = layer.layerId;
                 job.scene = layer.scene;
+                job.polygonFillRequirements =
+                    *polygonFillRequirements;
                 job.cancelled = cancellation;
                 job.token = _fillMeshCache->nextPreparationToken + 1U;
                 job.wakeCallback = _fillMeshWakeCallback;
@@ -1356,6 +1453,8 @@ namespace mwg::activex
 
                 cached->second.scene = layer.scene;
                 cached->second.generatedMeshes.clear();
+                cached->second.polygonFillRequirements =
+                    *polygonFillRequirements;
                 cached->second.state = FillMeshPreparationState::Pending;
                 cached->second.preparationToken = job.token;
                 ++_fillMeshCache->nextPreparationToken;
@@ -1421,6 +1520,7 @@ namespace mwg::activex
                 const FillMeshPreparationResult preparationResult =
                     TriangulateFillMeshes(
                         *job.scene,
+                        job.polygonFillRequirements,
                         [&job]() noexcept
                         {
                             return job.cancelled->load(std::memory_order_relaxed);
@@ -2050,12 +2150,30 @@ namespace mwg::activex
                 }
                 (void)_gpuBufferCache->rejectedScenes.erase(rejected);
             }
+            const std::optional<std::vector<std::uint8_t>>
+                polygonFillRequirements =
+                    detail::BuildPolygonFillRequirements(
+                        *scene,
+                        drawingOptions);
+            if (!polygonFillRequirements.has_value())
+            {
+                return E_INVALIDARG;
+            }
             const bool needFill =
                 renderMode == VectorRenderMode::Fill &&
-                detail::NeedsFeatureFill(*scene, drawingOptions);
+                std::any_of(
+                    polygonFillRequirements->begin(),
+                    polygonFillRequirements->end(),
+                    [](const std::uint8_t required)
+                    {
+                        return required != 0;
+                    });
             if (cached != _gpuBufferCache->layers.end() &&
                 (cached->second.scene.lock() != scene ||
-                 (needFill && !cached->second.hasFill)))
+                 (needFill &&
+                  (!cached->second.hasFill ||
+                   cached->second.polygonFillRequirements !=
+                       *polygonFillRequirements))))
             {
                 QueueDeletedGpuBuffer(cached->second.vertexBuffer);
                 QueueDeletedGpuBuffer(cached->second.indexBuffer);
@@ -2077,6 +2195,8 @@ namespace mwg::activex
                 GpuBufferCache::Layer prepared;
                 prepared.scene = scene;
                 prepared.hasFill = needFill;
+                prepared.polygonFillRequirements =
+                    *polygonFillRequirements;
 
                 std::vector<GLdouble> vertices;
                 std::vector<std::uint32_t> indices;
@@ -2104,7 +2224,8 @@ namespace mwg::activex
                             break;
                         }
                     }
-                    if (needFill)
+                    if (needFill &&
+                        (*polygonFillRequirements)[polygonIndex] != 0)
                     {
                         const rendering::TriangleMesh& mesh =
                             *fillMeshes[polygonIndex];
@@ -3047,8 +3168,24 @@ namespace mwg::activex
             cache = _fillMeshCache;
             for (const rendering::LayerRenderScene& layer : scene.layers)
             {
-                if (!NeedsFillMesh(layer) ||
+                if (layer.scene == nullptr ||
                     !layer.scene->fillMeshes.empty())
+                {
+                    continue;
+                }
+                const std::optional<std::vector<std::uint8_t>>
+                    polygonFillRequirements =
+                        detail::BuildPolygonFillRequirements(
+                            *layer.scene,
+                            layer.drawingOptions);
+                if (!polygonFillRequirements.has_value() ||
+                    std::none_of(
+                        polygonFillRequirements->begin(),
+                        polygonFillRequirements->end(),
+                        [](const std::uint8_t required)
+                        {
+                            return required != 0;
+                        }))
                 {
                     continue;
                 }
@@ -3056,7 +3193,9 @@ namespace mwg::activex
                 const auto cached = cache->layers.find(layer.layerId);
                 if (cached != cache->layers.end())
                 {
-                    if (cached->second.scene.lock() == layer.scene)
+                    if (cached->second.scene.lock() == layer.scene &&
+                        cached->second.polygonFillRequirements ==
+                            *polygonFillRequirements)
                     {
                         if (cached->second.state ==
                              FillMeshPreparationState::Ready ||
@@ -3087,12 +3226,15 @@ namespace mwg::activex
                 const std::uint64_t preparationToken = ++cache->nextPreparationToken;
                 pending->second.scene = layer.scene;
                 pending->second.preparationToken = preparationToken;
+                pending->second.polygonFillRequirements =
+                    *polygonFillRequirements;
                 pending->second.state = FillMeshPreparationState::Pending;
 
                 std::vector<std::optional<rendering::TriangleMesh>> generatedMeshes;
                 const FillMeshPreparationResult preparationResult =
                     TriangulateFillMeshes(
                         *layer.scene,
+                        *polygonFillRequirements,
                         []() noexcept { return false; },
                         generatedMeshes);
                 bool failed =
@@ -3135,7 +3277,23 @@ namespace mwg::activex
 
         for (const rendering::LayerRenderScene& layer : scene.layers)
         {
-            if (!NeedsFillMesh(layer) || !layer.scene->fillMeshes.empty())
+            if (layer.scene == nullptr || !layer.scene->fillMeshes.empty())
+            {
+                continue;
+            }
+            const std::optional<std::vector<std::uint8_t>>
+                polygonFillRequirements =
+                    detail::BuildPolygonFillRequirements(
+                        *layer.scene,
+                        layer.drawingOptions);
+            if (!polygonFillRequirements.has_value() ||
+                std::none_of(
+                    polygonFillRequirements->begin(),
+                    polygonFillRequirements->end(),
+                    [](const std::uint8_t required)
+                    {
+                        return required != 0;
+                    }))
             {
                 continue;
             }
@@ -3143,9 +3301,11 @@ namespace mwg::activex
             if (cached == cache->layers.end() ||
                 cached->second.state != FillMeshPreparationState::Ready ||
                 cached->second.scene.lock() != layer.scene ||
+                cached->second.polygonFillRequirements !=
+                    *polygonFillRequirements ||
                 !AreFillMeshesUsable(
                     cached->second.generatedMeshes,
-                    layer.scene->polygons.size()))
+                    *polygonFillRequirements))
             {
                 _lastFailureReason =
                     L"The OpenGL backend could not triangulate a polygon for fill "
@@ -3163,8 +3323,9 @@ namespace mwg::activex
     {
         if (!scene.fillMeshes.empty())
         {
-            return AreFillMeshesUsable(scene.fillMeshes, scene.polygons.size())
-                ? std::span<const std::optional<rendering::TriangleMesh>>(scene.fillMeshes)
+            return scene.fillMeshes.size() == scene.polygons.size()
+                ? std::span<const std::optional<rendering::TriangleMesh>>(
+                    scene.fillMeshes)
                 : std::span<const std::optional<rendering::TriangleMesh>>();
         }
         if (_fillMeshCache == nullptr)
@@ -3175,9 +3336,7 @@ namespace mwg::activex
         if (cached == _fillMeshCache->layers.end() ||
             cached->second.scene.lock().get() != &scene ||
             cached->second.state != FillMeshPreparationState::Ready ||
-            !AreFillMeshesUsable(
-                cached->second.generatedMeshes,
-                scene.polygons.size()))
+            cached->second.generatedMeshes.size() != scene.polygons.size())
         {
             return {};
         }
@@ -3698,7 +3857,8 @@ namespace mwg::activex
                 const GLfloat fillSize =
                     static_cast<GLfloat>(fillDiameter);
                 if (resolvedPointStyle.diameter < 1 ||
-                    (!needsAnnularFallback &&
+                    (_bufferFunctions != nullptr &&
+                     !needsAnnularFallback &&
                      (diameter < supportedPointSizes[0] ||
                       diameter > supportedPointSizes[1] ||
                       (fillDiameter > 0 &&
@@ -3757,15 +3917,52 @@ namespace mwg::activex
         {
             // IsSupported above rejected null layer scenes.
             const rendering::LayerRenderScene& layer = scene.layers[index];
+            std::optional<std::vector<std::uint8_t>> polygonFillRequirements;
+            try
+            {
+                polygonFillRequirements =
+                    detail::BuildPolygonFillRequirements(
+                        *layer.scene,
+                        layer.drawingOptions);
+            }
+            catch (const std::bad_alloc&)
+            {
+                _lastFailureReason =
+                    L"OpenGL could not allocate its style-mapping state.";
+                return E_OUTOFMEMORY;
+            }
+            catch (const std::length_error&)
+            {
+                _lastFailureReason =
+                    L"OpenGL could not represent its style-mapping state.";
+                return E_OUTOFMEMORY;
+            }
+            if (!polygonFillRequirements.has_value())
+            {
+                _lastFailureReason =
+                    L"The OpenGL scene has an invalid geometry-to-style "
+                    L"mapping; this frame was rendered with GDI.";
+                return E_ABORT;
+            }
             const bool needsFill =
                 renderMode == VectorRenderMode::Fill &&
-                NeedsFillMesh(layer);
+                std::any_of(
+                    polygonFillRequirements->begin(),
+                    polygonFillRequirements->end(),
+                    [](const std::uint8_t required)
+                    {
+                        return required != 0;
+                    });
             const std::span<const std::optional<rendering::TriangleMesh>> fillMeshes =
                 needsFill
-                    ? GetFillMeshes(layer.layerId, *layer.scene)
+                    ? GetFillMeshes(
+                        layer.layerId,
+                        *layer.scene)
                     : std::span<const std::optional<rendering::TriangleMesh>>();
             if (needsFill &&
-                !AreFillMeshesUsable(fillMeshes, layer.scene->polygons.size()))
+                !AreFillMeshesUsable(
+                    fillMeshes,
+                    *polygonFillRequirements))
             {
                 _lastFailureReason =
                     L"The OpenGL fill-mesh cache no longer matches the scene; "
