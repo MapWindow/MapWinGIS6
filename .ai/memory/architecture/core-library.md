@@ -97,10 +97,13 @@ Layer-owned categories compile OGR WHERE expressions once; Core resolves the
 first enabled match while each source feature is alive, leaving renderers
 backend-neutral and expression-free. The default layer style occupies scene
 style index 0. `MapLayer::GetExtent` uses a densified bounds transform, and
-`MapView`
-invalidates only the changed layer's scene. Native layers retain the original
-no-transform path. See `Map.cpp`, `MapRenderScene.cpp`, and
-`ProjectionTransform::TransformBounds`.
+`MapView` category mutations invalidate only the changed layer's scene before
+publishing `CategoriesChanged`. GDI and OpenGL consume the resolved style table;
+OpenGL retains style indices beside uploaded polygon, polyline, and point
+geometry so viewport changes do not rebuild or restyle the buffers. Native
+layers retain the original no-transform path. See `Map.cpp`, `MapView.cpp`,
+`MapRenderScene.cpp`, `GdiVectorLayerRenderer.cpp`,
+`OpenGlVectorLayerRenderer.cpp`, and `ProjectionTransform::TransformBounds`.
 
 The Core `tiles/` area owns provider-independent matrix configuration, WinHTTP
 transport, GDAL image decoding, RAM LRU caching, SQLite persistence, and a

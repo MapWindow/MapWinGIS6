@@ -278,6 +278,44 @@ namespace
             {8.0, 8.0}})});
     }
 
+    [[nodiscard]] mwg::rendering::MapRenderScene MakeCategorizedScene()
+    {
+        mwg::rendering::VectorRenderScene layer;
+        layer.extent = {0.0, 0.0, 10.0, 10.0};
+        layer.sourceFeatureCount = 2;
+        layer.polygons = {
+            {{{1.0, 1.0}, {3.0, 1.0}, {3.0, 3.0},
+              {1.0, 3.0}, {1.0, 1.0}}},
+            {{{7.0, 1.0}, {9.0, 1.0}, {9.0, 3.0},
+              {7.0, 3.0}, {7.0, 1.0}}}};
+        const std::vector<mwg::rendering::Point> lineCoordinates{
+            {1.0, 5.0}, {3.0, 5.0},
+            {7.0, 5.0}, {9.0, 5.0}};
+        const std::vector<std::size_t> partEnds{2, 4};
+        layer.polylines.AppendParts(lineCoordinates, partEnds);
+        layer.points = {
+            {2.0, 8.0}, {2.0, 8.0},
+            {8.0, 8.0}, {8.0, 8.0}};
+
+        mwg::LayerDrawingOptions firstStyle;
+        firstStyle.fillColor = {220, 30, 40};
+        firstStyle.outlineColor = {220, 30, 40};
+        firstStyle.outlineVisible = false;
+        firstStyle.lineWidth = 3;
+        firstStyle.pointDiameter = 8;
+        firstStyle.pointOutlineWidth = 0;
+        mwg::LayerDrawingOptions secondStyle = firstStyle;
+        secondStyle.fillColor = {20, 180, 70};
+        secondStyle.fillTransparency = 128;
+        secondStyle.outlineColor = {20, 180, 70};
+        secondStyle.outlineTransparency = 96;
+        layer.styles = {firstStyle, secondStyle};
+        layer.features = {
+            {{0, 2}, {0, 1}, {0, 1}, 0, true},
+            {{2, 2}, {1, 1}, {1, 1}, 1, false}};
+        return MakeMapScene({std::move(layer)});
+    }
+
     [[nodiscard]] mwg::rendering::MapRenderScene MakeConvexPolygonScene()
     {
         return MakeMapScene({MakeRectangleLayer({1.0, 1.0, 9.0, 9.0})});
@@ -691,6 +729,72 @@ TEST(VectorLayerRenderer, OpenGlAppliesLayerFillColorAndTransparency)
         60 * 51 / 255 + GetGValue(background) * 204 / 255,
         200 * 51 / 255 + GetBValue(background) * 204 / 255);
     ExpectColorNear(MapPixel(surface.Get(), viewport, 5.0, 5.0), expected);
+}
+
+TEST(VectorLayerRenderer, GdiUsesResolvedStylesForEachGeometryType)
+{
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    const COLORREF background = GetSysColor(COLOR_WINDOW);
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+    const mwg::rendering::MapRenderScene scene = MakeCategorizedScene();
+    const mwg::Viewport viewport = FitViewport(bounds);
+
+    mwg::activex::GdiVectorLayerRenderer renderer;
+    ASSERT_EQ(renderer.Draw(surface.Get(), bounds, scene, viewport), S_OK);
+
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 2.0), RGB(220, 30, 40));
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 5.0), RGB(220, 30, 40));
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 8.0), RGB(220, 30, 40));
+    ExpectColorNear(
+        MapPixel(surface.Get(), viewport, 8.0, 2.0),
+        BlendOver(RGB(20, 180, 70), background, 128));
+    ExpectColorNear(
+        MapPixel(surface.Get(), viewport, 8.0, 5.0),
+        BlendOver(RGB(20, 180, 70), background, 96));
+    ExpectColorNear(
+        MapPixel(surface.Get(), viewport, 8.0, 8.0),
+        BlendOver(
+            RGB(20, 180, 70),
+            BlendOver(RGB(20, 180, 70), background, 128),
+            128));
+}
+
+TEST(VectorLayerRenderer, OpenGlUsesResolvedStylesForEachGeometryType)
+{
+    BitmapSurface surface(120, 100);
+    ASSERT_TRUE(surface.IsValid());
+    const RECT bounds{0, 0, 120, 100};
+    const COLORREF background = GetSysColor(COLOR_WINDOW);
+    ASSERT_NE(FillRect(surface.Get(), &bounds, GetSysColorBrush(COLOR_WINDOW)), 0);
+    const mwg::rendering::MapRenderScene scene = MakeCategorizedScene();
+    const mwg::Viewport viewport = FitViewport(bounds);
+
+    mwg::activex::OpenGlVectorLayerRenderer renderer;
+    const HRESULT result =
+        renderer.Draw(surface.Get(), bounds, scene, viewport);
+    if (result == S_FALSE)
+    {
+        GTEST_SKIP() << "OpenGL vector rendering is unavailable on this host.";
+    }
+    ASSERT_EQ(result, S_OK);
+
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 2.0), RGB(220, 30, 40));
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 5.0), RGB(220, 30, 40));
+    EXPECT_EQ(MapPixel(surface.Get(), viewport, 2.0, 8.0), RGB(220, 30, 40));
+    ExpectColorNear(
+        MapPixel(surface.Get(), viewport, 8.0, 2.0),
+        BlendOver(RGB(20, 180, 70), background, 128));
+    ExpectColorNear(
+        MapPixel(surface.Get(), viewport, 8.0, 5.0),
+        BlendOver(RGB(20, 180, 70), background, 96));
+    ExpectColorNear(
+        MapPixel(surface.Get(), viewport, 8.0, 8.0),
+        BlendOver(
+            RGB(20, 180, 70),
+            BlendOver(RGB(20, 180, 70), background, 128),
+            128));
 }
 
 TEST(VectorLayerRenderer, GdiCompositesOverlappingTranslucentLinesInSceneOrder)

@@ -54,6 +54,7 @@
     <ClInclude Include="OpenGlVectorLayerRenderer.h" />
     <ClInclude Include="VectorLayerRenderer.h" />
     <ClInclude Include="VectorRenderBackend.h" />
+    <ClInclude Include="VectorSceneStyles.h" />
     <ClInclude Include="ViewTransform.h" />
   </ItemGroup>
 

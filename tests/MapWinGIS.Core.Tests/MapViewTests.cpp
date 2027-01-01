@@ -1036,6 +1036,103 @@ TEST_F(MapViewTest, InvalidatingOneLayerRebuildsOnlyThatLayer)
     EXPECT_EQ(view.Scene().layers[1].layerId, second);
 }
 
+TEST_F(MapViewTest, CategoryMutationsInvalidateOnlyTheAffectedLayer)
+{
+    const auto dataset = OpenRectangles({
+        {0.0, 0.0, 1.0, 1.0},
+        {2.0, 2.0, 3.0, 3.0}});
+    const LayerId first = _view.AddLayer(dataset);
+    const LayerId second = _view.AddLayer(dataset);
+    ASSERT_EQ(_view.Scene().layers.size(), 2U);
+    const std::shared_ptr<const rendering::VectorRenderScene>
+        unaffected = _view.Scene().layers[1].scene;
+    std::int64_t notifications = 0;
+    (void)_view.AddLayerChangeObserver(
+        [&](const MapLayerChange& change)
+        {
+            if (change.type == MapLayerChangeType::CategoriesChanged)
+            {
+                EXPECT_EQ(change.layerId, first);
+                ++notifications;
+            }
+        });
+
+    const auto mutateAndExpectRebuild = [&](const auto& mutation)
+    {
+        const std::shared_ptr<const rendering::VectorRenderScene> previous =
+            _view.Scene().layers[0].scene;
+        ASSERT_TRUE(mutation());
+        const auto& updated = _view.Scene();
+        ASSERT_EQ(updated.layers.size(), 2U);
+        EXPECT_NE(updated.layers[0].scene, previous);
+        EXPECT_EQ(updated.layers[1].scene, unaffected);
+    };
+
+    LayerDrawingOptions style;
+    style.fillColor = {190, 30, 70};
+    std::optional<CategoryId> firstCategory;
+    mutateAndExpectRebuild(
+        [&]
+        {
+            firstCategory = _view.AddCategory(
+                first, "First", "1 = 1", style);
+            return firstCategory.has_value();
+        });
+    std::optional<CategoryId> secondCategory;
+    mutateAndExpectRebuild(
+        [&]
+        {
+            secondCategory = _view.AddCategory(
+                first, "Second", "1 = 2", style);
+            return secondCategory.has_value();
+        });
+    mutateAndExpectRebuild(
+        [&]
+        {
+            return _view.MoveCategory(
+                first, *secondCategory, 0);
+        });
+    mutateAndExpectRebuild(
+        [&]
+        {
+            return _view.SetCategoryName(
+                first, *firstCategory, "Renamed");
+        });
+    mutateAndExpectRebuild(
+        [&]
+        {
+            return _view.SetCategoryExpression(
+                first, *firstCategory, "1 = 0");
+        });
+    LayerDrawingOptions updatedStyle = style;
+    updatedStyle.fillColor = {20, 120, 210};
+    mutateAndExpectRebuild(
+        [&]
+        {
+            return _view.SetCategoryDrawingOptions(
+                first, *firstCategory, updatedStyle);
+        });
+    mutateAndExpectRebuild(
+        [&]
+        {
+            return _view.SetCategoryEnabled(
+                first, *secondCategory, false);
+        });
+    mutateAndExpectRebuild(
+        [&]
+        {
+            return _view.RemoveCategory(first, *firstCategory);
+        });
+    mutateAndExpectRebuild(
+        [&]
+        {
+            return _view.ClearCategories(first);
+        });
+
+    EXPECT_EQ(notifications, 9);
+    EXPECT_EQ(_view.GetMap().FindLayer(first)->Categories().Count(), 0);
+}
+
 TEST_F(MapViewTest, RemovingOrClearingLayersDoesNotRebuildSurvivingScenes)
 {
     VectorReadTestDriver driver;
